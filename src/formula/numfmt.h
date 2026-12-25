@@ -39,6 +39,17 @@ std::shared_ptr<const NumberFormat> CompileFormat(std::string_view code);
 // is #VALUE! (measured in Excel 16)
 bool ValidFormatCode(std::string_view code);
 
+// The code as an Excel workbook holds it. Excel calls a whole workbook damaged for one number format code its reader
+// doesn't take, and it takes less than YCGrid does: what is text here goes between quotes there (NT$ #,##0 is
+// "NT"$ #,##0: an N ends the workbook), the time zone of a timestamp is left out, seconds keep three places, and a
+// code with no form Excel takes ([epoch], [mul=100], a third condition, digits in a date) is General. `less`: the
+// workbook's cells will show something else than they show here.
+struct ExcelCode {
+  std::string code = "General";
+  bool less = false;
+};
+ExcelCode ExcelFormatCode(std::string_view code);
+
 // max_chars: General adjusts the shown digits to the column width (in characters); < 0 means unlimited
 FormatResult FormatValue(const core::Value& v, std::string_view code, double max_chars = -1);
 // a whole number in Chinese numerals, as [DBNum1] / NUMBERSTRING(n, 1) (style 1, with units) and [DBNum2] /

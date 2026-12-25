@@ -9,6 +9,7 @@
 #include "core/i18n.h"
 
 #include <algorithm>
+#include <chrono>
 
 using yc::core::Rect;
 namespace io = yc::io;
@@ -517,4 +518,544 @@ TEST_CASE("xlsx: formulas that name a table's columns keep their values in a cop
   CHECK(tb.name == "Trades");
   CHECK(tb.range == Rect{0, 0, 1, 2});
   CHECK(tb.style == "TableStyleLight9");
+}
+
+TEST_CASE("xlsx: a copy of a sheet with a few cells far apart is written at once, each cell in its place") {
+  // a value in XFD1 and one in the sheet's last row: every cell between them was asked for, a minute for two cells
+  // (found by yc_open_fuzz, whose changed files have cells anywhere)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "start");
+  t.d.SetInput(sh, 0, 16383, "7");                 // XFD1
+  t.d.SetInput(sh, 1048575, 0, "last");            // A1048576
+  t.d.SetInput(sh, 1048575, 16383, "=XFD1*2");     // XFD1048576
+  t.d.SetInput(sh, 70000, 300, "=A1&\"!\"");
+  t.d.SetInput(sh, 300, 17, "2.5");
+  t.d.ModifyStyle(sh, Rect::Cell(900000, 9000), [](yc::model::Style& s) { s.bold = true; });  // a format alone
+  t.d.Recalc();
+  const auto t0 = std::chrono::steady_clock::now();
+  const std::string bytes = io::ExportXlsxBytes(t.d.wb());
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < yctest::TimeLimit(3.0));
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(bytes, &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  CHECK(d.GetValue(a, 0, 0).str() == "start");
+  CHECK(d.GetValue(a, 0, 16383).AsDouble() == 7);
+  CHECK(d.GetValue(a, 1048575, 0).str() == "last");
+  CHECK(d.GetFormulaA1(a, 1048575, 16383) == "=XFD1*2");
+  CHECK(d.GetValue(a, 1048575, 16383).AsDouble() == 14);
+  CHECK(d.GetFormulaA1(a, 70000, 300) == "=A1&\"!\"");
+  CHECK(d.GetValue(a, 70000, 300).str() == "start!");
+  CHECK(d.GetValue(a, 300, 17).AsDouble() == 2.5);
+  CHECK(d.wb().styles->Get(d.wb().sheets[0]->GetStyle(900000, 9000)).bold);
+  CHECK(d.wb().sheets[0]->used.r1 == 1048575);
+  CHECK(d.wb().sheets[0]->used.c1 == 16383);
+}
+
+TEST_CASE("xlsx: a long part is deflated in pieces that read back as one, and a part past the zip's 4 GB is refused") {
+  // 9.5 MB of text that doesn't repeat itself much: three pieces of 4 MB, deflated side by side
+  std::string big;
+  big.reserve(10 << 20);
+  uint64_t x = 88172645463325252ull;
+  while (big.size() < 9'500'000) {
+    x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+    big += "<c r=\"A" + std::to_string(x % 1048576) + "\"><v>" + std::to_string(static_cast<double>(x % 100000) / 7) + "</v></c>";
+  }
+  const std::vector<io::ZipEntry> in = {{"xl/worksheets/sheet1.xml", big}, {"small.xml", "<a/>"}, {"edge", std::string(size_t{4} << 20, 'e')}};
+  const std::string zip = io::WriteZip(in);
+  REQUIRE_FALSE(zip.empty());
+  CHECK(zip.size() < big.size() / 2);
+  std::vector<io::ZipEntry> out;
+  std::string err;
+  REQUIRE(io::ReadZip(zip, &out, &err));
+  REQUIRE(out.size() == 3);
+  CHECK(out[0].data == big);
+  CHECK(out[1].data == "<a/>");
+  CHECK(out[2].data == in[2].data);
+  // (the limit is 4 GB; the test gives a smaller one)
+  CHECK(io::WriteZip(in, 1'000'000).empty());
+  CHECK(io::WriteZip({{"a", std::string(5000, 'a')}, {"b", std::string(5000, 'b')}}, 5001).size() > 0);  // each deflates to a few bytes
+  CHECK(io::WriteZip({{"a", std::string(5000, 'a')}}, 5000).empty());
+}
+
+TEST_CASE("xlsx: a cell past row 1,048,576 is left out, and the person is told how many were") {
+  // no .xlsx has one (Excel refuses the file); a damaged one's came in, and a sheet two thousand million rows tall
+  yctest::Doc t;
+  t.Set("A1", "1");
+  t.Set("B2", "x");
+  std::vector<io::ZipEntry> parts;
+  std::string err;
+  REQUIRE(io::ReadZip(io::ExportXlsxBytes(t.d.wb()), &parts, &err));
+  for (io::ZipEntry& e : parts) {
+    if (e.name != "xl/worksheets/sheet1.xml") continue;
+    const size_t at = e.data.find("</sheetData>");
+    REQUIRE(at != std::string::npos);
+    e.data.insert(at, "<row r=\"1048577\"><c r=\"A1048577\"><v>5</v></c><c r=\"B1048577\"><v>6</v></c></row>"
+                      "<row r=\"7\"><c r=\"C2000000000\"><v>7</v></c><c r=\"D7\"><v>8</v></c></row>");
+  }
+  yc::model::Workbook wb;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(io::WriteZip(parts), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  CHECK(d.GetValue(a, 0, 0).AsDouble() == 1);
+  CHECK(d.GetValue(a, 6, 3).AsDouble() == 8);
+  CHECK(d.wb().sheets[0]->used.r1 == 6);
+  REQUIRE(warnings.size() == 1);
+  CHECK(warnings[0].rfind("3", 0) == 0);  // (three cells)
+}
+
+namespace {
+// a workbook of one sheet as another program writes it: the sheet's XML (and the workbook's, when given)
+std::string OneSheetXlsx(const std::string& sheet_xml, const std::string& workbook_xml = {}, const std::string& shared_strings = {}) {
+  const std::string main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+  const std::string rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  std::vector<io::ZipEntry> parts = {
+      {"[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>"},
+      {"_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"" + rel_ns +
+                          "/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"},
+      {"xl/workbook.xml", workbook_xml.empty() ? "<workbook xmlns=\"" + main_ns + "\" xmlns:r=\"" + rel_ns + "\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+                                               : workbook_xml},
+      {"xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"" + rel_ns +
+                                         "/worksheet\" Target=\"worksheets/sheet1.xml\"/>" +
+                                         (shared_strings.empty() ? "" : "<Relationship Id=\"rId2\" Type=\"" + rel_ns + "/sharedStrings\" Target=\"sharedStrings.xml\"/>") + "</Relationships>"},
+      {"xl/worksheets/sheet1.xml", sheet_xml}};
+  if (!shared_strings.empty()) parts.push_back({"xl/sharedStrings.xml", shared_strings});
+  return io::WriteZip(parts);
+}
+const char kMainNs[] = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+}  // namespace
+
+TEST_CASE("xlsx: a workbook whose elements have a prefix opens (the Open XML SDK's x:, ClosedXML)") {
+  // <x:workbook xmlns:x="...main">: "The workbook has no sheets." The relationships' prefix may be another than r too
+  const std::string ns = kMainNs;
+  const std::string wbx = "<x:workbook xmlns:x=\"" + ns + "\" xmlns:rel=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><x:sheets>"
+                          "<x:sheet name=\"Report\" sheetId=\"1\" rel:id=\"rId1\"/></x:sheets></x:workbook>";
+  const std::string sheet = "<x:worksheet xmlns:x=\"" + ns + "\"><x:sheetData><x:row r=\"1\"><x:c r=\"A1\"><x:v>7</x:v></x:c><x:c r=\"B1\" t=\"inlineStr\"><x:is><x:t>text</x:t></x:is></x:c>"
+                            "<x:c r=\"C1\"><x:f>A1*2</x:f><x:v>14</x:v></x:c></x:row></x:sheetData><x:mergeCells count=\"1\"><x:mergeCell ref=\"A3:B3\"/></x:mergeCells></x:worksheet>";
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(OneSheetXlsx(sheet, wbx), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  REQUIRE(d.wb().sheets.size() == 1);
+  CHECK(d.wb().sheets[0]->name == "Report");
+  const uint32_t a = d.wb().sheets[0]->id;
+  CHECK(d.GetValue(a, 0, 0).AsDouble() == 7);
+  CHECK(d.GetValue(a, 0, 1).str() == "text");
+  CHECK(d.GetFormulaA1(a, 0, 2) == "=A1*2");
+  CHECK(d.GetValue(a, 0, 2).AsDouble() == 14);
+  CHECK(d.wb().sheets[0]->merges->size() == 1);
+}
+
+TEST_CASE("xlsx: rows written without their number follow the row before") {
+  // the format lets r be left out of a row as of a cell: such rows were left out, and the sheet came in empty
+  const std::string sheet = std::string("<worksheet xmlns=\"") + kMainNs +
+                            "\"><sheetData><row><c><v>1</v></c><c><v>2</v></c></row><row><c t=\"inlineStr\"><is><t>x</t></is></c></row>"
+                            "<row r=\"5\"><c><v>5</v></c><c r=\"D5\"><v>6</v></c><c><v>7</v></c></row><row><c><v>8</v></c></row></sheetData></worksheet>";
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(OneSheetXlsx(sheet), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  CHECK(d.GetValue(a, 0, 0).AsDouble() == 1);
+  CHECK(d.GetValue(a, 0, 1).AsDouble() == 2);
+  CHECK(d.GetValue(a, 1, 0).str() == "x");
+  CHECK(d.GetValue(a, 4, 0).AsDouble() == 5);
+  CHECK(d.GetValue(a, 4, 3).AsDouble() == 6);
+  CHECK(d.GetValue(a, 4, 4).AsDouble() == 7);
+  CHECK(d.GetValue(a, 5, 0).AsDouble() == 8);
+}
+
+TEST_CASE("xlsx: _x000D_ and the other escapes of a text are read as Excel writes them, and written the same way") {
+  // Excel writes a carriage return as _x000D_ (a text with Windows line ends), and an underscore before what reads
+  // like an escape as _x005F_: the cell showed line1_x000D_, and a CR written here came back as a line feed or not at all
+  const std::string sst = std::string("<sst xmlns=\"") + kMainNs +
+                          "\"><si><t>line1_x000D_\nline2</t></si><si><t>_x0041__x005F_x0041_</t></si><si><r><t>a_x0009_b</t></r><r><t>_x4E2D_</t></r></si>"
+                          "<si><t>_xD83D__xDE00_ _x12 _xZZZZ_ _x005f_</t></si></sst>";
+  const std::string sheet = std::string("<worksheet xmlns=\"") + kMainNs +
+                            "\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c><c r=\"C1\" t=\"s\"><v>2</v></c><c r=\"D1\" t=\"s\"><v>3</v></c>"
+                            "<c r=\"E1\" t=\"str\"><f>\"a\"&amp;CHAR(13)</f><v>a_x000D_</v></c></row></sheetData></worksheet>";
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(OneSheetXlsx(sheet, {}, sst), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  CHECK(d.GetValue(a, 0, 0).str() == "line1\r\nline2");
+  CHECK(d.GetValue(a, 0, 1).str() == "A_x0041_");
+  CHECK(d.GetValue(a, 0, 2).str() == "a\tb\344\270\255");
+  CHECK(d.GetValue(a, 0, 3).str() == "\360\237\230\200 _x12 _xZZZZ_ _");
+  CHECK(d.GetValue(a, 0, 4).str() == "a\r");
+  // written again and read again: every text as it was
+  yctest::Doc t;
+  const char* texts[] = {"line1\r\nline2", "cr\ronly", "A_x0041_", "_x000D_ as text", "bell\a and \x01", "plain _x and _xyz_ and _x12345_", "tab\tand\nfeed", "\344\270\255_x4E2D_",
+                         "\xEF\xBF\xBE and \xEF\xBF\xBF, which XML can't hold either"};
+  uint32_t row = 0;
+  for (const char* text : texts) t.d.SetValue(t.sheet(), row++, 0, yc::core::Value::String(text));
+  yc::model::Workbook back;
+  REQUIRE(io::ImportXlsxBytes(io::ExportXlsxBytes(t.d.wb()), &back, &err, &warnings));
+  yc::engine::Document again(std::move(back));
+  row = 0;
+  for (const char* text : texts) {
+    INFO(text);
+    CHECK(again.GetValue(again.wb().sheets[0]->id, row++, 0).str() == text);
+  }
+}
+
+TEST_CASE("xlsx: a copy holds only number formats Excel takes, so Excel opens it") {
+  // Excel calls a workbook damaged for one format code its reader doesn't take: a copy of any workbook with YCGrid's
+  // own timestamp formats ([epoch], a time zone, seconds to nine places) or [mul=], or with NT$ #,##0, didn't open in
+  // Excel (measured in Excel 16). The copy holds each code as formula::ExcelFormatCode gives it, and says how many
+  // of them show something else there. The values are the same.
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* codes[] = {"[epoch][utc]yyyy-mm-dd hh:mm:ss.000000000", "[EPOCH]hh:mm:ss", "[mul=10000]0.0\"bp\"", "[tz=+08:00]yyyy/m/d h:mm", "h:mm:ss.000000",
+                         "[utc]h:mm:ss.000", "yyyy-mm-dd hh:mm:ss.000", "#,##0.00;[Red]-#,##0.00", "0.0\"[epoch]\"", "[h]:mm:ss", "[$-404]e/m/d",
+                         "NT$ #,##0", "[>0]0;[<0]-0;[=0]\"-\"", "[Purple]0.0"};
+  for (uint32_t i = 0; i < std::size(codes); ++i) {
+    t.d.SetValue(sh, i, 0, yc::core::Value::Number(1729658400.125 + i));
+    const uint32_t nf = t.d.wb_mut().styles.mut().InternString(codes[i]);
+    t.d.ModifyStyle(sh, Rect::Cell(i, 0), [nf](yc::model::Style& s) { s.numfmt = nf; });
+  }
+  CHECK(io::XlsxExportSkipped(t.d.wb()).own_formats == 5);  // (the two timestamps, the multiplier, the six places, the three conditions)
+  CHECK(io::XlsxExportSkipped(t.d.wb()).Any());
+  std::vector<io::ZipEntry> parts;
+  std::string err;
+  const std::string bytes = io::ExportXlsxBytes(t.d.wb());
+  REQUIRE(io::ReadZip(bytes, &parts, &err));
+  std::string styles;
+  for (const io::ZipEntry& e : parts) {
+    if (e.name == "xl/styles.xml") styles = e.data;
+  }
+  CHECK(styles.find("[epoch]&quot;") != std::string::npos);  // (quoted: text, as it was)
+  CHECK(styles.find("formatCode=\"[epoch") == std::string::npos);
+  CHECK(styles.find("[EPOCH]") == std::string::npos);
+  CHECK(styles.find("mul=") == std::string::npos);
+  CHECK(styles.find("tz=") == std::string::npos);
+  CHECK(styles.find("[utc]") == std::string::npos);
+  CHECK(styles.find("ss.0000") == std::string::npos);
+  CHECK(styles.find("[=0]") == std::string::npos);
+  CHECK(styles.find("Purple") == std::string::npos);
+  CHECK(styles.find("formatCode=\"NT$") == std::string::npos);
+  CHECK(styles.find("formatCode=\"&quot;NT&quot;$ #,##0\"") != std::string::npos);
+  CHECK(styles.find("formatCode=\"yyyy/m/d h:mm\"") != std::string::npos);
+  CHECK(styles.find("formatCode=\"h:mm:ss.000\"") != std::string::npos);
+  CHECK(styles.find("formatCode=\"yyyy-mm-dd hh:mm:ss.000\"") != std::string::npos);
+  CHECK(styles.find("[$-404]e/m/d") != std::string::npos);
+  yc::model::Workbook wb;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(bytes, &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  for (uint32_t i = 0; i < std::size(codes); ++i) CHECK(d.GetValue(a, i, 0).AsDouble() == 1729658400.125 + i);
+  const auto code_of = [&](uint32_t row) { return d.wb().styles->NumberFormat(d.wb().styles->Get(d.wb().sheets[0]->GetStyle(row, 0))); };
+  CHECK(code_of(0) == "General");
+  CHECK(code_of(4) == "h:mm:ss.000");
+  CHECK(code_of(7) == "#,##0.00;[Red]-#,##0.00");
+  CHECK(code_of(8) == "0.0\"[epoch]\"");
+  CHECK(code_of(9) == "[h]:mm:ss");  // (a built-in one: by its number)
+  CHECK(code_of(11) == "\"NT\"$ #,##0");
+  CHECK(code_of(12) == "General");
+  CHECK(code_of(13) == "0.0");
+}
+
+TEST_CASE("xlsx: a copy holds only formulas Excel takes, so Excel opens it") {
+  // Excel calls a workbook damaged for one formula past its limits (measured in Excel 16, one formula a workbook):
+  // a text of more than 255 characters, which a script in =PY("...") or a long address has, is written as pieces
+  // joined with &; an error value the file format doesn't have is #VALUE!; and where Excel has no form for the
+  // formula (more than 64 functions deep, a link to a workbook by its number) the cell's value goes alone.
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const std::string long_text = std::string(300, 'a') + "\"\"" + std::string(300, 'b') + "\xE5\xAD\x97";  // 602 characters
+  std::string deep = "1";
+  for (int i = 0; i < 70; ++i) deep = "IF(TRUE," + deep + ",0)";
+  REQUIRE(t.d.SetFormula(sh, 0, 0, "LEN(\"" + long_text + "\")"));
+  REQUIRE(t.d.SetFormula(sh, 1, 0, "IF(FALSE,#CALC!,5)"));
+  REQUIRE(t.d.SetFormula(sh, 2, 0, "[1]Sheet1!A1+1"));
+  REQUIRE(t.d.SetFormula(sh, 3, 0, "" + deep));
+  REQUIRE(t.d.SetFormula(sh, 4, 0, "LEN(INDEX({\"" + std::string(300, 'c') + "\",\"d\"},1))"));
+  REQUIRE(t.d.SetFormula(sh, 5, 0, "LEN(\"" + std::string(255, 'e') + "\")"));
+  REQUIRE(t.d.SetFormula(sh, 6, 0, "SUM('[2]Other sheet'!A1:A2)"));
+  yc::model::NameDef linked;
+  linked.name = "Linked";
+  linked.refers_to = "=[1]Sheet1!$A$1";
+  std::string err;
+  REQUIRE(t.d.DefineName(linked, &err));
+  yc::model::NameDef kept;
+  kept.name = "Kept";
+  kept.refers_to = "=LEN(\"" + std::string(260, 'k') + "\")";
+  REQUIRE(t.d.DefineName(kept, &err));
+  t.d.Recalc();
+  CHECK(t.d.GetValue(sh, 0, 0).AsDouble() == 602);
+  CHECK(t.d.GetValue(sh, 3, 0).AsDouble() == 1);
+  std::vector<io::ZipEntry> parts;
+  const std::string bytes = io::ExportXlsxBytes(t.d.wb());
+  REQUIRE(io::ReadZip(bytes, &parts, &err));
+  std::string sheet, book;
+  for (const io::ZipEntry& e : parts) {
+    if (e.name == "xl/worksheets/sheet1.xml") sheet = e.data;
+    if (e.name == "xl/workbook.xml") book = e.data;
+  }
+  // no text of more than 255 characters between quotes
+  size_t longest = 0;
+  for (size_t at = sheet.find("&quot;"); at != std::string::npos;) {
+    const size_t end = sheet.find("&quot;", at + 6);
+    if (end == std::string::npos) break;
+    longest = std::max(longest, end - at - 6);
+    at = sheet.find("&quot;", end + 6);
+  }
+  CHECK(longest <= 255);
+  CHECK(sheet.find("&quot;&amp;&quot;") != std::string::npos);
+  CHECK(sheet.find("#CALC!") == std::string::npos);
+  CHECK(sheet.find("IF(FALSE,#VALUE!,5)") != std::string::npos);
+  CHECK(sheet.find("[1]") == std::string::npos);
+  CHECK(sheet.find("[2]") == std::string::npos);
+  CHECK(sheet.find("IF(TRUE,IF(TRUE,") == std::string::npos);
+  CHECK(sheet.find("ccc") == std::string::npos);
+  CHECK(sheet.find(std::string(255, 'e')) != std::string::npos);
+  CHECK(book.find("Linked") == std::string::npos);
+  CHECK(book.find("Kept") != std::string::npos);
+  yc::model::Workbook wb;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(bytes, &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  d.Recalc();
+  CHECK(d.GetValue(a, 0, 0).AsDouble() == 602);  // (the pieces are the text)
+  CHECK_FALSE(d.GetFormulaA1(a, 0, 0).empty());
+  CHECK(d.GetValue(a, 1, 0).AsDouble() == 5);
+  CHECK(d.GetFormulaA1(a, 2, 0).empty());
+  CHECK(d.GetValue(a, 3, 0).AsDouble() == 1);
+  CHECK(d.GetFormulaA1(a, 3, 0).empty());
+  CHECK(d.GetValue(a, 4, 0).AsDouble() == 300);
+  CHECK(d.GetFormulaA1(a, 4, 0).empty());
+  CHECK(d.GetValue(a, 5, 0).AsDouble() == 255);
+  CHECK_FALSE(d.GetFormulaA1(a, 5, 0).empty());
+  CHECK(d.GetFormulaA1(a, 6, 0).empty());
+}
+
+TEST_CASE("xlsx: a formula that reads another workbook keeps the value the file has") {
+  // Excel writes a link to another workbook by its number ([1]Sheet1!A1) and keeps what that workbook held in a part
+  // of its own, which isn't read here. The formula calculated as if the other workbook were empty: =[1]Sheet1!A1+4
+  // showed 4 where the file, and Excel, had 5, and so did every cell that reads it. Such a cell keeps the file's
+  // value, and what is said after the open counts them.
+  const std::string main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+  const std::string rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const std::string wbx = "<workbook xmlns=\"" + main_ns + "\" xmlns:r=\"" + rel_ns + "\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets>"
+                          "<definedNames><definedName name=\"Twice\">Linked*2</definedName><definedName name=\"Linked\">[1]Sheet1!$A$3</definedName>"
+                          "<definedName name=\"Local\">Sheet1!$A$1</definedName></definedNames></workbook>";
+  const std::string sheet =
+      "<worksheet xmlns=\"" + main_ns + "\"><sheetData>"
+      "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><f>[1]Sheet1!A1+4</f><v>5</v></c><c r=\"C1\"><f>B1*10</f><v>50</v></c>"
+      "<c r=\"D1\"><f>Linked*2</f><v>6</v></c><c r=\"E1\"><f>Twice+1</f><v>13</v></c><c r=\"F1\" t=\"str\"><f>\"[1]x\"&amp;A1</f><v>[1]x1</v></c>"
+      "<c r=\"G1\"><f>Local+1</f><v>2</v></c></row>"
+      "<row r=\"2\"><c r=\"B2\"><f>'C:\\data\\[other.xlsx]Sheet 1'!A1+7</f><v>8</v></c><c r=\"C2\"><f>SUM('[2]Data'!A1:A3)</f><v>60</v></c>"
+      "<c r=\"D2\"><f>[1]!Total</f><v>9</v></c><c r=\"E2\" t=\"e\"><f>[3]Gone!A1</f><v>#REF!</v></c>"
+      "<c r=\"F2\" t=\"str\"><f>[1]Sheet1!B1&amp;\"\"</f><v>text</v></c></row>"
+      "<row r=\"3\"><c r=\"A3\"><f t=\"shared\" ref=\"A3:A5\" si=\"0\">[1]Sheet1!A3*2</f><v>10</v></c></row>"
+      "<row r=\"4\"><c r=\"A4\"><f t=\"shared\" si=\"0\"/><v>12</v></c></row>"
+      "<row r=\"5\"><c r=\"A5\"><f t=\"shared\" si=\"0\"/><v>14</v></c></row>"
+      "<row r=\"6\"><c r=\"B6\"><f>SUM(A3:A5)</f><v>36</v></c></row>"
+      "</sheetData></worksheet>";
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(OneSheetXlsx(sheet, wbx), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  d.Recalc();
+  struct Cell {
+    uint32_t r, c;
+    double value;
+    bool formula;
+  };
+  for (const Cell& x : {Cell{0, 1, 5, false}, Cell{0, 2, 50, true}, Cell{0, 3, 6, false}, Cell{0, 4, 13, false}, Cell{0, 6, 2, true}, Cell{1, 1, 8, false},
+                        Cell{1, 2, 60, false}, Cell{1, 3, 9, false}, Cell{2, 0, 10, false}, Cell{3, 0, 12, false}, Cell{4, 0, 14, false}, Cell{5, 1, 36, true}}) {
+    INFO("row " << x.r << " column " << x.c);
+    CHECK(d.GetValue(a, x.r, x.c).AsDouble() == x.value);
+    CHECK(d.GetFormulaA1(a, x.r, x.c).empty() != x.formula);
+  }
+  CHECK(d.GetValue(a, 0, 5).str() == "[1]x1");  // (a text with a bracket in it reads no workbook)
+  CHECK_FALSE(d.GetFormulaA1(a, 0, 5).empty());
+  CHECK(d.GetValue(a, 1, 4).IsError());
+  CHECK(d.GetFormulaA1(a, 1, 4).empty());
+  CHECK(d.GetValue(a, 1, 5).str() == "text");
+  CHECK(d.GetFormulaA1(a, 1, 5).empty());
+  bool said = false;
+  for (const std::string& w : warnings) said = said || w.rfind("11", 0) == 0;
+  CHECK(said);
+}
+
+TEST_CASE("xlsx: a cell of type d holds an ISO date, as Excel writes the dates of a Strict Open XML workbook") {
+  // Excel's Strict Open XML Spreadsheet format writes every date as text (2026-12-25T09:30:00.000) in a cell of type
+  // "d", and some programs write theirs that way. Read as a number, such a cell was its year (2026), and a formula
+  // that reads it calculated from that. The values are what Excel wrote for these serials (Excel 16).
+  const std::string strict = "http://purl.oclc.org/ooxml/spreadsheetml/main";
+  const std::string sheet =
+      "<worksheet xmlns=\"" + strict + "\"><sheetData>"
+      "<row r=\"1\"><c r=\"A1\" t=\"d\"><v>2026-12-25</v></c><c r=\"B1\" t=\"d\"><v>2026-12-25T09:30:00.00000020954757600</v></c>"
+      "<c r=\"C1\" t=\"d\"><v>18:00:00.000</v></c><c r=\"D1\" t=\"d\"><f>A1+1</f><v>2026-12-26</v></c><c r=\"E1\" t=\"d\"><v>1899-12-31</v></c>"
+      "<c r=\"F1\" t=\"d\"><v>1900-02-28</v></c><c r=\"G1\" t=\"d\"><v>1900-03-01</v></c><c r=\"H1\" t=\"d\"><v>2026-12-25T23:59:58.99999976623803075</v></c>"
+      "<c r=\"I1\" t=\"d\"><v>2026-12-25T09:30:00Z</v></c><c r=\"J1\" t=\"d\"><v>2026-12-25T09:30:00+08:00</v></c><c r=\"K1\" t=\"d\"><v>not a date</v></c>"
+      "<c r=\"L1\" t=\"d\"><v>2026-12-25T09:30</v></c><c r=\"M1\"><v>2026</v></c></row>"
+      "</sheetData></worksheet>";
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(OneSheetXlsx(sheet), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  d.Recalc();
+  const auto near = [&](uint32_t c, double want) { return std::abs(d.GetValue(a, 0, c).AsDouble() - want) < 1e-9; };
+  CHECK(d.GetValue(a, 0, 0).AsDouble() == 46381);
+  CHECK(near(1, 46381.395833333336));
+  CHECK(d.GetValue(a, 0, 2).AsDouble() == 0.75);
+  CHECK(d.GetValue(a, 0, 3).AsDouble() == 46382);  // (the formula, from the date)
+  CHECK(d.GetValue(a, 0, 4).AsDouble() == 1);
+  CHECK(d.GetValue(a, 0, 5).AsDouble() == 60);
+  CHECK(d.GetValue(a, 0, 6).AsDouble() == 61);
+  CHECK(near(7, 46381.999988425923));
+  CHECK(near(8, 46381.395833333336));
+  CHECK(near(9, 46381.395833333336));
+  CHECK(d.GetValue(a, 0, 10).str() == "not a date");
+  CHECK(near(11, 46381.395833333336));
+  CHECK(d.GetValue(a, 0, 12).AsDouble() == 2026);
+}
+
+TEST_CASE("xlsx: a formula that isn't written as an array formula means one value, as Excel reads it") {
+  // Excel before 365, and most libraries still, write every formula plain. Such a formula means one value: where a
+  // single value is expected and a reference of several cells stands, Excel takes the cell of the formula's own row
+  // or column, and shows an @ there. Read as array formulas, =VLOOKUP(A:A,...), =A:A&B:B and =Qty*Price (names of
+  // columns) spilled over the sheet or were #VALUE!: 131 of 176 measured cells differed from Excel. The table is what
+  // Excel 16 makes of each formula in a row among the data's and in one outside them.
+  struct Plain {
+    const char* formula;
+    int row;
+    const char* excel;
+    char kind;
+    const char* value;
+  };
+  static const Plain kPlain[] = {
+#include "excel_plain_formulas.inc"
+  };
+  const std::string main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+  const std::string rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  std::map<int, std::map<int, std::string>> cells;  // row, column: the cell
+  const auto text = [&](int row, int col, const char* s) {
+    cells[row][col] = "<c r=\"" + yc::core::CellA1(static_cast<uint32_t>(row - 1), static_cast<uint32_t>(col)) + "\" t=\"inlineStr\"><is><t>" + s + "</t></is></c>";
+  };
+  const auto number = [&](int row, int col, double v) {
+    char b[40];
+    std::snprintf(b, sizeof b, "%.17g", v);
+    cells[row][col] = "<c r=\"" + yc::core::CellA1(static_cast<uint32_t>(row - 1), static_cast<uint32_t>(col)) + "\"><v>" + b + "</v></c>";
+  };
+  const auto formula = [&](int row, int col, std::string f) {
+    for (size_t at = 0; (at = f.find_first_of("&<>", at)) != std::string::npos;) {
+      const char* e = f[at] == '&' ? "&amp;" : f[at] == '<' ? "&lt;" : "&gt;";
+      f.replace(at, 1, e);
+      at += std::strlen(e);
+    }
+    cells[row][col] = "<c r=\"" + yc::core::CellA1(static_cast<uint32_t>(row - 1), static_cast<uint32_t>(col)) + "\"><f>" + f + "</f></c>";
+  };
+  // the cells the formulas read (the GRID of scripts/measure_excel_functions.py)
+  int c = 0;
+  for (const char* h : {"Symbol", "Side", "Qty", "Price"}) text(1, c++, h);
+  struct Trade {
+    const char* symbol;
+    const char* side;
+    double qty, price;
+  };
+  int row = 2;
+  for (const Trade& tr : {Trade{"S1", "Buy", 100, 320.5}, Trade{"S2", "Sell", 250, 410.25}, Trade{"S1", "Sell", 50, 322}, Trade{"S3", "Buy", 300, 150.75},
+                          Trade{"S2", "Buy", 120, 408.5}, Trade{"S1", "Buy", 80, 325.25}, Trade{"S3", "Sell", 60, 152}, Trade{"S2", "Sell", 90, 412},
+                          Trade{"S1", "Sell", 40, 318.75}, Trade{"S3", "Buy", 500, 149.5}}) {
+    text(row, 0, tr.symbol);
+    text(row, 1, tr.side);
+    number(row, 2, tr.qty);
+    number(row, 3, tr.price);
+    ++row;
+  }
+  text(1, 5, "Symbol"), text(1, 6, "Qty"), text(2, 5, "S1"), text(2, 6, "&gt;80"), text(4, 5, "Symbol"), text(4, 6, "Qty"), text(5, 5, "S3"), number(5, 6, 500);
+  formula(1, 12, "1+1");
+  const double xs[] = {2, 4, 4, 5, 7, 9, 10, 12, 15, 18}, ys[] = {1.5, 3.9, 4.1, 5.5, 6.8, 9.4, 9.9, 12.7, 14.6, 18.2};
+  const double rs[] = {0.012, -0.008, 0.021, -0.015, 0.004, 0.017, -0.022, 0.009, 0.013, -0.005};
+  for (int i = 0; i < 10; ++i) number(i + 2, 7, xs[i]), number(i + 2, 8, ys[i]), number(i + 2, 9, rs[i]);
+  const double months[] = {112, 118, 132, 129, 121, 135, 148, 148, 136, 119, 104, 118};
+  for (int i = 0; i < 12; ++i) number(i + 2, 10, months[i]), number(i + 2, 11, i + 1);
+  for (size_t k = 0; k < std::size(kPlain); ++k) formula(kPlain[k].row, 26 + static_cast<int>(k / 2), kPlain[k].formula);
+  std::string rows;
+  for (const auto& [r, line] : cells) {
+    rows += "<row r=\"" + std::to_string(r) + "\">";
+    for (const auto& [col, cell] : line) rows += cell;
+    rows += "</row>";
+  }
+  const std::string wbx = "<workbook xmlns=\"" + main_ns + "\" xmlns:r=\"" + rel_ns + "\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets>"
+                          "<definedNames><definedName name=\"One\">Sheet1!$H$2</definedName><definedName name=\"Price\">Sheet1!$D:$D</definedName>"
+                          "<definedName name=\"Qty\">Sheet1!$C:$C</definedName><definedName name=\"Rate\">0.05</definedName>"
+                          "<definedName name=\"Sym\">Sheet1!$A$2:$A$11</definedName></definedNames></workbook>";
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(OneSheetXlsx("<worksheet xmlns=\"" + main_ns + "\"><sheetData>" + rows + "</sheetData></worksheet>", wbx), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  d.Recalc();
+  size_t failed = 0;
+  for (size_t k = 0; k < std::size(kPlain); ++k) {
+    const Plain& x = kPlain[k];
+    const uint32_t r = static_cast<uint32_t>(x.row - 1), col = 26 + static_cast<uint32_t>(k / 2);
+    const yc::core::Value v = d.GetValue(a, r, col);
+    bool same = true;
+    switch (x.kind) {
+      case 'n': {
+        const double want = std::atof(x.value);
+        same = v.IsNumeric() && std::abs(v.AsDouble() - want) <= 1e-9 * std::max(1.0, std::abs(want));
+        break;
+      }
+      case 's': same = v.IsString() && v.str() == x.value; break;
+      case 'b': same = v.IsBool() && v.boolean() == (std::string(x.value) == "True"); break;
+      case 'e': same = v.IsError() && std::string(yc::core::ErrorText(v.error())) == x.value; break;
+      default: same = v.IsEmpty() || (v.IsNumeric() && v.AsDouble() == 0) || (v.IsString() && v.str().empty());
+    }
+    // (an intersection of two references is written with brackets here: @(A1:A3 A2:C2))
+    const bool as_excel = std::strchr(x.excel, ' ') != nullptr || d.GetFormulaA1(a, r, col) == std::string("=") + x.excel;
+    if ((!same || !as_excel) && ++failed <= 12) {
+      INFO("=" << x.formula << " in row " << x.row << ": Excel reads =" << x.excel << " and has " << x.value << "; here " << d.GetFormulaA1(a, r, col) << " is "
+               << yc::engine::DisplayTextOf(v, "General"));
+      CHECK(same);
+      CHECK(as_excel);
+    }
+  }
+  CHECK(failed == 0);
+  // ... and a formula many cells share (a column Excel filled down) is read the same way
+  const std::string shared =
+      "<worksheet xmlns=\"" + main_ns + "\"><sheetData>"
+      "<row r=\"1\"><c r=\"A1\"><v>10</v></c><c r=\"B1\"><f t=\"shared\" ref=\"B1:B3\" si=\"0\">A:A*2</f><v>20</v></c></row>"
+      "<row r=\"2\"><c r=\"A2\"><v>11</v></c><c r=\"B2\"><f t=\"shared\" si=\"0\"/><v>22</v></c></row>"
+      "<row r=\"3\"><c r=\"A3\"><v>12</v></c><c r=\"B3\"><f t=\"shared\" si=\"0\"/><v>24</v></c></row>"
+      "</sheetData></worksheet>";
+  yc::model::Workbook wb2;
+  REQUIRE(io::ImportXlsxBytes(OneSheetXlsx(shared), &wb2, &err, &warnings));
+  yc::engine::Document d2(std::move(wb2));
+  d2.Recalc();
+  const uint32_t a2 = d2.wb().sheets[0]->id;
+  for (uint32_t r = 0; r < 3; ++r) {
+    CHECK(d2.GetFormulaA1(a2, r, 1) == "=@A:A*2");
+    CHECK(d2.GetValue(a2, r, 1).AsDouble() == (10 + r) * 2);
+  }
+  // an array formula is as it was: Excel wrote it that way because it is one
+  const std::string array =
+      "<worksheet xmlns=\"" + main_ns + "\"><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"C1\" cm=\"1\"><f t=\"array\" ref=\"C1:C2\">A1:A2*2</f><v>2</v></c></row>"
+      "<row r=\"2\"><c r=\"A2\"><v>2</v></c><c r=\"C2\"><v>4</v></c></row></sheetData></worksheet>";
+  yc::model::Workbook wb3;
+  REQUIRE(io::ImportXlsxBytes(OneSheetXlsx(array), &wb3, &err, &warnings));
+  yc::engine::Document d3(std::move(wb3));
+  d3.Recalc();
+  CHECK(d3.GetFormulaA1(d3.wb().sheets[0]->id, 0, 2) == "=A1:A2*2");
+  CHECK(d3.GetValue(d3.wb().sheets[0]->id, 1, 2).AsDouble() == 4);
 }

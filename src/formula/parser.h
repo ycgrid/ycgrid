@@ -38,7 +38,9 @@ struct ParseResult {
 // R3, C[1]:C[2]); the A1 cell names (A1, B2) are then plain names
 // keep_order: a range's ends stay as written (a defined name shown as Excel keeps it: $C2:B$5 after a column went in
 // at B, measured); otherwise they are put in order per dimension, as a typed formula is (=SUM($C1:B2) is B1:$C2)
-ParseResult Parse(std::string_view text, core::CellPos origin, const SheetResolver* sheets, bool r1c1 = false, bool keep_order = false);
+// stored: the text of a formula a file kept, read as it is. A typed formula loses a plus written against a number
+// (++1 is =+1), and a kept one lost another each time its file was opened
+ParseResult Parse(std::string_view text, core::CellPos origin, const SheetResolver* sheets, bool r1c1 = false, bool keep_order = false, bool stored = false);
 
 // dedup key of shared formulas (R1C1 semantics, including sheet ids)
 std::string SerializeKey(const Node& root);

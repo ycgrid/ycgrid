@@ -8,6 +8,10 @@ the right values is closed as `ignored`, without measuring it in Excel.
 |---|---|---|
 | `scripts/common_use.py` | an afternoon of ordinary work on a trade list, its price list, summary and common functions: typing, sorting, filtering, inserting, Undo, PivotTables, saving, `.xlsx`, `.csv`; 40 to 400 rows, or 300,000 with `--big` | any cell of any sheet that isn't what a Python model says, an error, a dialog left open, a window still for 3 s |
 | `tests/fuzz/doc_fuzz.cpp` (`yc_doc_fuzz`) | the engine alone, thousands of random steps a second (`--more`, `--wide`, `--gaps`, `--xlsx`) | Undo / Redo or a saved file that doesn't give back the same content, an exception |
+| `tests/fuzz/open_fuzz.cpp` (`yc_open_fuzz`) | damaged copies of workbook files, thousands a second: a change inside a `.ycg` chunk with its checksums made right, inside an `.xlsx` part, in a `.csv` | a crash, a hang, memory taken by a length the file gave |
+| `tests/fuzz/input_fuzz.cpp` (`yc_input_fuzz`) | any text, a million a minute: typed into a cell, given to the functions that read text, as a number format, as a line of a file | a crash, a hang, a cell's value that a save doesn't give back |
+| `scripts/asan_check.py` | the unit tests and the three fuzzers in the AddressSanitizer build (`scripts\build.cmd asan`) | a read or a write outside memory, or of freed memory, that the release build doesn't notice |
+| `scripts/leak_check.py` | each everyday operation done and taken back 300 times in one YCGrid, as in a day that never closes it | memory, handles, threads or GDI objects that go on growing |
 | `scripts/chaos.py` | a hurried person: clicks, keys, dialogs, docking, on the debug build | a crash, a freeze, an ImGui assertion, a stuck dialog |
 | `scripts/basics.py --sequences` | basic operations in random order in every state | Undo / Redo not exact, a read-only sheet changed |
 | `scripts/calc_fuzz.py`, `formula_fuzz.py` | random edits, formulas and nestings | a value that a full recalculation, Undo or a reopened file changes; a formula that ends the process |

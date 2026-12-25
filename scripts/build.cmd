@@ -3,7 +3,10 @@ chcp 65001 >nul
 rem SPDX-License-Identifier: Apache-2.0
 rem ============================================================================
 rem  YCGrid one-step build
-rem    scripts\build.cmd [release|debug|clang] [/silent]
+rem    scripts\build.cmd [release|debug|clang|asan] [/silent] [/notest]
+rem  asan: the release build with AddressSanitizer (build\msvc-asan, dist_asan); its unit tests stop at the first
+rem        read or write outside memory (scripts\asan_check.py runs them side by side, with the fuzzers).
+rem  /notest: build only, the unit tests aren't run.
 rem  1) find Visual Studio with vswhere  2) load vcvars64  3) check the submodules
 rem  4) cmake --preset (with the deps.lock version checks)  5) cmake --build
 rem  Only uses tools built into Windows and Visual Studio; no PowerShell.
@@ -15,11 +18,14 @@ set "ROOT=%~dp0.."
 for %%I in ("%ROOT%") do set "ROOT=%%~fI"
 set "PRESET=msvc-release"
 set "SILENT=0"
+set "NOTEST=0"
 for %%A in (%*) do (
   if /I "%%~A"=="release" set "PRESET=msvc-release"
   if /I "%%~A"=="debug"   set "PRESET=msvc-debug"
   if /I "%%~A"=="clang"   set "PRESET=clang-cl-release"
+  if /I "%%~A"=="asan"    set "PRESET=msvc-asan"
   if /I "%%~A"=="/silent" set "SILENT=1"
+  if /I "%%~A"=="/notest" set "NOTEST=1"
 )
 
 echo [YCGrid] Build configuration: %PRESET%
@@ -84,6 +90,9 @@ if not "!errorlevel!"=="0" (
 )
 
 rem --- 4. Unit tests ----------------------------------------------------------------
+rem (the sanitizer's build does the same work many times slower: the tests' time limits allow for it)
+if /I "%PRESET%"=="msvc-asan" if not defined YCGRID_TEST_SLOWER set "YCGRID_TEST_SLOWER=30"
+if "%NOTEST%"=="1" goto :built
 if exist "build\%PRESET%\tests\yc_unit_tests.exe" (
   echo [YCGrid] Unit tests
   "build\%PRESET%\tests\yc_unit_tests.exe"
@@ -92,6 +101,7 @@ if exist "build\%PRESET%\tests\yc_unit_tests.exe" (
     goto :fail_pop
   )
 )
+:built
 popd
 
 echo [YCGrid] Build finished: build\%PRESET%\

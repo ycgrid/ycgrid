@@ -3,6 +3,7 @@ find_package(Catch2 3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 
 add_executable(yc_unit_tests
+  unit/no_dialogs.cpp
   unit/test_listener.cpp
   unit/test_coverage_text.cpp
   unit/test_coverage_msgpack.cpp
@@ -109,6 +110,7 @@ add_executable(yc_unit_tests
   unit/test_round8_files.cpp
   unit/test_excel_measured.cpp
   unit/test_excel_measured_formulas.cpp
+  unit/test_excel_function_values.cpp
   unit/test_measured_moves.cpp
   unit/test_array_self.cpp
   unit/test_round8_calc.cpp
@@ -134,6 +136,7 @@ if(MSVC)
   # an incremental link of this large test binary with its manifest resource fails with LNK1104 (MSVC 14.51)
   target_link_options(yc_unit_tests PRIVATE /INCREMENTAL:NO)
 endif()
+yc_asan_runtime(yc_unit_tests)
 
 include(Catch)
 catch_discover_tests(yc_unit_tests)
@@ -146,3 +149,20 @@ target_link_libraries(yc_doc_fuzz PRIVATE yc_engine yc_io yc_ui)
 yc_target_defaults(yc_doc_fuzz)
 # an incremental link of it ends with LNK1104 (MSVC 14.51), and its .pdb grew to over 1 GB
 target_link_options(yc_doc_fuzz PRIVATE /INCREMENTAL:NO)
+yc_asan_runtime(yc_doc_fuzz)
+
+# damaged files, in-process: changed copies of .ycg, .xlsx and .csv files open as an error or as a workbook, never as
+# a crash, a hang or all the memory (tests/fuzz/open_fuzz.cpp; check_parallel's open_fuzz job runs it)
+add_executable(yc_open_fuzz fuzz/open_fuzz.cpp)
+target_link_libraries(yc_open_fuzz PRIVATE yc_engine yc_io yc_ui)
+yc_target_defaults(yc_open_fuzz)
+target_link_options(yc_open_fuzz PRIVATE /INCREMENTAL:NO)
+yc_asan_runtime(yc_open_fuzz)
+
+# any text, in-process: typed into a cell, given to the functions that read text, as a number format, as a line of a
+# file (tests/fuzz/input_fuzz.cpp)
+add_executable(yc_input_fuzz fuzz/input_fuzz.cpp)
+target_link_libraries(yc_input_fuzz PRIVATE yc_engine yc_io yc_ui)
+yc_target_defaults(yc_input_fuzz)
+target_link_options(yc_input_fuzz PRIVATE /INCREMENTAL:NO)
+yc_asan_runtime(yc_input_fuzz)

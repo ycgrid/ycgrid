@@ -1,0 +1,1965 @@
+{
+"excel": "16.0 build 20326",
+"values": {
+"\"[\"&TRIM(\"  a   b  \")&\"]\"": {
+"kind": "string",
+"value": "[a b]"
+},
+"AMORDEGRC(2400,39679,39813,300,0,0.15,1)": {
+"kind": "number",
+"value": "330"
+},
+"AMORDEGRC(2400,39679,39813,300,1,0.15,1)": {
+"kind": "number",
+"value": "776"
+},
+"ATAN(-1E10)": {
+"kind": "number",
+"value": "-1.5707963266948965"
+},
+"ATAN(1)": {
+"kind": "number",
+"value": "0.78539816339744828"
+},
+"AVEDEV($H$2:$H$11)": {
+"kind": "number",
+"value": "4.1999999999999993"
+},
+"AVEDEV($J$2:$J$11)": {
+"kind": "number",
+"value": "0.012079999999999999"
+},
+"AVERAGEIF($A$2:$A$11,\"S2\",$D$2:$D$11)": {
+"kind": "number",
+"value": "410.25"
+},
+"AVERAGEIF($A$2:$A$11,\"S9\",$D$2:$D$11)": {
+"kind": "error",
+"value": "#DIV/0!"
+},
+"AVERAGEIF($C$2:$C$11,\">100\")": {
+"kind": "number",
+"value": "292.5"
+},
+"AVERAGEIFS($C$2:$C$11,$D$2:$D$11,\">=300\",$D$2:$D$11,\"<400\")": {
+"kind": "number",
+"value": "67.5"
+},
+"AVERAGEIFS($D$2:$D$11,$A$2:$A$11,\"S1\",$B$2:$B$11,\"Buy\")": {
+"kind": "number",
+"value": "322.875"
+},
+"BESSELI(1.5,1)": {
+"kind": "number",
+"value": "0.981666428475166"
+},
+"BESSELI(4.2,3)": {
+"kind": "number",
+"value": "4.2119523173261832"
+},
+"BESSELK(0.1,0)": {
+"kind": "number",
+"value": "2.427069024858024"
+},
+"BESSELK(1.5,1)": {
+"kind": "number",
+"value": "0.27738780363225868"
+},
+"BESSELY(10,4)": {
+"kind": "number",
+"value": "-0.14494951164408865"
+},
+"BESSELY(2.5,1)": {
+"kind": "number",
+"value": "0.14591813750831284"
+},
+"BETA.DIST(0.3,2,5,TRUE)": {
+"kind": "number",
+"value": "0.579825"
+},
+"BETA.DIST(2,8,10,FALSE,1,3)": {
+"kind": "number",
+"value": "1.4837646484375"
+},
+"BETA.DIST(2,8,10,TRUE,1,3)": {
+"kind": "number",
+"value": "0.68547058105468728"
+},
+"BETA.INV(0.05,2,5)": {
+"kind": "number",
+"value": "0.062849891708354366"
+},
+"BETA.INV(0.685470581,8,10,1,3)": {
+"kind": "number",
+"value": "1.9999999999631426"
+},
+"BETAINV(0.685470581,8,10,1,3)": {
+"kind": "number",
+"value": "1.9999999999631426"
+},
+"BETAINV(0.9,3,3)": {
+"kind": "number",
+"value": "0.75336354671153338"
+},
+"BIN2HEX(11111011,4)": {
+"kind": "string",
+"value": "00FB"
+},
+"BIN2HEX(1111111111)": {
+"kind": "string",
+"value": "FFFFFFFFFF"
+},
+"BIN2OCT(1001,3)": {
+"kind": "string",
+"value": "011"
+},
+"BIN2OCT(1111111111)": {
+"kind": "string",
+"value": "7777777777"
+},
+"BINOM.DIST(3,20,0.1,FALSE)": {
+"kind": "number",
+"value": "0.19011987137619887"
+},
+"BINOM.DIST(3,20,0.1,TRUE)": {
+"kind": "number",
+"value": "0.867046676565665"
+},
+"BINOM.DIST.RANGE(60,0.75,45,50)": {
+"kind": "number",
+"value": "0.52362979347188721"
+},
+"BINOM.DIST.RANGE(60,0.75,48)": {
+"kind": "number",
+"value": "0.0839749674290475"
+},
+"BINOM.INV(10,0.5,0.3)": {
+"kind": "number",
+"value": "4"
+},
+"BINOM.INV(100,0.2,0.95)": {
+"kind": "number",
+"value": "27"
+},
+"BINOM.INV(6,0.75,0.5)": {
+"kind": "number",
+"value": "5"
+},
+"BINOMDIST(6,10,0.5,FALSE)": {
+"kind": "number",
+"value": "0.20507812500000006"
+},
+"BINOMDIST(6,10,0.5,TRUE)": {
+"kind": "number",
+"value": "0.828125"
+},
+"BITLSHIFT(1024,-4)": {
+"kind": "number",
+"value": "64"
+},
+"BITLSHIFT(4,2)": {
+"kind": "number",
+"value": "16"
+},
+"BITOR(23,10)": {
+"kind": "number",
+"value": "31"
+},
+"BITRSHIFT(1,-3)": {
+"kind": "number",
+"value": "8"
+},
+"BITRSHIFT(13,2)": {
+"kind": "number",
+"value": "3"
+},
+"BITXOR(5,3)": {
+"kind": "number",
+"value": "6"
+},
+"CHIDIST(0.5,1)": {
+"kind": "number",
+"value": "0.47950012218695348"
+},
+"CHIDIST(18.307,10)": {
+"kind": "number",
+"value": "0.050000589091398109"
+},
+"CHIDIST(3.5,4)": {
+"kind": "number",
+"value": "0.47787834448872379"
+},
+"CHIINV(0.001,25)": {
+"kind": "number",
+"value": "52.619655776172841"
+},
+"CHIINV(0.05,10)": {
+"kind": "number",
+"value": "18.307038053275146"
+},
+"CHIINV(0.5,3)": {
+"kind": "number",
+"value": "2.3659738843753373"
+},
+"CHISQ.DIST(0.5,1,FALSE)": {
+"kind": "number",
+"value": "0.43939128946772238"
+},
+"CHISQ.DIST(3.5,4,FALSE)": {
+"kind": "number",
+"value": "0.15205220051913951"
+},
+"CHISQ.DIST(3.5,4,TRUE)": {
+"kind": "number",
+"value": "0.52212165551127621"
+},
+"CHISQ.DIST.RT(3.5,4)": {
+"kind": "number",
+"value": "0.47787834448872379"
+},
+"CHISQ.DIST.RT(30,12)": {
+"kind": "number",
+"value": "0.0027924293327009166"
+},
+"CHISQ.INV(0.1,2)": {
+"kind": "number",
+"value": "0.21072103131565262"
+},
+"CHISQ.INV(0.95,10)": {
+"kind": "number",
+"value": "18.307038053275139"
+},
+"CHISQ.INV(0.999,40)": {
+"kind": "number",
+"value": "73.4019575189911"
+},
+"CHISQ.INV.RT(0.05,10)": {
+"kind": "number",
+"value": "18.307038053275146"
+},
+"CHISQ.INV.RT(0.9,7)": {
+"kind": "number",
+"value": "2.8331069178153436"
+},
+"CHISQ.TEST({58,35;11,25;10,23},{45.35,47.65;17.56,18.44;16.09,16.91})": {
+"kind": "number",
+"value": "0.00030819201700830936"
+},
+"CHITEST({58,35;11,25;10,23},{45.35,47.65;17.56,18.44;16.09,16.91})": {
+"kind": "number",
+"value": "0.00030819201700830936"
+},
+"CONFIDENCE(0.05,2.5,50)": {
+"kind": "number",
+"value": "0.69295191217483865"
+},
+"CONFIDENCE.NORM(0.01,1,9)": {
+"kind": "number",
+"value": "0.85860976784963328"
+},
+"CONFIDENCE.NORM(0.05,2.5,50)": {
+"kind": "number",
+"value": "0.69295191217483865"
+},
+"CONFIDENCE.T(0.05,1.2,25)": {
+"kind": "number",
+"value": "0.49533565479072611"
+},
+"CONFIDENCE.T(0.1,3.5,8)": {
+"kind": "number",
+"value": "2.3444214135126651"
+},
+"CORREL($H$2:$H$11,$I$2:$I$11)": {
+"kind": "number",
+"value": "0.99736125798316444"
+},
+"CORREL($J$2:$J$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "-0.071881713565272412"
+},
+"CORREL({3,2,4,5,6},{9,7,12,15,17})": {
+"kind": "number",
+"value": "0.99705448550158138"
+},
+"COUNTIFS($A$2:$A$11,\"S1\",$B$2:$B$11,\"Sell\")": {
+"kind": "number",
+"value": "2"
+},
+"COUNTIFS($A$2:$A$11,\"s?\",$C$2:$C$11,\"<>50\")": {
+"kind": "number",
+"value": "9"
+},
+"COUNTIFS($C$2:$C$11,\">=100\",$D$2:$D$11,\"<400\")": {
+"kind": "number",
+"value": "3"
+},
+"COUPDAYS(40568,40862,2,1)": {
+"kind": "number",
+"value": "181"
+},
+"COUPDAYS(40568,40862,4,0)": {
+"kind": "number",
+"value": "90"
+},
+"COUPDAYSNC(40568,40862,2,1)": {
+"kind": "number",
+"value": "110"
+},
+"COUPDAYSNC(40568,40862,4,0)": {
+"kind": "number",
+"value": "20"
+},
+"COUPNCD(40568,40862,1,0)": {
+"kind": "number",
+"value": "40862"
+},
+"COUPNCD(40568,40862,2,1)": {
+"kind": "number",
+"value": "40678"
+},
+"COUPPCD(40568,40862,1,0)": {
+"kind": "number",
+"value": "40497"
+},
+"COUPPCD(40568,40862,2,1)": {
+"kind": "number",
+"value": "40497"
+},
+"COVAR($H$2:$H$11,$I$2:$I$11)": {
+"kind": "number",
+"value": "24.794"
+},
+"COVAR($J$2:$J$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "-0.0048600000000000015"
+},
+"COVARIANCE.P($H$2:$H$11,$I$2:$I$11)": {
+"kind": "number",
+"value": "24.794"
+},
+"COVARIANCE.P($J$2:$J$11,$I$2:$I$11)": {
+"kind": "number",
+"value": "-0.0052460000000000024"
+},
+"COVARIANCE.S($H$2:$H$11,$I$2:$I$11)": {
+"kind": "number",
+"value": "27.548888888888889"
+},
+"COVARIANCE.S({2,4,8},{5,11,12})": {
+"kind": "number",
+"value": "9.6666666666666679"
+},
+"CRITBINOM(10,0.5,0.3)": {
+"kind": "number",
+"value": "4"
+},
+"CRITBINOM(50,0.3,0.9)": {
+"kind": "number",
+"value": "19"
+},
+"CUMPRINC(0.09/12,360,125000,1,1,0)": {
+"kind": "number",
+"value": "-68.2782711809784"
+},
+"CUMPRINC(0.09/12,360,125000,13,24,0)": {
+"kind": "number",
+"value": "-934.10712342089789"
+},
+"CUMPRINC(0.09/12,360,125000,13,24,1)": {
+"kind": "number",
+"value": "-927.15347237806236"
+},
+"DATEVALUE(\"2024-02-29\")": {
+"kind": "number",
+"value": "45351"
+},
+"DATEVALUE(\"2026/12/25 13:45\")": {
+"kind": "number",
+"value": "46381"
+},
+"DATEVALUE(\"2026/12/25\")": {
+"kind": "number",
+"value": "46381"
+},
+"DAVERAGE($A$1:$D$11,\"Price\",$F$1:$F$2)": {
+"kind": "number",
+"value": "321.625"
+},
+"DAVERAGE($A$1:$D$11,\"Qty\",$G$1:$G$2)": {
+"kind": "number",
+"value": "226.66666666666666"
+},
+"DAVERAGE($A$1:$D$11,4,$F$1:$G$2)": {
+"kind": "number",
+"value": "320.5"
+},
+"DAY(45351.9)": {
+"kind": "number",
+"value": "29"
+},
+"DAY(46381)": {
+"kind": "number",
+"value": "25"
+},
+"DAY(60)": {
+"kind": "number",
+"value": "29"
+},
+"DAY(61)": {
+"kind": "number",
+"value": "1"
+},
+"DAYS(\"2026/3/1\",\"2026/2/1\")": {
+"kind": "number",
+"value": "28"
+},
+"DAYS(46381,45351)": {
+"kind": "number",
+"value": "1030"
+},
+"DCOUNT($A$1:$D$11,\"Qty\",$F$1:$F$2)": {
+"kind": "number",
+"value": "4"
+},
+"DCOUNT($A$1:$D$11,,$G$1:$G$2)": {
+"kind": "number",
+"value": "6"
+},
+"DCOUNTA($A$1:$D$11,\"Side\",$G$1:$G$2)": {
+"kind": "number",
+"value": "6"
+},
+"DEC2HEX(-54)": {
+"kind": "string",
+"value": "FFFFFFFFCA"
+},
+"DEC2HEX(100,4)": {
+"kind": "string",
+"value": "0064"
+},
+"DEC2OCT(-100)": {
+"kind": "string",
+"value": "7777777634"
+},
+"DEC2OCT(58,3)": {
+"kind": "string",
+"value": "072"
+},
+"DEGREES(PI()/3)": {
+"kind": "number",
+"value": "59.999999999999993"
+},
+"DEVSQ($H$2:$H$11)": {
+"kind": "number",
+"value": "244.40000000000003"
+},
+"DEVSQ($J$2:$J$11)": {
+"kind": "number",
+"value": "0.0018704"
+},
+"DGET($A$1:$D$11,\"Price\",$F$4:$G$5)": {
+"kind": "number",
+"value": "149.5"
+},
+"DMAX($A$1:$D$11,\"Qty\",$F$1:$F$2)": {
+"kind": "number",
+"value": "100"
+},
+"DMAX($A$1:$D$11,4,$F$1:$G$2)": {
+"kind": "number",
+"value": "320.5"
+},
+"DMIN($A$1:$D$11,\"Price\",$F$1:$F$2)": {
+"kind": "number",
+"value": "318.75"
+},
+"DMIN($A$1:$D$11,3,$G$1:$G$2)": {
+"kind": "number",
+"value": "90"
+},
+"DOLLARFR(1.125,16)": {
+"kind": "number",
+"value": "1.02"
+},
+"DOLLARFR(1.125,32)": {
+"kind": "number",
+"value": "1.04"
+},
+"DPRODUCT($A$1:$D$11,\"Qty\",$F$1:$G$2)": {
+"kind": "number",
+"value": "100"
+},
+"DSTDEV($A$1:$D$11,\"Price\",$F$1:$F$2)": {
+"kind": "number",
+"value": "2.7575653512957161"
+},
+"DSTDEVP($A$1:$D$11,\"Price\",$F$1:$F$2)": {
+"kind": "number",
+"value": "2.38812164681785"
+},
+"DSUM($A$1:$D$11,\"Qty\",$F$1:$F$2)": {
+"kind": "number",
+"value": "270"
+},
+"DSUM($A$1:$D$11,\"Qty\",$F$1:$G$2)": {
+"kind": "number",
+"value": "100"
+},
+"DURATION(43282,47665,0.05,0.05,1,0)": {
+"kind": "number",
+"value": "9.30641421827125"
+},
+"DURATION(43282,47665,0.08,0.09,2,1)": {
+"kind": "number",
+"value": "7.7582464995000571"
+},
+"DVAR($A$1:$D$11,\"Price\",$F$1:$F$2)": {
+"kind": "number",
+"value": "7.604166666666667"
+},
+"DVARP($A$1:$D$11,\"Price\",$F$1:$F$2)": {
+"kind": "number",
+"value": "5.703125"
+},
+"ENCODEURL(\"a b&c=d/é?\")": {
+"kind": "string",
+"value": "a%20b%26c%3Dd%2F%C3%A9%3F"
+},
+"ENCODEURL(\"https://x.com/q?a=1 2\")": {
+"kind": "string",
+"value": "https%3A%2F%2Fx.com%2Fq%3Fa%3D1%202"
+},
+"ERF.PRECISE(-0.1)": {
+"kind": "number",
+"value": "-0.11246291601828493"
+},
+"ERF.PRECISE(1.2)": {
+"kind": "number",
+"value": "0.91031397822963533"
+},
+"ERFC(-0.5)": {
+"kind": "number",
+"value": "1.5204998778130465"
+},
+"ERFC(1)": {
+"kind": "number",
+"value": "0.15729920705028513"
+},
+"ERFC(4)": {
+"kind": "number",
+"value": "1.5417257900280017E-08"
+},
+"ERFC.PRECISE(0.3)": {
+"kind": "number",
+"value": "0.67137324054087255"
+},
+"ERFC.PRECISE(5)": {
+"kind": "number",
+"value": "1.5374597944280339E-12"
+},
+"ERROR.TYPE(1/0)": {
+"kind": "number",
+"value": "2"
+},
+"ERROR.TYPE(NA())": {
+"kind": "number",
+"value": "7"
+},
+"ERROR.TYPE(SQRT(-1))": {
+"kind": "number",
+"value": "6"
+},
+"EXPON.DIST(0.2,10,TRUE)": {
+"kind": "number",
+"value": "0.8646647167633873"
+},
+"EXPON.DIST(3,0.5,FALSE)": {
+"kind": "number",
+"value": "0.11156508007421491"
+},
+"EXPONDIST(0.2,10,FALSE)": {
+"kind": "number",
+"value": "1.353352832366127"
+},
+"EXPONDIST(0.2,10,TRUE)": {
+"kind": "number",
+"value": "0.8646647167633873"
+},
+"F.DIST(2.5,4,10,FALSE)": {
+"kind": "number",
+"value": "0.093750000000000028"
+},
+"F.DIST(2.5,4,10,TRUE)": {
+"kind": "number",
+"value": "0.890625"
+},
+"F.DIST.RT(0.8,12,7)": {
+"kind": "number",
+"value": "0.650093348144174"
+},
+"F.DIST.RT(2.5,4,10)": {
+"kind": "number",
+"value": "0.109375"
+},
+"F.INV(0.1,3,30)": {
+"kind": "number",
+"value": "0.19349428377708783"
+},
+"F.INV(0.95,4,10)": {
+"kind": "number",
+"value": "3.4780496907652267"
+},
+"F.INV.RT(0.05,4,10)": {
+"kind": "number",
+"value": "3.4780496907652281"
+},
+"F.INV.RT(0.5,8,8)": {
+"kind": "number",
+"value": "0.99999999999999989"
+},
+"F.TEST($H$2:$H$11,$I$2:$I$11)": {
+"kind": "number",
+"value": "0.9603846135447125"
+},
+"F.TEST({6,7,9,15,21},{20,28,31,38,40})": {
+"kind": "number",
+"value": "0.64831784678617432"
+},
+"FALSE()": {
+"kind": "bool",
+"value": "False"
+},
+"FDIST(15.2,6,4)": {
+"kind": "number",
+"value": "0.010008406507944358"
+},
+"FDIST(2.5,4,10)": {
+"kind": "number",
+"value": "0.109375"
+},
+"FILTERXML(\"<a><b>1</b><b>2</b></a>\",\"//b[2]\")": {
+"kind": "number",
+"value": "2"
+},
+"FINV(0.01,6,4)": {
+"kind": "number",
+"value": "15.206864861157531"
+},
+"FINV(0.05,4,10)": {
+"kind": "number",
+"value": "3.4780496907652281"
+},
+"FISHER(-0.3)": {
+"kind": "number",
+"value": "-0.30951960420311175"
+},
+"FISHER(0.75)": {
+"kind": "number",
+"value": "0.97295507452765662"
+},
+"FISHERINV(-1.5)": {
+"kind": "number",
+"value": "-0.90514825364486651"
+},
+"FISHERINV(0.972955)": {
+"kind": "number",
+"value": "0.74999996739414843"
+},
+"FORECAST(0,$I$2:$I$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "-0.064566284779049354"
+},
+"FORECAST(20,$I$2:$I$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "20.225122749590831"
+},
+"FORECAST.LINEAR(20,$I$2:$I$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "20.225122749590831"
+},
+"FORECAST.LINEAR(7.5,$J$2:$J$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "0.0028187397708674304"
+},
+"FORMULATEXT($M$1)": {
+"kind": "string",
+"value": "=1+1"
+},
+"FTEST($H$2:$H$11,$I$2:$I$11)": {
+"kind": "number",
+"value": "0.9603846135447125"
+},
+"GAMMA(-3.75)": {
+"kind": "number",
+"value": "0.26786612886141664"
+},
+"GAMMA(0.5)": {
+"kind": "number",
+"value": "1.7724538509055161"
+},
+"GAMMA(4.5)": {
+"kind": "number",
+"value": "11.63172839656745"
+},
+"GAMMA.DIST(10,9,2,FALSE)": {
+"kind": "number",
+"value": "0.032639019674079374"
+},
+"GAMMA.DIST(10,9,2,TRUE)": {
+"kind": "number",
+"value": "0.068093634721848553"
+},
+"GAMMA.INV(0.01,0.5,1)": {
+"kind": "number",
+"value": "7.8543928954851014E-05"
+},
+"GAMMA.INV(0.5,3,2)": {
+"kind": "number",
+"value": "5.3481206274471216"
+},
+"GAMMA.INV(0.95,9,0.5)": {
+"kind": "number",
+"value": "7.2173248575981566"
+},
+"GAMMADIST(10,9,2,FALSE)": {
+"kind": "number",
+"value": "0.032639019674079374"
+},
+"GAMMADIST(10,9,2,TRUE)": {
+"kind": "number",
+"value": "0.068093634721848553"
+},
+"GAMMAINV(0.068094,9,2)": {
+"kind": "number",
+"value": "10.00001119143718"
+},
+"GAMMAINV(0.5,3,2)": {
+"kind": "number",
+"value": "5.3481206274471216"
+},
+"GAMMALN(0.1)": {
+"kind": "number",
+"value": "2.2527126517342055"
+},
+"GAMMALN(4.5)": {
+"kind": "number",
+"value": "2.4537365708424423"
+},
+"GAMMALN.PRECISE(0.1)": {
+"kind": "number",
+"value": "2.2527126517342055"
+},
+"GAMMALN.PRECISE(120)": {
+"kind": "number",
+"value": "453.02489623849613"
+},
+"GAMMALN.PRECISE(4.5)": {
+"kind": "number",
+"value": "2.4537365708424423"
+},
+"GAUSS(-0.7)": {
+"kind": "number",
+"value": "-0.258036347776927"
+},
+"GAUSS(1.5)": {
+"kind": "number",
+"value": "0.43319279873114191"
+},
+"HARMEAN($H$2:$H$11)": {
+"kind": "number",
+"value": "5.6833558863328824"
+},
+"HARMEAN($I$2:$I$11)": {
+"kind": "number",
+"value": "5.2481652393137841"
+},
+"HEX2BIN(\"F\",8)": {
+"kind": "string",
+"value": "00001111"
+},
+"HEX2BIN(\"FFFFFFFFFF\")": {
+"kind": "string",
+"value": "1111111111"
+},
+"HEX2DEC(\"A5\")": {
+"kind": "number",
+"value": "165"
+},
+"HEX2DEC(\"FFFFFFFF5B\")": {
+"kind": "number",
+"value": "-165"
+},
+"HEX2OCT(\"F\",3)": {
+"kind": "string",
+"value": "017"
+},
+"HEX2OCT(\"FFFFFFFF00\")": {
+"kind": "string",
+"value": "7777777400"
+},
+"HOUR(\"13:45\")": {
+"kind": "number",
+"value": "13"
+},
+"HOUR(0.75)": {
+"kind": "number",
+"value": "18"
+},
+"HOUR(46381.999999)": {
+"kind": "number",
+"value": "0"
+},
+"HYPERLINK(\"http://example.com\",\"go\")": {
+"kind": "string",
+"value": "go"
+},
+"HYPGEOM.DIST(1,4,8,20,FALSE)": {
+"kind": "number",
+"value": "0.36326109391124861"
+},
+"HYPGEOM.DIST(1,4,8,20,TRUE)": {
+"kind": "number",
+"value": "0.46542827657378727"
+},
+"HYPGEOMDIST(0,5,3,20)": {
+"kind": "number",
+"value": "0.39912280701754393"
+},
+"HYPGEOMDIST(2,10,8,30)": {
+"kind": "number",
+"value": "0.29800484373198016"
+},
+"IMABS(\"5+12i\")": {
+"kind": "number",
+"value": "13"
+},
+"IMAGINARY(\"0-j\")": {
+"kind": "number",
+"value": "-1"
+},
+"IMAGINARY(\"3+4i\")": {
+"kind": "number",
+"value": "4"
+},
+"IMARGUMENT(\"-1-i\")": {
+"kind": "number",
+"value": "-2.3561944901923448"
+},
+"IMARGUMENT(\"3+4i\")": {
+"kind": "number",
+"value": "0.92729521800161219"
+},
+"IMCONJUGATE(\"3+4i\")": {
+"kind": "string",
+"value": "3-4i"
+},
+"IMCOS(\"1+i\")": {
+"kind": "string",
+"value": "0.833730025131149-0.988897705762865i"
+},
+"IMCOSH(\"4+3i\")": {
+"kind": "string",
+"value": "-27.0349456030742+3.85115333481178i"
+},
+"IMCOT(\"4+3i\")": {
+"kind": "string",
+"value": "0.00490118239430447-0.999266927805902i"
+},
+"IMCSC(\"4+3i\")": {
+"kind": "string",
+"value": "-0.0754898329158637+0.0648774713706355i"
+},
+"IMCSCH(\"4+3i\")": {
+"kind": "string",
+"value": "-0.036275889628626-0.0051744731840194i"
+},
+"IMDIV(\"-238+240i\",\"10+24i\")": {
+"kind": "string",
+"value": "5+12i"
+},
+"IMEXP(\"1+i\")": {
+"kind": "string",
+"value": "1.46869393991589+2.28735528717884i"
+},
+"IMLN(\"3+4i\")": {
+"kind": "string",
+"value": "1.6094379124341+0.927295218001612i"
+},
+"IMLOG10(\"3+4i\")": {
+"kind": "string",
+"value": "0.698970004336019+0.402719196273373i"
+},
+"IMLOG2(\"3+4i\")": {
+"kind": "string",
+"value": "2.32192809488736+1.33780421245098i"
+},
+"IMPOWER(\"2+3i\",3)": {
+"kind": "string",
+"value": "-46+9.00000000000001i"
+},
+"IMPRODUCT(\"3+4i\",\"5-3i\")": {
+"kind": "string",
+"value": "27+11i"
+},
+"IMREAL(\"6-9i\")": {
+"kind": "number",
+"value": "6"
+},
+"IMSEC(\"4+3i\")": {
+"kind": "string",
+"value": "-0.0652940278579471-0.0752249603027732i"
+},
+"IMSECH(\"4+3i\")": {
+"kind": "string",
+"value": "-0.0362534969158689-0.00516434460775318i"
+},
+"IMSIN(\"4+3i\")": {
+"kind": "string",
+"value": "-7.61923172032141-6.548120040911i"
+},
+"IMSINH(\"4+3i\")": {
+"kind": "string",
+"value": "-27.0168132580039+3.85373803791938i"
+},
+"IMSQRT(\"1+i\")": {
+"kind": "string",
+"value": "1.09868411346781+0.455089860562227i"
+},
+"IMSQRT(\"3-4i\")": {
+"kind": "string",
+"value": "2-i"
+},
+"IMSUB(\"13+4i\",\"5+3i\")": {
+"kind": "string",
+"value": "8+i"
+},
+"IMTAN(\"4+3i\")": {
+"kind": "string",
+"value": "0.00490825806749606+1.00070953606723i"
+},
+"INDEX(FREQUENCY($H$2:$H$11,{5,10,15}),2)": {
+"kind": "number",
+"value": "3"
+},
+"INDEX(GROWTH($I$2:$I$11,$H$2:$H$11),3)": {
+"kind": "number",
+"value": "3.7925364431579673"
+},
+"INDEX(LINEST($I$2:$I$11,$H$2:$H$11),1,2)": {
+"kind": "number",
+"value": "-0.064566284779047578"
+},
+"INDEX(LINEST($I$2:$I$11,$H$2:$H$11,FALSE),1,1)": {
+"kind": "number",
+"value": "1.0088414634146341"
+},
+"INDEX(LINEST($I$2:$I$11,$H$2:$H$11,TRUE,TRUE),2,1)": {
+"kind": "number",
+"value": "0.026108064963057755"
+},
+"INDEX(LINEST($I$2:$I$11,$H$2:$H$11,TRUE,TRUE),3,1)": {
+"kind": "number",
+"value": "0.99472947892576036"
+},
+"INDEX(LOGEST($I$2:$I$11,$H$2:$H$11),1,1)": {
+"kind": "number",
+"value": "1.1424496236470725"
+},
+"INDEX(LOGEST($I$2:$I$11,$H$2:$H$11),1,2)": {
+"kind": "number",
+"value": "2.2262889306367137"
+},
+"INDEX(LOGEST($I$2:$I$11,$H$2:$H$11,TRUE,TRUE),3,1)": {
+"kind": "number",
+"value": "0.85400706590453968"
+},
+"INDEX(MINVERSE({2,-1,0;-1,2,-1;0,-1,2}),2,3)": {
+"kind": "number",
+"value": "0.49999999999999994"
+},
+"INDEX(MMULT({1,2,3},{4;5;6}),1,1)": {
+"kind": "number",
+"value": "32"
+},
+"INDEX(TREND($I$2:$I$11,$H$2:$H$11),3)": {
+"kind": "number",
+"value": "3.993371522094928"
+},
+"INTERCEPT($I$2:$I$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "-0.064566284779049354"
+},
+"INTERCEPT($J$2:$J$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "0.0043101472995090021"
+},
+"INTRATE(39493,39583,1000000,1014420,2)": {
+"kind": "number",
+"value": "0.05768"
+},
+"IPMT(0.05/12,13,360,300000,0,1)": {
+"kind": "number",
+"value": "-1226.4477342875418"
+},
+"IPMT(0.1,3,3,8000)": {
+"kind": "number",
+"value": "-292.44712990936563"
+},
+"IPMT(0.1/12,1,3*12,8000)": {
+"kind": "number",
+"value": "-66.666666666666671"
+},
+"IRR({-1000,300,400,500,200})": {
+"kind": "number",
+"value": "0.15322137877181552"
+},
+"IRR({-70000,12000,15000,18000,21000,26000})": {
+"kind": "number",
+"value": "0.08663094803652216"
+},
+"IRR({-70000,12000,15000},-0.1)": {
+"kind": "number",
+"value": "-0.44350694133473989"
+},
+"ISERR(1/0)": {
+"kind": "bool",
+"value": "True"
+},
+"ISERR(5)": {
+"kind": "bool",
+"value": "False"
+},
+"ISERR(NA())": {
+"kind": "bool",
+"value": "False"
+},
+"ISFORMULA($H$2)": {
+"kind": "bool",
+"value": "False"
+},
+"ISFORMULA($M$1)": {
+"kind": "bool",
+"value": "True"
+},
+"ISLOGICAL(\"TRUE\")": {
+"kind": "bool",
+"value": "False"
+},
+"ISLOGICAL(TRUE)": {
+"kind": "bool",
+"value": "True"
+},
+"ISNA(1/0)": {
+"kind": "bool",
+"value": "False"
+},
+"ISNA(NA())": {
+"kind": "bool",
+"value": "True"
+},
+"ISNONTEXT(\"a\")": {
+"kind": "bool",
+"value": "False"
+},
+"ISNONTEXT(5)": {
+"kind": "bool",
+"value": "True"
+},
+"ISOWEEKNUM(45292)": {
+"kind": "number",
+"value": "1"
+},
+"ISOWEEKNUM(46023)": {
+"kind": "number",
+"value": "1"
+},
+"ISOWEEKNUM(46381)": {
+"kind": "number",
+"value": "52"
+},
+"ISPMT(0.1,1,3,8000000)": {
+"kind": "number",
+"value": "-533333.33333333337"
+},
+"ISPMT(0.1/12,1,36,8000000)": {
+"kind": "number",
+"value": "-64814.814814814818"
+},
+"KURT($H$2:$H$11)": {
+"kind": "number",
+"value": "-0.61299171107821149"
+},
+"KURT($J$2:$J$11)": {
+"kind": "number",
+"value": "-1.0195493942327816"
+},
+"LEN(CLEAN(CHAR(9)&\"a\"&CHAR(10)&\"b\"&CHAR(31)))": {
+"kind": "number",
+"value": "2"
+},
+"LEN(TRIM(\" \"))": {
+"kind": "number",
+"value": "0"
+},
+"LOG10(1E-5)": {
+"kind": "number",
+"value": "-5"
+},
+"LOG10(86)": {
+"kind": "number",
+"value": "1.9344984512435677"
+},
+"LOGINV(0.039,3.5,1.2)": {
+"kind": "number",
+"value": "3.9952559412689843"
+},
+"LOGINV(0.9,0,1)": {
+"kind": "number",
+"value": "3.6022244792791582"
+},
+"LOGNORM.INV(0.039,3.5,1.2)": {
+"kind": "number",
+"value": "3.9952559412689843"
+},
+"LOGNORM.INV(0.9,0,1)": {
+"kind": "number",
+"value": "3.6022244792791582"
+},
+"LOGNORMDIST(4,3.5,1.2)": {
+"kind": "number",
+"value": "0.039083555706800478"
+},
+"LOGNORMDIST(40,3.5,1.2)": {
+"kind": "number",
+"value": "0.56253501402527584"
+},
+"LOWER(\"Hello WORLD 123\")": {
+"kind": "string",
+"value": "hello world 123"
+},
+"LOWER(\"ÀÉÎ\")": {
+"kind": "string",
+"value": "àéî"
+},
+"MAXIFS($C$2:$C$11,$B$2:$B$11,\"Sell\",$D$2:$D$11,\"<400\")": {
+"kind": "number",
+"value": "60"
+},
+"MAXIFS($D$2:$D$11,$A$2:$A$11,\"S1\")": {
+"kind": "number",
+"value": "325.25"
+},
+"MAXIFS($D$2:$D$11,$C$2:$C$11,\">1000\")": {
+"kind": "number",
+"value": "0"
+},
+"MDETERM({1,2;2,4})": {
+"kind": "number",
+"value": "0"
+},
+"MDETERM({1,2;3,4})": {
+"kind": "number",
+"value": "-2"
+},
+"MDETERM({2,-1,0;-1,2,-1;0,-1,2})": {
+"kind": "number",
+"value": "4"
+},
+"MDURATION(39448,42370,0.08,0.09,2,1)": {
+"kind": "number",
+"value": "5.7356698139188387"
+},
+"MINIFS($C$2:$C$11,$B$2:$B$11,\"Buy\",$D$2:$D$11,\">200\")": {
+"kind": "number",
+"value": "80"
+},
+"MINIFS($D$2:$D$11,$A$2:$A$11,\"S1\")": {
+"kind": "number",
+"value": "318.75"
+},
+"MINIFS($D$2:$D$11,$C$2:$C$11,\">1000\")": {
+"kind": "number",
+"value": "0"
+},
+"MINUTE(0.78125)": {
+"kind": "number",
+"value": "45"
+},
+"MINUTE(46381.5007)": {
+"kind": "number",
+"value": "1"
+},
+"MIRR({-120000,39000,30000,21000,37000,46000},0.1,0.12)": {
+"kind": "number",
+"value": "0.12609413036590511"
+},
+"MIRR({-120000,39000,30000,21000},0.1,0.14)": {
+"kind": "number",
+"value": "-0.040856522072556634"
+},
+"MODE.SNGL($H$2:$H$11)": {
+"kind": "number",
+"value": "4"
+},
+"MODE.SNGL(3,3,5,5,1)": {
+"kind": "number",
+"value": "3"
+},
+"MONTH(0)": {
+"kind": "number",
+"value": "1"
+},
+"MONTH(46381)": {
+"kind": "number",
+"value": "12"
+},
+"MONTH(60)": {
+"kind": "number",
+"value": "2"
+},
+"NEGBINOM.DIST(10,5,0.25,FALSE)": {
+"kind": "number",
+"value": "0.055048660375177853"
+},
+"NEGBINOM.DIST(10,5,0.25,TRUE)": {
+"kind": "number",
+"value": "0.31351405847817665"
+},
+"NEGBINOMDIST(10,5,0.25)": {
+"kind": "number",
+"value": "0.055048660375177853"
+},
+"NEGBINOMDIST(3,2,0.6)": {
+"kind": "number",
+"value": "0.092159999999999992"
+},
+"NORM.INV(0.001,0,1)": {
+"kind": "number",
+"value": "-3.0902323061678132"
+},
+"NORM.INV(0.908789,40,1.5)": {
+"kind": "number",
+"value": "42.00000200956616"
+},
+"NORM.INV(0.999999,0,1)": {
+"kind": "number",
+"value": "4.7534243088170891"
+},
+"NORMDIST(42,40,1.5,FALSE)": {
+"kind": "number",
+"value": "0.10934004978399575"
+},
+"NORMDIST(42,40,1.5,TRUE)": {
+"kind": "number",
+"value": "0.90878878027413212"
+},
+"NORMINV(0.01,100,15)": {
+"kind": "number",
+"value": "65.1047818893874"
+},
+"NORMINV(0.908789,40,1.5)": {
+"kind": "number",
+"value": "42.00000200956616"
+},
+"NORMSDIST(-6)": {
+"kind": "number",
+"value": "9.8658764503769437E-10"
+},
+"NORMSDIST(1.333333)": {
+"kind": "number",
+"value": "0.90878872560409507"
+},
+"NORMSINV(0.000001)": {
+"kind": "number",
+"value": "-4.7534243088228987"
+},
+"NORMSINV(0.9088)": {
+"kind": "number",
+"value": "1.3334017452136098"
+},
+"OCT2BIN(3,3)": {
+"kind": "string",
+"value": "011"
+},
+"OCT2BIN(7777777000)": {
+"kind": "string",
+"value": "1000000000"
+},
+"OCT2DEC(54)": {
+"kind": "number",
+"value": "44"
+},
+"OCT2DEC(7777777533)": {
+"kind": "number",
+"value": "-165"
+},
+"OCT2HEX(100,4)": {
+"kind": "string",
+"value": "0040"
+},
+"OCT2HEX(7777777533)": {
+"kind": "string",
+"value": "FFFFFFFF5B"
+},
+"ODDFPRICE(39763,44256,39736,39873,0.0785,0.0625,100,2,1)": {
+"kind": "number",
+"value": "113.59771747407883"
+},
+"ODDFYIELD(39763,44256,39736,39873,0.0575,84.5,100,2,0)": {
+"kind": "number",
+"value": "0.077245541597298878"
+},
+"ODDLPRICE(39485,39614,39370,0.0375,0.0405,100,2,0)": {
+"kind": "number",
+"value": "99.87828601472134"
+},
+"ODDLYIELD(39558,39614,39441,0.0375,99.875,100,2,0)": {
+"kind": "number",
+"value": "0.045196893182051792"
+},
+"PDURATION(0.025,2000,2200)": {
+"kind": "number",
+"value": "3.8598661626226551"
+},
+"PDURATION(0.1,1,2)": {
+"kind": "number",
+"value": "7.2725408973417132"
+},
+"PEARSON($H$2:$H$11,$I$2:$I$11)": {
+"kind": "number",
+"value": "0.99736125798316444"
+},
+"PEARSON($J$2:$J$11,$I$2:$I$11)": {
+"kind": "number",
+"value": "-0.076281203702960459"
+},
+"PERCENTILE.EXC($H$2:$H$11,0.25)": {
+"kind": "number",
+"value": "4"
+},
+"PERCENTILE.EXC($H$2:$H$11,0.9)": {
+"kind": "number",
+"value": "17.700000000000003"
+},
+"PERCENTILE.EXC($I$2:$I$11,0.5)": {
+"kind": "number",
+"value": "8.1"
+},
+"PERCENTILE.INC($H$2:$H$11,0.25)": {
+"kind": "number",
+"value": "4.25"
+},
+"PERCENTILE.INC($I$2:$I$11,0.9)": {
+"kind": "number",
+"value": "14.959999999999999"
+},
+"PERCENTILE.INC($J$2:$J$11,0.05)": {
+"kind": "number",
+"value": "-0.01885"
+},
+"PERCENTOF({1,2,3},{1,2,3,4,5,6})": {
+"kind": "error",
+"value": "#NAME?"
+},
+"PERCENTRANK.EXC($H$2:$H$11,7)": {
+"kind": "number",
+"value": "0.454"
+},
+"PERCENTRANK.EXC($H$2:$H$11,8)": {
+"kind": "number",
+"value": "0.5"
+},
+"PERCENTRANK.EXC($I$2:$I$11,6,5)": {
+"kind": "number",
+"value": "0.3986"
+},
+"PERCENTRANK.INC($H$2:$H$11,7)": {
+"kind": "number",
+"value": "0.444"
+},
+"PERCENTRANK.INC($H$2:$H$11,8)": {
+"kind": "number",
+"value": "0.5"
+},
+"PERCENTRANK.INC($I$2:$I$11,6,5)": {
+"kind": "number",
+"value": "0.37606"
+},
+"PHI(-2)": {
+"kind": "number",
+"value": "0.053990966513188063"
+},
+"PHI(0.75)": {
+"kind": "number",
+"value": "0.30113743215480443"
+},
+"POISSON(2,5,FALSE)": {
+"kind": "number",
+"value": "0.084224337488568335"
+},
+"POISSON(2,5,TRUE)": {
+"kind": "number",
+"value": "0.12465201948308113"
+},
+"POISSON.DIST(20,12.5,FALSE)": {
+"kind": "number",
+"value": "0.013286011361537196"
+},
+"POISSON.DIST(20,12.5,TRUE)": {
+"kind": "number",
+"value": "0.98269188243454064"
+},
+"PPMT(0.05/12,13,360,300000,0,1)": {
+"kind": "number",
+"value": "-377.33470790640064"
+},
+"PPMT(0.08,10,10,200000)": {
+"kind": "number",
+"value": "-27598.053462421372"
+},
+"PPMT(0.1/12,1,2*12,2000)": {
+"kind": "number",
+"value": "-75.623186008366332"
+},
+"PRICEDISC(39494,39508,0.0525,100,2)": {
+"kind": "number",
+"value": "99.795833333333334"
+},
+"PRICEMAT(39493,39551,39397,0.061,0.061,0)": {
+"kind": "number",
+"value": "99.984498875556937"
+},
+"PROB({1,2,3,4},{0.1,0.2,0.3,0.4},2,3)": {
+"kind": "number",
+"value": "0.5"
+},
+"PROB({1,2,3,4},{0.1,0.2,0.3,0.4},4)": {
+"kind": "number",
+"value": "0.4"
+},
+"PROPER(\"hello wORLD-foo bar's 2nd\")": {
+"kind": "string",
+"value": "Hello World-Foo Bar'S 2Nd"
+},
+"PROPER(\"o'brien mcdonald\")": {
+"kind": "string",
+"value": "O'Brien Mcdonald"
+},
+"PV(0,12,-100)": {
+"kind": "number",
+"value": "1200"
+},
+"PV(0.05,10,-1000,5000,1)": {
+"kind": "number",
+"value": "5038.255407940258"
+},
+"PV(0.08/12,12*20,500,,0)": {
+"kind": "number",
+"value": "-59777.145851187823"
+},
+"QUARTILE($I$2:$I$11,1)": {
+"kind": "number",
+"value": "4.4499999999999993"
+},
+"QUARTILE($J$2:$J$11,3)": {
+"kind": "number",
+"value": "0.01275"
+},
+"QUARTILE.EXC($H$2:$H$11,1)": {
+"kind": "number",
+"value": "4"
+},
+"QUARTILE.EXC($I$2:$I$11,3)": {
+"kind": "number",
+"value": "13.174999999999999"
+},
+"QUARTILE.INC($H$2:$H$11,1)": {
+"kind": "number",
+"value": "4.25"
+},
+"QUARTILE.INC($I$2:$I$11,3)": {
+"kind": "number",
+"value": "12"
+},
+"QUARTILE.INC($J$2:$J$11,2)": {
+"kind": "number",
+"value": "0.0065"
+},
+"RADIANS(270)": {
+"kind": "number",
+"value": "4.71238898038469"
+},
+"RANK.AVG(4,$H$2:$H$11)": {
+"kind": "number",
+"value": "8.5"
+},
+"RANK.AVG(4,$H$2:$H$11,1)": {
+"kind": "number",
+"value": "2.5"
+},
+"RANK.AVG(9.4,$I$2:$I$11)": {
+"kind": "number",
+"value": "5"
+},
+"RANK.EQ(12,$H$2:$H$11,1)": {
+"kind": "number",
+"value": "8"
+},
+"RANK.EQ(4,$H$2:$H$11)": {
+"kind": "number",
+"value": "8"
+},
+"RECEIVED(39493,39583,1000000,0.0575,2)": {
+"kind": "number",
+"value": "1014584.6544071021"
+},
+"REGEXEXTRACT(\"abc123def\",\"[0-9]+\")": {
+"kind": "error",
+"value": "#NAME?"
+},
+"REGEXREPLACE(\"abc123\",\"[0-9]\",\"#\")": {
+"kind": "error",
+"value": "#NAME?"
+},
+"REGEXTEST(\"abc\",\"^b\")": {
+"kind": "error",
+"value": "#NAME?"
+},
+"REGEXTEST(\"abc123\",\"[0-9]+\")": {
+"kind": "error",
+"value": "#NAME?"
+},
+"RRI(5,100,50)": {
+"kind": "number",
+"value": "-0.12944943670387588"
+},
+"RRI(96,10000,11000)": {
+"kind": "number",
+"value": "0.00099330737629133026"
+},
+"RSQ($I$2:$I$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "0.99472947892576025"
+},
+"RSQ($J$2:$J$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "0.00516698074507987"
+},
+"SEC(-2.5)": {
+"kind": "number",
+"value": "-1.2482156514688179"
+},
+"SEC(1)": {
+"kind": "number",
+"value": "1.8508157176809255"
+},
+"SECOND(0.78125+17/86400)": {
+"kind": "number",
+"value": "17"
+},
+"SECOND(0.999994)": {
+"kind": "number",
+"value": "59"
+},
+"SECOND(0.9999943)": {
+"kind": "number",
+"value": "0"
+},
+"SHEET()": {
+"kind": "number",
+"value": "1"
+},
+"SKEW($H$2:$H$11)": {
+"kind": "number",
+"value": "0.59076973614344686"
+},
+"SKEW($J$2:$J$11)": {
+"kind": "number",
+"value": "-0.48828868808835385"
+},
+"SKEW.P($H$2:$H$11)": {
+"kind": "number",
+"value": "0.49818078370933067"
+},
+"SKEW.P($J$2:$J$11)": {
+"kind": "number",
+"value": "-0.41176117601459356"
+},
+"SLN(30000,7500,10)": {
+"kind": "number",
+"value": "2250"
+},
+"SLOPE($I$2:$I$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "1.0144844517184941"
+},
+"SLOPE($J$2:$J$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "-0.00019885433715220954"
+},
+"STDEV.P($H$2:$H$11)": {
+"kind": "number",
+"value": "4.94368283772331"
+},
+"STDEV.P($J$2:$J$11)": {
+"kind": "number",
+"value": "0.013676256797823005"
+},
+"STDEV.S($H$2:$H$11)": {
+"kind": "number",
+"value": "5.2110992655634139"
+},
+"STDEV.S($J$2:$J$11)": {
+"kind": "number",
+"value": "0.01441604044882721"
+},
+"STDEVP($H$2:$H$11)": {
+"kind": "number",
+"value": "4.94368283772331"
+},
+"STDEVP($J$2:$J$11)": {
+"kind": "number",
+"value": "0.013676256797823005"
+},
+"STDEVPA($H$2:$H$11)": {
+"kind": "number",
+"value": "4.94368283772331"
+},
+"STDEVPA(1,TRUE,\"3\")": {
+"kind": "number",
+"value": "0.94280904158206336"
+},
+"STEYX($I$2:$I$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "0.40815515446281714"
+},
+"STEYX($J$2:$J$11,$H$2:$H$11)": {
+"kind": "number",
+"value": "0.015250965867832774"
+},
+"SUM(FREQUENCY($H$2:$H$11,{5,10,15})*{1;10;100;1000})": {
+"kind": "number",
+"value": "1234"
+},
+"SUM(FREQUENCY($I$2:$I$11,{4;8}))": {
+"kind": "number",
+"value": "10"
+},
+"SUM(GROWTH($I$2:$I$11,$H$2:$H$11,{20;21}))": {
+"kind": "number",
+"value": "68.427917737526883"
+},
+"SUM(MINVERSE({4,7;2,6})*{1,10;100,1000})": {
+"kind": "number",
+"value": "373.6"
+},
+"SUM(MMULT({1,2;3,4},{5,6;7,8})*{1,10;100,1000})": {
+"kind": "number",
+"value": "54539"
+},
+"SUM(MUNIT(3)*{1,2,3;4,5,6;7,8,9})": {
+"kind": "number",
+"value": "15"
+},
+"SUM(TREND($I$2:$I$11,$H$2:$H$11,{20;21}))": {
+"kind": "number",
+"value": "41.46472995090015"
+},
+"SUM(TREND($I$2:$I$11,$H$2:$H$11,{20;21},FALSE))": {
+"kind": "number",
+"value": "41.3625"
+},
+"SUM(TRIMRANGE($H$2:$H$11))": {
+"kind": "error",
+"value": "#NAME?"
+},
+"SUM(WRAPCOLS({1,2,3,4,5},2,0)*{1,10,100;1000,10000,100000})": {
+"kind": "number",
+"value": "42531"
+},
+"SUM(WRAPROWS({1,2,3,4,5},2,0)*{1,10;100,1000;10000,100000})": {
+"kind": "number",
+"value": "54321"
+},
+"SUMIFS($C$2:$C$11,$A$2:$A$11,\"S1\",$B$2:$B$11,\"Buy\")": {
+"kind": "number",
+"value": "180"
+},
+"SUMIFS($C$2:$C$11,$D$2:$D$11,\">=300\",$D$2:$D$11,\"<400\")": {
+"kind": "number",
+"value": "270"
+},
+"SUMIFS($D$2:$D$11,$A$2:$A$11,\"<>S1\")": {
+"kind": "number",
+"value": "1683"
+},
+"SUMX2MY2($H$2:$H$11,$I$2:$I$11)": {
+"kind": "number",
+"value": "-18.819999999999951"
+},
+"SUMX2PY2($H$2:$H$11,$I$2:$I$11)": {
+"kind": "number",
+"value": "1986.82"
+},
+"SUMXMY2($H$2:$H$11,$I$2:$I$11)": {
+"kind": "number",
+"value": "1.4199999999999995"
+},
+"SYD(30000,7500,10,1)": {
+"kind": "number",
+"value": "4090.909090909091"
+},
+"SYD(30000,7500,10,10)": {
+"kind": "number",
+"value": "409.09090909090907"
+},
+"T.DIST(-3,2,TRUE)": {
+"kind": "number",
+"value": "0.047732983133354612"
+},
+"T.DIST(1.5,8,FALSE)": {
+"kind": "number",
+"value": "0.12677120537427231"
+},
+"T.DIST(1.5,8,TRUE)": {
+"kind": "number",
+"value": "0.91399835402404428"
+},
+"T.DIST.2T(0.3,4)": {
+"kind": "number",
+"value": "0.77912142827745967"
+},
+"T.DIST.2T(1.96,60)": {
+"kind": "number",
+"value": "0.054644929736529339"
+},
+"T.DIST.RT(-0.5,5)": {
+"kind": "number",
+"value": "0.68085056417953549"
+},
+"T.DIST.RT(1.96,60)": {
+"kind": "number",
+"value": "0.02732246486826467"
+},
+"T.INV(0.05,30)": {
+"kind": "number",
+"value": "-1.6972608865939587"
+},
+"T.INV(0.75,2)": {
+"kind": "number",
+"value": "0.81649658092772592"
+},
+"T.INV(0.999,4)": {
+"kind": "number",
+"value": "7.1731822197823059"
+},
+"T.INV.2T(0.05,10)": {
+"kind": "number",
+"value": "2.2281388519862744"
+},
+"T.INV.2T(0.5,3)": {
+"kind": "number",
+"value": "0.76489232840434507"
+},
+"T.TEST($H$2:$H$11,$I$2:$I$11,1,3)": {
+"kind": "number",
+"value": "0.48995826490778371"
+},
+"T.TEST($H$2:$H$11,$I$2:$I$11,2,1)": {
+"kind": "number",
+"value": "0.64005235103809177"
+},
+"T.TEST($H$2:$H$11,$I$2:$I$11,2,2)": {
+"kind": "number",
+"value": "0.97991644909089515"
+},
+"T.TEST({3,4,5,8,9,1,2,4,5},{6,19,3,2,14,4,5,17,1},2,1)": {
+"kind": "number",
+"value": "0.19601578492528193"
+},
+"TBILLEQ(39538,39600,0.0914)": {
+"kind": "number",
+"value": "0.094151493565943017"
+},
+"TBILLYIELD(39538,39600,98.45)": {
+"kind": "number",
+"value": "0.09141696292534264"
+},
+"TDIST(1.96,60,1)": {
+"kind": "number",
+"value": "0.02732246486826467"
+},
+"TDIST(1.96,60,2)": {
+"kind": "number",
+"value": "0.054644929736529339"
+},
+"TEXTJOIN(\",\",TRUE,HSTACK({1;2},{3;4}))": {
+"kind": "string",
+"value": "1,3,2,4"
+},
+"TEXTJOIN(\",\",TRUE,SORTBY({\"a\",\"b\",\"c\"},{3,1,2}))": {
+"kind": "string",
+"value": "b,c,a"
+},
+"TEXTJOIN(\",\",TRUE,TOROW({1,2;3,4}))": {
+"kind": "string",
+"value": "1,2,3,4"
+},
+"TEXTJOIN(\",\",TRUE,TOROW({1,2;3,4},0,TRUE))": {
+"kind": "string",
+"value": "1,3,2,4"
+},
+"TEXTJOIN(\";\",TRUE,GROUPBY($A$2:$A$11,$C$2:$C$11,SUM))": {
+"kind": "error",
+"value": "#NAME?"
+},
+"TEXTJOIN(\";\",TRUE,PIVOTBY($A$2:$A$11,$B$2:$B$11,$C$2:$C$11,SUM))": {
+"kind": "error",
+"value": "#NAME?"
+},
+"TIMEVALUE(\"13:45:30\")": {
+"kind": "number",
+"value": "0.57326388888888891"
+},
+"TIMEVALUE(\"2026/12/25 6:35\")": {
+"kind": "number",
+"value": "0.27430555555474712"
+},
+"TIMEVALUE(\"2:24 AM\")": {
+"kind": "number",
+"value": "0.1"
+},
+"TINV(0.05,10)": {
+"kind": "number",
+"value": "2.2281388519862744"
+},
+"TINV(0.2,60)": {
+"kind": "number",
+"value": "1.2958210935157342"
+},
+"TRUE()": {
+"kind": "bool",
+"value": "True"
+},
+"TTEST($H$2:$H$11,$I$2:$I$11,1,1)": {
+"kind": "number",
+"value": "0.32002617551904589"
+},
+"TTEST($H$2:$H$11,$I$2:$I$11,2,3)": {
+"kind": "number",
+"value": "0.97991652981556743"
+},
+"UNICODE(\"A\")": {
+"kind": "number",
+"value": "65"
+},
+"UNICODE(\"臺\")": {
+"kind": "number",
+"value": "33274"
+},
+"UPPER(\"abc-12\")": {
+"kind": "string",
+"value": "ABC-12"
+},
+"UPPER(\"hello wörld\")": {
+"kind": "string",
+"value": "HELLO WÖRLD"
+},
+"VAR.P($H$2:$H$11)": {
+"kind": "number",
+"value": "24.44"
+},
+"VAR.P($J$2:$J$11)": {
+"kind": "number",
+"value": "0.00018703999999999997"
+},
+"VAR.S($H$2:$H$11)": {
+"kind": "number",
+"value": "27.155555555555551"
+},
+"VAR.S($J$2:$J$11)": {
+"kind": "number",
+"value": "0.00020782222222222221"
+},
+"VAR.S(1,2,4,8)": {
+"kind": "number",
+"value": "9.5833333333333339"
+},
+"VARP($H$2:$H$11)": {
+"kind": "number",
+"value": "24.44"
+},
+"VARP($J$2:$J$11)": {
+"kind": "number",
+"value": "0.00018703999999999997"
+},
+"VARPA($H$2:$H$11)": {
+"kind": "number",
+"value": "24.44"
+},
+"VARPA(1,TRUE,\"3\")": {
+"kind": "number",
+"value": "0.88888888888888884"
+},
+"WEIBULL(105,20,100,FALSE)": {
+"kind": "number",
+"value": "0.035588864024503564"
+},
+"WEIBULL(105,20,100,TRUE)": {
+"kind": "number",
+"value": "0.929581390069277"
+},
+"WEIBULL.DIST(1.5,2,3,FALSE)": {
+"kind": "number",
+"value": "0.25960026102380157"
+},
+"WEIBULL.DIST(105,20,100,TRUE)": {
+"kind": "number",
+"value": "0.929581390069277"
+},
+"YEAR(0)": {
+"kind": "number",
+"value": "1900"
+},
+"YEAR(2958465)": {
+"kind": "number",
+"value": "9999"
+},
+"YEAR(46381)": {
+"kind": "number",
+"value": "2026"
+},
+"YIELD(39493,39600,0.0575,99.5,100,2,0)": {
+"kind": "number",
+"value": "0.0739766524042152"
+},
+"YIELD(39493,42689,0.0575,95.04287,100,2,0)": {
+"kind": "number",
+"value": "0.065000006880731431"
+},
+"YIELDDISC(39494,39508,99.795,100,2)": {
+"kind": "number",
+"value": "0.052822571986858337"
+},
+"YIELDMAT(39522,39755,39394,0.0625,100.0123,0)": {
+"kind": "number",
+"value": "0.060954333691538673"
+},
+"Z.TEST($H$2:$H$11,8)": {
+"kind": "number",
+"value": "0.35789128485347288"
+},
+"Z.TEST($I$2:$I$11,10,4)": {
+"kind": "number",
+"value": "0.8552827569375141"
+},
+"ZTEST($H$2:$H$11,8)": {
+"kind": "number",
+"value": "0.35789128485347288"
+},
+"ZTEST($H$2:$H$11,8,5)": {
+"kind": "number",
+"value": "0.35216820674422589"
+}
+}
+}

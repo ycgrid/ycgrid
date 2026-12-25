@@ -25,6 +25,7 @@ struct XlsxSkipped {
   int charts = 0, pictures = 0, shapes = 0, controls = 0, pivot_tables = 0, slicers = 0, tables = 0;
   int cond_formats = 0, validations = 0, comments = 0, hyperlinks = 0, sparklines = 0;
   int frozen_sheets = 0, protected_sheets = 0, external_links = 0, queries = 0, panels = 0;
+  int own_formats = 0;  // number formats Excel has no form for ([epoch], [mul=], seconds past three places): formula::ExcelFormatCode
   bool macros = false;  // Excel macros (xl/vbaProject.bin): YCGrid runs Python instead
   bool Any() const;
   std::vector<std::string> Lines() const;
@@ -44,6 +45,7 @@ struct ZipEntry {
   std::string name, data;
 };
 bool ReadZip(std::string_view bytes, std::vector<ZipEntry>* out, std::string* error);
-std::string WriteZip(const std::vector<ZipEntry>& entries);
+// "" when a part or the file would pass `most` bytes: its lengths are 32 bits (the tests give a smaller limit)
+std::string WriteZip(const std::vector<ZipEntry>& entries, uint64_t most = 0xFFFFFFFFull);
 
 }  // namespace yc::io

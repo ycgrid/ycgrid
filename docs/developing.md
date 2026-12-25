@@ -22,6 +22,8 @@ For work on the YCGrid repository. Building an app on YCGrid is the skill's job
 - `scripts\build.cmd release /silent` (or `debug`) checks the versions in `third_party\deps.lock`, builds, runs the
   Catch2 tests (`build\<preset>\tests\yc_unit_tests.exe`, which takes a test name or `[tag]`) and stages
   `dist_release` / `dist_debug`. Don't call cmake or ninja yourself.
+- `scripts\build.cmd asan [/notest]` is the release build with AddressSanitizer, in `build\msvc-asan` and `dist_asan`: a read
+  or a write outside memory stops it with a report. `scripts\asan_check.py` runs the unit tests and the fuzzers in it.
 - `build_release.cmd` at the root is the same build for a double-click. `scripts\make_sln.cmd [/open]` makes a Visual
   Studio solution, `scripts\package.cmd [--with-python]` the release zip, `scripts\build_wheel.cmd` the wheel,
   `scripts\setup_runtime.cmd` installs the portable Python.
@@ -64,6 +66,10 @@ cd python
 | `formula_growth.py [--against EXE]` | every function that reads a list, filled down 3,000 and 12,000 rows: which take the square of the rows. A new function fails it until it says how it reads a list (`FORMULAS` or `VALUES`). `--against`: the same answers as an older program's |
 | `random_rounds.py run / report` | rounds of the random tools with fresh seeds, and whether they still find P0 / P1 |
 | `yc_doc_fuzz.exe` (`build\msvc-release\tests`) | the Document in-process: Undo / Redo exact, save and open equal. `--replay FILE --minimize` cuts a failing stream down, `--every-step`, `--verbose` |
+| `yc_open_fuzz.exe FILES...` (`build\msvc-release\tests`) | damaged copies of workbook files (`.ycg` with its checksums made right, `.xlsx`, `.csv`): an error or a workbook, never a crash, a hang or all the memory. `--seed S --only I` does one change again |
+| `yc_input_fuzz.exe` | any text typed into a cell, given to the functions that read text, as a number format, as a line of a file: a value, a text or an error, never a crash or a hang; what the cells hold comes back from a save |
+| `asan_check.py [--only unit,doc_fuzz,open_fuzz,input_fuzz,live]` | the unit tests and the three fuzzers in the AddressSanitizer build, and with `live` the Python tests against `dist_asan\ycgrid.exe`: after a change to how memory is held, and before a release |
+| `leak_check.py [--times 300] [--only chart]` | each everyday operation done and taken back hundreds of times in one YCGrid: memory, handles, threads, GDI objects that still go up over the second half are a leak (a deleted chart kept the list it had read) |
 | `chaos.py --seed N --minutes M` | a hurried person at random; seeds that found something are in `chaos_seeds.txt` |
 | `basics.py [--states ..] [--ops ..] [--only state:op] [--sequences N]` | every basic operation in every state: Undo and Redo exact, nothing left open |
 | `calc_fuzz.py`, `formula_fuzz.py`, `gaps_fuzz.py`, `request_fuzz.py` | recalculation against a full one; formulas and object-model members against answers worked out in Python; bad requests |
@@ -71,6 +77,9 @@ cd python
 | `ui_sweep.py [commands] [dialogs] [examples]` | every command, every dialog with Enter and Escape, every example screen |
 | `trader_session.py`, `scale_sweep.py [--dense]` | a day's work, timed; every command on 300,000 rows (`--dense`) or the whole sheet |
 | `check_commands.py`, `check_boundary.py`, `check_lessons.py`, `check_model_fields.py`, `check_excel_parity.py`, `i18n_build.py check` | the static checks |
+| `measure_excel_functions.py [--measure] [--write] [--check]` | a few everyday calls of every function against values measured in Excel (`tests/data/excel_function_values.json`, replayed by the unit tests). `--check`: a function with no measured value fails until it has cases there |
+| `xlsx_from_others.py [--packages DIR]` | workbooks as other programs write them (Java's zip, the Open XML SDK's prefixes, strings with `_x000D_`, rows without numbers; with `--packages`, openpyxl, XlsxWriter and pandas): every cell compared |
+| `excel_opens_copy.py [--only books,codes,formulas,from_excel]` | YCGrid and Excel itself, each on the other's files (needs Excel; a hidden one of the script's own): the copies saved as `.xlsx` open in Excel (workbooks with one kind of thing each, 1,850 number format codes), their formulas recalculated by Excel give the same values, and workbooks Excel makes (one that reads another workbook, one in the Strict Open XML format) show the same in YCGrid. Excel refuses a whole workbook for one thing its reader doesn't take: after a change to what a copy holds or to what is read of an `.xlsx`, and before a release |
 | `coverage.cmd` | line coverage of the Catch2 tests |
 | `key_diff.py`, `macro_diff.py`, `data_diff.py`, `excel_diff.py`, `enabled_diff.py`, `autosum_*.py`, `measure_*.py` | the same steps in a hidden Excel and in YCGrid. For a P0 / P1 question only: run at random they find rare differences nobody meets |
 

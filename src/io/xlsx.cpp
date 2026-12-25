@@ -3,9 +3,12 @@
 
 #include "core/utf8.h"
 #include "core/i18n.h"
+#include "core/parallel.h"
 #include "engine/document.h"
 #include "engine/navigate.h"
 #include "engine/snapshot.h"
+#include "formula/functions.h"
+#include "formula/numfmt.h"
 #include "formula/parser.h"
 #include "io/ycg.h"
 #include "model/table.h"
@@ -14,6 +17,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <functional>
 #include <cmath>
@@ -55,18 +59,48 @@ bool Inflate(std::string_view in, size_t size, std::string* out) {
   return rc == Z_STREAM_END && zs.total_out == size;
 }
 
+// A long part is deflated in pieces side by side, on the calculation's threads: each piece but the last ends on a byte
+// with a full flush and the last one ends the stream, so one after the other they are one deflate stream (as pigz
+// writes one). The 277 MB of a 300,000-row sheet took 2.8 s of a 7.6 s Save As on one thread.
 std::string Deflate(std::string_view in) {
-  z_stream zs{};
-  if (deflateInit2(&zs, 6, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) return {};
-  std::string out(deflateBound(&zs, static_cast<uLong>(in.size())), '\0');
-  zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));
-  zs.avail_in = static_cast<uInt>(in.size());
-  zs.next_out = reinterpret_cast<Bytef*>(out.data());
-  zs.avail_out = static_cast<uInt>(out.size());
-  const int rc = deflate(&zs, Z_FINISH);
-  out.resize(zs.total_out);
-  deflateEnd(&zs);
-  return rc == Z_STREAM_END ? out : std::string();
+  constexpr size_t kPiece = size_t{4} << 20;
+  const size_t n = std::max<size_t>(1, (in.size() + kPiece - 1) / kPiece);
+  std::vector<std::string> pieces(n);
+  std::atomic<bool> ok{true};
+  const auto one = [&](size_t i) {
+    const std::string_view piece = in.substr(i * kPiece, kPiece);
+    z_stream zs{};
+    if (deflateInit2(&zs, 6, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+      ok = false;
+      return;
+    }
+    std::string& out = pieces[i];
+    out.resize(deflateBound(&zs, static_cast<uLong>(piece.size())) + 16);  // (and the flush's empty block)
+    zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(piece.data()));
+    zs.avail_in = static_cast<uInt>(piece.size());
+    zs.next_out = reinterpret_cast<Bytef*>(out.data());
+    zs.avail_out = static_cast<uInt>(out.size());
+    const bool last = i + 1 == n;
+    const int rc = deflate(&zs, last ? Z_FINISH : Z_FULL_FLUSH);
+    if (last ? rc != Z_STREAM_END : (rc != Z_OK || zs.avail_in != 0)) ok = false;
+    out.resize(zs.total_out);
+    deflateEnd(&zs);
+  };
+  if (n == 1) {
+    one(0);
+  } else {
+    core::ParallelFor(n, 1, [&](size_t b, size_t e) {
+      for (size_t i = b; i < e; ++i) one(i);
+    });
+  }
+  if (!ok) return {};
+  if (n == 1) return std::move(pieces[0]);
+  size_t total = 0;
+  for (const std::string& p : pieces) total += p.size();
+  std::string out;
+  out.reserve(total);
+  for (const std::string& p : pieces) out += p;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -87,7 +121,144 @@ std::string Esc(std::string_view s) {
         o.push_back(ch);
     }
   }
+  // ... nor U+FFFE and U+FFFF (Excel refuses the workbook for one)
+  for (const char* gone : {"\xEF\xBF\xBE", "\xEF\xBF\xBF"}) {
+    for (size_t at = o.find(gone); at != std::string::npos; at = o.find(gone, at)) o.erase(at, 3);
+  }
   return o;
+}
+
+// A cell's text as the file holds it (ST_Xstring), as Excel writes it: a carriage return and the other control
+// characters, which XML turns into line feeds or can't carry, are _x000D_, and a text that already reads like one of
+// those (_x0041_) has its underscore written _x005F_. They were written as they are: a CR came back as a line feed or
+// not at all.
+std::string EscText(std::string_view s) {
+  const auto hex = [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; };
+  std::string o;
+  o.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    const char ch = s[i];
+    const unsigned char u = static_cast<unsigned char>(ch);
+    if (u < 0x20 && ch != '\t' && ch != '\n') {
+      static const char kHex[] = "0123456789ABCDEF";
+      o += "_x00";
+      o += kHex[u >> 4];
+      o += kHex[u & 15];
+      o += '_';
+      continue;
+    }
+    if (ch == '_' && i + 6 < s.size() && s[i + 1] == 'x' && hex(s[i + 2]) && hex(s[i + 3]) && hex(s[i + 4]) && hex(s[i + 5]) && s[i + 6] == '_') {
+      o += "_x005F_";  // (the underscore; what follows it is text)
+      continue;
+    }
+    if (u == 0xEF && i + 2 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0xBF && (static_cast<unsigned char>(s[i + 2]) | 1) == 0xBF) {
+      // U+FFFE and U+FFFF, which XML can't hold either (Excel refuses the workbook for one)
+      o += static_cast<unsigned char>(s[i + 2]) == 0xBE ? "_xFFFE_" : "_xFFFF_";
+      i += 2;
+      continue;
+    }
+    switch (ch) {
+      case '&': o += "&amp;"; break;
+      case '<': o += "&lt;"; break;
+      case '>': o += "&gt;"; break;
+      case '"': o += "&quot;"; break;
+      default: o.push_back(ch);
+    }
+  }
+  return o;
+}
+
+// ... and as it reads: _xHHHH_ is the UTF-16 unit HHHH (two of them a character past U+FFFF), _x005F_ an underscore.
+// Excel writes a CR that way, so a text with Windows line ends showed line1_x000D_ in its cell
+std::string TextOf(const char* raw) {
+  std::string_view s = raw;
+  if (s.find("_x") == std::string_view::npos) return std::string(s);
+  const auto unit = [&](size_t i, uint32_t* v) {
+    if (i + 6 >= s.size() || s[i] != '_' || s[i + 1] != 'x' || s[i + 6] != '_') return false;
+    *v = 0;
+    for (size_t k = i + 2; k < i + 6; ++k) {
+      const char c = s[k];
+      if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+      *v = *v * 16 + static_cast<uint32_t>(c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10);
+    }
+    return true;
+  };
+  std::string o;
+  o.reserve(s.size());
+  for (size_t i = 0; i < s.size();) {
+    uint32_t cp, low;
+    if (!unit(i, &cp)) {
+      o.push_back(s[i++]);
+      continue;
+    }
+    i += 7;
+    if (cp >= 0xD800 && cp <= 0xDBFF && unit(i, &low) && low >= 0xDC00 && low <= 0xDFFF) {
+      cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+      i += 7;
+    } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+      cp = 0xFFFD;  // half of a pair
+    }
+    if (cp < 0x80) {
+      o.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+      o.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+      o.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+      o.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+      o.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      o.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+      o.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+      o.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+      o.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      o.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+  }
+  return o;
+}
+
+// Element names without their prefix, and the relationships' attributes as r:..., which is how the reader asks for
+// them. The Open XML SDK and what is built on it (ClosedXML) write <x:worksheet xmlns:x="...main"> and <x:c>: such a
+// workbook "had no sheets". The usual file has neither and is left as it is.
+void WithoutPrefixes(pugi::xml_document& doc) {
+  const pugi::xml_node root = doc.document_element();
+  if (!root) return;
+  const char* colon = std::strchr(root.name(), ':');
+  std::string main_prefix = colon ? std::string(root.name(), static_cast<size_t>(colon - root.name()) + 1) : std::string();
+  if (!main_prefix.empty()) {
+    // (only the workbook's own namespace: a theme is <a:theme> in every file, and is read by those names)
+    const std::string_view uri = root.attribute(("xmlns:" + main_prefix.substr(0, main_prefix.size() - 1)).c_str()).value();
+    if (uri.find("spreadsheetml") == std::string_view::npos || uri.find("/main") == std::string_view::npos) main_prefix.clear();
+  }
+  std::string rel_prefix;  // of the relationships namespace, when it isn't r
+  for (const auto& a : root.attributes()) {
+    const std::string_view name = a.name(), uri = a.value();
+    if (name.rfind("xmlns:", 0) == 0 && name != "xmlns:r" && uri.size() > 14 && uri.find("/relationships") == uri.size() - 14 &&
+        uri.find("officeDocument") != std::string_view::npos) {
+      rel_prefix = std::string(name.substr(6)) + ":";
+    }
+  }
+  if (main_prefix.empty() && rel_prefix.empty()) return;
+  std::vector<pugi::xml_node> todo{root};
+  while (!todo.empty()) {
+    pugi::xml_node n = todo.back();
+    todo.pop_back();
+    if (!main_prefix.empty() && std::strncmp(n.name(), main_prefix.c_str(), main_prefix.size()) == 0) {
+      const std::string bare = n.name() + main_prefix.size();
+      n.set_name(bare.c_str());
+    }
+    if (!rel_prefix.empty()) {
+      for (pugi::xml_attribute a : n.attributes()) {
+        if (std::strncmp(a.name(), rel_prefix.c_str(), rel_prefix.size()) == 0) {
+          const std::string as_r = std::string("r:") + (a.name() + rel_prefix.size());
+          a.set_name(as_r.c_str());
+        }
+      }
+    }
+    for (const pugi::xml_node c : n.children()) {
+      if (c.type() == pugi::node_element) todo.push_back(c);
+    }
+  }
 }
 
 std::string Num(double v) {
@@ -383,6 +554,374 @@ std::string AddPrefixes(const std::string& f) {
   return out;
 }
 
+// A formula as an Excel workbook holds it; "" when Excel has no form for it, and the cell's value goes alone. Excel's
+// reader calls the whole workbook damaged for one formula past its limits (measured in Excel 16, one formula a
+// workbook): a text of more than 255 characters (a script in =PY("..."), a long address in HYPERLINK), which is
+// written ("..."&"..."); a function more than 64 deep; a name of more than 255 characters; an error value the file
+// format doesn't have (#SPILL!, #CALC!, #BLOCKED!, #CONNECT!, #PYTHON!), which is #VALUE! as such a cell's value is;
+// and a link to a workbook by its number ([1]Sheet1!A1, as an Excel file writes them: a copy has no list of them).
+std::string ExcelFormula(const std::string& f) {
+  const auto units_of = [](unsigned char lead) { return lead >= 0xF0 ? 2 : 1; };  // UTF-16 units: what Excel counts
+  const auto bytes_of = [](unsigned char lead) -> size_t { return lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1; };
+  const auto name_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || static_cast<unsigned char>(c) >= 0x80; };
+  const auto by_number = [&](size_t at, size_t end) {  // [12] at `at`
+    size_t d = at + 1;
+    while (d < end && std::isdigit(static_cast<unsigned char>(f[d]))) ++d;
+    return at < end && f[at] == '[' && d > at + 1 && d < end && f[d] == ']';
+  };
+  std::string out;
+  out.reserve(f.size() + 16);
+  std::vector<char> parens;  // 1: a function's
+  int depth = 0, braces = 0;
+  size_t i = 0;
+  while (i < f.size()) {
+    const char ch = f[i];
+    if (ch == '"') {
+      size_t e = i + 1;  // the closing quote ("" inside is one quote)
+      while (e < f.size() && !(f[e] == '"' && (e + 1 >= f.size() || f[e + 1] != '"'))) e += f[e] == '"' ? 2 : 1;
+      e = std::min(e, f.size());
+      const std::string_view body(f.data() + i + 1, e - i - 1);
+      i = std::min(e + 1, f.size());
+      int units = 0;
+      for (size_t k = 0; k < body.size();) {
+        const size_t len = body[k] == '"' ? 2 : bytes_of(static_cast<unsigned char>(body[k]));
+        units += body[k] == '"' ? 1 : units_of(static_cast<unsigned char>(body[k]));
+        k += len;
+      }
+      if (units <= 255) {
+        out += '"';
+        out += body;
+        out += '"';
+        continue;
+      }
+      if (braces > 0) return {};  // (an array constant holds no expression)
+      out += '(';
+      for (size_t k = 0; k < body.size();) {
+        size_t n = 0;
+        for (int piece = 0; k + n < body.size();) {
+          const unsigned char lead = static_cast<unsigned char>(body[k + n]);
+          const int u = lead == '"' ? 1 : units_of(lead);
+          if (piece + u > 250) break;
+          n += lead == '"' ? 2 : bytes_of(lead);
+          piece += u;
+        }
+        n = std::min(n, body.size() - k);
+        if (n == 0) return {};
+        if (k > 0) out += '&';
+        out += '"';
+        out += body.substr(k, n);
+        out += '"';
+        k += n;
+      }
+      out += ')';
+      continue;
+    }
+    if (ch == '\'') {  // a sheet's name between quotes, as it is
+      size_t e = i + 1;
+      while (e < f.size() && !(f[e] == '\'' && (e + 1 >= f.size() || f[e + 1] != '\''))) e += f[e] == '\'' ? 2 : 1;
+      const size_t end = std::min(e + 1, f.size());
+      if (by_number(i + 1, end)) return {};
+      out.append(f, i, end - i);
+      i = end;
+      continue;
+    }
+    if (ch == '[' && (out.empty() || !name_char(out.back())) && by_number(i, f.size())) return {};  // (not a table's column 1)
+    if (ch == '#') {
+      bool newer = false;
+      for (const char* e : {"#SPILL!", "#CALC!", "#BLOCKED!", "#CONNECT!", "#PYTHON!"}) {
+        const size_t len = std::strlen(e);
+        if (f.compare(i, len, e) == 0) {
+          out += "#VALUE!";
+          i += len;
+          newer = true;
+          break;
+        }
+      }
+      if (newer) continue;
+    }
+    if (std::isalpha(static_cast<unsigned char>(ch)) || ch == '_' || ch == '\\' || static_cast<unsigned char>(ch) >= 0x80) {
+      size_t j = i + 1;
+      while (j < f.size() && name_char(f[j])) ++j;
+      if (j - i > 255) {
+        int units = 0;
+        for (size_t k = i; k < j; k += bytes_of(static_cast<unsigned char>(f[k]))) units += units_of(static_cast<unsigned char>(f[k]));
+        if (units > 255) return {};
+      }
+      out.append(f, i, j - i);
+      i = j;
+      if (i < f.size() && f[i] == '(') {
+        if (++depth > 64) return {};
+        parens.push_back(1);
+        out += '(';
+        ++i;
+      }
+      continue;
+    }
+    if (ch == '(') parens.push_back(0);
+    if (ch == ')' && !parens.empty()) {
+      depth -= parens.back();
+      parens.pop_back();
+    }
+    if (ch == '{') ++braces;
+    if (ch == '}' && braces > 0) --braces;
+    out += ch;
+    ++i;
+  }
+  return AddPrefixes(out);
+}
+
+// A formula of an .xlsx file that isn't written as an array formula means one value. Where a single value is expected
+// and a reference of several cells stands, Excel takes the cell in the formula's own row or column (implicit
+// intersection: it shows an @ there), and the first value of an array. The parser here reads the same text as an array
+// formula: =VLOOKUP(A:A,...), =A:A&B:B and =Qty*Price with names of columns, which older workbooks are full of,
+// spilled or were #VALUE!. This puts the @ where Excel does (measured in Excel 16 over 88 kinds of formula, written
+// plain): before a reference, a name or an array of several cells that is an operand or an argument that takes one
+// value; and before a function that may give several cells (INDEX with a 0, OFFSET with a size, INDIRECT, the array
+// functions, IF or CHOOSE with a range to give), and in an expression given to a function of numbers (SUM, MAX, AND).
+// What stands in an argument that takes a range or an array is as it was: SUMPRODUCT(A1:A3*B1:B3), INDEX((A:A=1)*(B:B=2),0).
+class OneValue {
+ public:
+  OneValue(const engine::Document& doc, uint32_t sheet) : doc_(doc), sheet_(sheet) {}
+
+  // the formula with its @; "" when it needs none
+  std::string Of(const std::string& text, core::CellPos at) {
+    formula::ParseResult pr = formula::Parse(text, at, &doc_);
+    if (!pr.ok) return {};
+    changed_ = false;
+    Walk(&pr.root, kValue);
+    return changed_ ? formula::ToA1(pr.root, at, &doc_) : std::string();
+  }
+  // the same of a tree, for a formula many cells share
+  bool In(formula::Node* root) {
+    changed_ = false;
+    Walk(root, kValue);
+    return changed_;
+  }
+
+ private:
+  using Node = formula::Node;
+  using NK = formula::NK;
+  enum Where { kValue, kPassed, kArray };  // one value is expected / what a function hands on / as it is
+
+  bool NameOfMany(const std::string& name) {
+    auto it = names_.find(name);
+    if (it != names_.end()) return it->second;
+    bool many = false;
+    if (const model::NameDef* def = doc_.FindName(name, sheet_)) {
+      std::string_view refers = def->refers_to;
+      if (!refers.empty() && refers[0] == '=') refers.remove_prefix(1);
+      const formula::ParseResult pr = formula::Parse(refers, core::CellPos{0, 0}, &doc_);
+      const Node* n = &pr.root;
+      while (pr.ok && n->kind == NK::Paren && n->kids.size() == 1) n = &n->kids[0];
+      many = pr.ok && !(n->kind == NK::Num || n->kind == NK::Str || n->kind == NK::Bool || n->kind == NK::Err ||
+                        (n->kind == NK::Func && n->str == "LAMBDA") || (n->kind == NK::Ref && !n->ref.is_range && !n->ref.spill));
+    }
+    names_.emplace(name, many);
+    return many;
+  }
+
+  void At(Node* n, bool paren) {
+    Node inner = std::move(*n);
+    Node at;
+    at.kind = NK::Unary;
+    at.op = '@';
+    if (paren) {
+      Node p;
+      p.kind = NK::Paren;
+      p.kids.push_back(std::move(inner));
+      at.kids.push_back(std::move(p));
+    } else {
+      at.kids.push_back(std::move(inner));
+    }
+    *n = std::move(at);
+    changed_ = true;
+  }
+
+  static bool ManyCells(const Node& n) {
+    return n.kind == NK::Ref && (n.ref.is_range || n.ref.spill) && !n.ref.bad && n.ref.sheet2 == -1;
+  }
+  static bool Zero(const Node& n) { return n.kind == NK::Missing || (n.kind == NK::Num && n.num == 0); }
+
+  // a function that may give several cells, whatever its arguments hold
+  bool GivesMany(const Node& n) {
+    static const std::set<std::string> kAlways = {"INDIRECT", "TRANSPOSE", "MMULT", "MINVERSE", "MUNIT", "FREQUENCY", "LINEST", "LOGEST", "TREND", "GROWTH",
+                                                  "MODE.MULT", "FILTER", "SORT", "SORTBY", "UNIQUE", "SEQUENCE", "RANDARRAY", "TEXTSPLIT", "VSTACK", "HSTACK",
+                                                  "TOCOL", "TOROW", "WRAPROWS", "WRAPCOLS", "TAKE", "DROP", "CHOOSECOLS", "CHOOSEROWS", "EXPAND"};
+    if (kAlways.count(n.str)) return true;
+    if (n.str == "INDEX") return (n.kids.size() >= 2 && Zero(n.kids[1])) || (n.kids.size() >= 3 && Zero(n.kids[2]));
+    if (n.str == "OFFSET") return n.kids.size() >= 4 || (!n.kids.empty() && ManyCells(n.kids[0]));
+    if (n.str == "ROW" || n.str == "COLUMN") return !n.kids.empty() && (ManyCells(n.kids[0]) || (n.kids[0].kind == NK::Name && NameOfMany(n.kids[0].str)));
+    return false;
+  }
+
+  // whether the node may give several cells to what holds it
+  bool Walk(Node* n, Where where) {
+    switch (n->kind) {
+      case NK::Ref:
+      case NK::Name:
+      case NK::Array: {
+        const bool many = n->kind == NK::Ref ? ManyCells(*n) : n->kind == NK::Name ? NameOfMany(n->str) : n->rows * n->cols > 1;
+        if (many && where == kValue && !(n->kind == NK::Array && in_numbers_ > 0)) {
+          At(n, false);
+          return false;
+        }
+        return many;
+      }
+      case NK::Paren: return !n->kids.empty() && Walk(&n->kids[0], where);
+      case NK::Unary:
+      case NK::Percent:
+        if (n->kind == NK::Unary && n->op == '@') return false;
+        if (where != kArray && !n->kids.empty()) Walk(&n->kids[0], kValue);
+        return false;
+      case NK::Binary:
+        if (n->kids.size() != 2) return false;
+        if (n->op == ':' || n->op == ',' || n->op == ' ') {  // a reference made of references
+          if (where == kValue) At(n, true);
+          return where != kValue;
+        }
+        if (where != kArray) {
+          Walk(&n->kids[0], kValue);
+          Walk(&n->kids[1], kValue);
+        }
+        return false;
+      case NK::Func: {
+        if (where == kArray || n->func_id < 0) return false;
+        const formula::FuncInfo& fi = formula::GetFunction(n->func_id);
+        // the functions of numbers (number1, number2...), and SMALL, LARGE and MATCH for their lists: a reference
+        // given to one is the reference, and in an expression each reference is read for one value (SUM(A1:A3*B1:B3)
+        // is SUM(@A1:A3*@B1:B3)); an array constant there stays an array (SUM({1,2,3}*A1:A3) is SUM({1,2,3}*@A1:A3))
+        static const std::set<std::string> kNumbers = {"SUM", "AVERAGE", "AVERAGEA", "COUNT", "COUNTA", "MAX", "MAXA", "MIN", "MINA", "PRODUCT", "STDEV", "STDEV.S",
+                                                       "STDEV.P", "STDEVP", "STDEVA", "STDEVPA", "VAR", "VAR.S", "VAR.P", "VARP", "VARA", "VARPA", "AND", "OR", "XOR",
+                                                       "SUMSQ", "AVEDEV", "DEVSQ", "GEOMEAN", "HARMEAN", "KURT", "SKEW", "MEDIAN", "GCD", "LCM", "MULTINOMIAL"};
+        const bool numbers = kNumbers.count(n->str) != 0;
+        bool many = false;
+        for (size_t i = 0; i < n->kids.size(); ++i) {
+          if (((fi.lift >> std::min<size_t>(i, 31)) & 1) || n->str == "TRANSPOSE") {
+            Walk(&n->kids[i], kValue);
+          } else if (fi.lift_rest) {
+            many = Walk(&n->kids[i], kPassed) || many;
+          } else if (numbers || (i == 0 && (n->str == "SMALL" || n->str == "LARGE")) || (i == 1 && n->str == "MATCH")) {
+            ++in_numbers_;
+            Walk(&n->kids[i], kPassed);
+            --in_numbers_;
+          }
+          // (any other argument takes a range or an array)
+        }
+        many = many || GivesMany(*n);
+        if (many && where == kValue) {
+          At(n, false);
+          return false;
+        }
+        return many;
+      }
+      default: return false;
+    }
+  }
+
+  const engine::Document& doc_;
+  uint32_t sheet_;
+  std::map<std::string, bool> names_;
+  bool changed_ = false;
+  int in_numbers_ = 0;  // inside an argument of a function of numbers
+};
+
+// The serial of an ISO 8601 date, time or both, which a cell of type "d" holds (2026-12-25T09:30:00.000: Excel writes
+// every date of a Strict Open XML workbook that way, and so do programs that write dates as text): the days since
+// 1899-12-30 and the time as a part of a day. Read as a number, such a cell was its year: 2026.
+bool IsoSerial(std::string_view s, double* serial) {
+  const auto number = [&](size_t at, size_t n, int* out) {
+    if (at + n > s.size()) return false;
+    int v = 0;
+    for (size_t k = at; k < at + n; ++k) {
+      if (s[k] < '0' || s[k] > '9') return false;
+      v = v * 10 + (s[k] - '0');
+    }
+    *out = v;
+    return true;
+  };
+  const auto days = [](int y, int m, int d) {  // from 1970-01-01, in the calendar ISO 8601 uses
+    y -= m <= 2;
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const int yoe = y - era * 400;
+    const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    return int64_t{era} * 146097 + (yoe * 365 + yoe / 4 - yoe / 100 + doy) - 719468;
+  };
+  size_t i = 0;
+  double day = 0, part = 0;
+  bool any = false;
+  int y = 0, m = 0, d = 0;
+  if (s.size() >= 10 && s[4] == '-' && s[7] == '-' && number(0, 4, &y) && number(5, 2, &m) && number(8, 2, &d)) {
+    if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+    day = static_cast<double>(days(y, m, d) - days(1899, 12, 30));
+    any = true;
+    i = 10;
+    if (i < s.size() && (s[i] == 'T' || s[i] == 't' || s[i] == ' ')) ++i;
+  }
+  int hh = 0, mm = 0, ss = 0;
+  if (i + 5 <= s.size() && s[i + 2] == ':' && number(i, 2, &hh) && number(i + 3, 2, &mm)) {
+    i += 5;
+    double seconds = 0;
+    if (i + 3 <= s.size() && s[i] == ':' && number(i + 1, 2, &ss)) {
+      i += 3;
+      seconds = ss;
+      if (i < s.size() && s[i] == '.') {
+        double place = 0.1;
+        for (++i; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i, place /= 10) seconds += (s[i] - '0') * place;
+      }
+    }
+    if (hh > 24 || mm > 59 || seconds >= 61) return false;
+    part = (hh * 3600.0 + mm * 60.0 + seconds) / 86400.0;
+    any = true;
+  }
+  // (a zone after it, Z or +08:00, is left as it is: the time is the one written)
+  if (i < s.size() && s[i] != 'Z' && s[i] != 'z' && s[i] != '+' && s[i] != '-') return false;
+  if (any) *serial = day + part;
+  return any;
+}
+
+// A formula that reads another workbook: [1]Sheet1!A1 (as Excel writes a link: by its number in the file's list of
+// them), [1]!Name, '[Book2.xlsx]Sheet 1'!A1, 'C:\dir\[Book2.xlsx]Sheet1'!A1, or one of `names` (the names that do).
+// What the other workbook held isn't read from an .xlsx file, so such a formula calculated as if its cells were
+// empty: =[1]Sheet1!A1+4 showed 4 where the file, and Excel, had 5.
+bool ReadsOtherWorkbook(std::string_view f, const std::set<std::string>& names) {
+  const auto name_char = [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == '\\' || static_cast<unsigned char>(c) >= 0x80;
+  };
+  for (size_t i = 0; i < f.size();) {
+    const char ch = f[i];
+    if (ch == '"' || ch == '\'') {  // a text, or a sheet's name between quotes: to its closing quote (doubled inside)
+      size_t e = i + 1;
+      while (e < f.size() && !(f[e] == ch && (e + 1 >= f.size() || f[e + 1] != ch))) e += f[e] == ch ? 2 : 1;
+      if (ch == '\'' && e + 1 < f.size() && f[e + 1] == '!' && f.substr(i, e - i).find('[') != std::string_view::npos) return true;
+      i = e + 1;
+      continue;
+    }
+    if (ch == '[') {
+      const size_t close = f.find(']', i);
+      if (close == std::string_view::npos) return false;
+      size_t e = close + 1;
+      while (e < f.size() && name_char(f[e])) ++e;
+      // (a table's column, Table1[Qty] or [@Qty], has no sheet after it)
+      if ((i == 0 || !(name_char(f[i - 1]) || f[i - 1] == ']')) && e < f.size() && f[e] == '!') return true;
+      i = close + 1;
+      continue;
+    }
+    if (std::isalpha(static_cast<unsigned char>(ch)) || ch == '_' || ch == '\\' || static_cast<unsigned char>(ch) >= 0x80) {
+      size_t j = i + 1;
+      while (j < f.size() && name_char(f[j])) ++j;
+      if (!names.empty() && (j >= f.size() || (f[j] != '(' && f[j] != '!'))) {
+        std::string up(f.substr(i, j - i));
+        for (char& c : up) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (names.count(up)) return true;
+      }
+      i = j;
+      continue;
+    }
+    ++i;
+  }
+  return false;
+}
+
 std::string StripPrefixes(std::string f) {
   // Excel's _xlfn.ANCHORARRAY(A1) is the spill reference A1#, and _xlfn.SINGLE(x) the implicit intersection @x
   for (const char* fn : {"_xlfn.ANCHORARRAY(", "_xlfn.SINGLE("}) {
@@ -637,7 +1176,7 @@ model::RichText CellRich(const pugi::xml_node& n) {
   if (n.child("t")) return rt;
   uint32_t at = 0;
   for (const auto& r : n.children("r")) {
-    const std::string t = r.child("t").text().get();
+    const std::string t = TextOf(r.child("t").text().get());
     model::RichRun run;
     run.start = at;
     if (const auto pr = r.child("rPr")) {
@@ -667,9 +1206,9 @@ model::RichText CellRich(const pugi::xml_node& n) {
 
 std::string CellText(const pugi::xml_node& n) {
   // <t> or rich text runs <r><t>, without phonetic runs
-  if (const auto t = n.child("t")) return t.text().get();
+  if (const auto t = n.child("t")) return TextOf(t.text().get());
   std::string s;
-  for (const auto& r : n.children("r")) s += r.child("t").text().get();
+  for (const auto& r : n.children("r")) s += TextOf(r.child("t").text().get());
   return s;
 }
 
@@ -740,13 +1279,17 @@ bool ReadZip(std::string_view b, std::vector<ZipEntry>* out, std::string* error)
   return true;
 }
 
-std::string WriteZip(const std::vector<ZipEntry>& entries) {
+std::string WriteZip(const std::vector<ZipEntry>& entries, uint64_t most) {
   std::string out, dir;
   for (const auto& e : entries) {
+    // a length and a place in the file are 32 bits each (no zip64, which Excel's own files don't use either): a part or
+    // a file past them would be written with what is left of its numbers, and nothing could open it
+    if (e.data.size() >= most) return {};
     const uint32_t crc = static_cast<uint32_t>(crc32(0, reinterpret_cast<const Bytef*>(e.data.data()), static_cast<uInt>(e.data.size())));
     std::string comp = Deflate(e.data);
     const bool stored = comp.empty() || comp.size() >= e.data.size();
     const std::string& body = stored ? e.data : comp;
+    if (uint64_t{out.size()} + body.size() + e.name.size() + 30 >= most) return {};
     const uint32_t off = static_cast<uint32_t>(out.size());
     // local header (UTF-8 names, 1980-01-01 00:00)
     P32(&out, 0x04034b50);
@@ -781,6 +1324,7 @@ std::string WriteZip(const std::vector<ZipEntry>& entries) {
     P32(&dir, off);
     dir += e.name;
   }
+  if (uint64_t{out.size()} + dir.size() + 22 >= most || entries.size() > 0xFFFF) return {};
   const uint32_t cd = static_cast<uint32_t>(out.size());
   out += dir;
   P32(&out, 0x06054b50);
@@ -852,7 +1396,11 @@ void CountSkippedParts(const std::unordered_map<std::string, const std::string*>
   for (const auto& [name, data] : files) {
     const bool xml = EndsWith(name, ".xml");
     pugi::xml_document d;
-    auto parsed = [&] { return d.load_buffer(data->data(), data->size()); };
+    auto parsed = [&] {
+      if (!d.load_buffer(data->data(), data->size())) return false;
+      WithoutPrefixes(d);
+      return true;
+    };
     if (xml && StartsWith(name, "xl/pivotTables/pivotTable")) {
       ++sk->pivot_tables;
     } else if (xml && StartsWith(name, "xl/tables/table")) {
@@ -922,7 +1470,7 @@ void CountSkippedSheet(const pugi::xml_node& ws, XlsxSkipped* sk) {
 
 bool XlsxSkipped::Any() const {
   return charts || pictures || shapes || controls || pivot_tables || slicers || tables || cond_formats || validations || comments ||
-         hyperlinks || sparklines || frozen_sheets || protected_sheets || external_links || queries || panels || macros;
+         hyperlinks || sparklines || frozen_sheets || protected_sheets || external_links || queries || panels || own_formats || macros;
 }
 
 std::vector<std::string> XlsxSkipped::Lines() const {
@@ -947,6 +1495,7 @@ std::vector<std::string> XlsxSkipped::Lines() const {
   add(external_links, TR("Links to other workbooks"));
   add(queries, TR("Data connections and queries"));
   add(panels, TR("YCGrid panels"));
+  add(own_formats, TR("Number formats Excel has no form for (timestamps, multipliers)"));
   if (macros) out.push_back(TR("Excel macros (YCGrid runs Python instead)"));
   return out;
 }
@@ -971,6 +1520,13 @@ XlsxSkipped XlsxExportSkipped(const model::Workbook& wb) {
   }
   k.external_links = n(wb.external_links->size());
   k.panels = n(wb.panels->size());
+  // (the codes of the styles the workbook holds: a cell's format is one of them)
+  std::set<std::string> own;
+  for (uint32_t i = 0; i < wb.styles->size(); ++i) {
+    const std::string& code = wb.styles->NumberFormat(wb.styles->Get(i));
+    if (formula::ExcelFormatCode(code).less) own.insert(code);
+  }
+  k.own_formats = n(own.size());
   return k;
 }
 
@@ -982,7 +1538,9 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
   for (const auto& e : entries) files[e.name] = &e.data;
   auto load = [&](const std::string& name, pugi::xml_document* doc) {
     auto it = files.find(name);
-    return it != files.end() && doc->load_buffer(it->second->data(), it->second->size(), pugi::parse_default | pugi::parse_ws_pcdata_single);
+    if (it == files.end() || !doc->load_buffer(it->second->data(), it->second->size(), pugi::parse_default | pugi::parse_ws_pcdata_single)) return false;
+    WithoutPrefixes(*doc);
+    return true;
   };
   XlsxSkipped sk;
   CountSkippedParts(files, &sk);
@@ -1092,6 +1650,19 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
       }
     }
   }
+  // the names that read another workbook, and the names that read those (ReadsOtherWorkbook)
+  std::set<std::string> linked_names;
+  for (bool more = true; more;) {
+    more = false;
+    for (const auto& n : wbx.child("workbook").child("definedNames").children("definedName")) {
+      std::string up = n.attribute("name").value();
+      for (char& c : up) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+      if (!linked_names.count(up) && ReadsOtherWorkbook(StripPrefixes(n.text().get()), linked_names)) {
+        linked_names.insert(up);
+        more = true;
+      }
+    }
+  }
   // defined names come first, before any cell: each definition calculates the workbook again, and defined after
   // the cells a workbook name over three cells spilled =Rate*2 over the cell a sheet-level Rate (defined next)
   // reads, which then read its own spill (doc_fuzz --more --xlsx seed 22032116)
@@ -1123,8 +1694,9 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
     std::string err;
     if (!doc.DefineName(def, &err) && warnings) warnings->push_back(TR("Skipped the name ") + name + ": " + err);
   }
-  const uint32_t kMaxRow = core::kMaxRows - 1, kMaxCol = core::kMaxCols - 1;
-  size_t formula_errors = 0;
+  // (an .xlsx file holds 1,048,576 rows: a cell a damaged one puts past them is left out, as a column past XFD is)
+  const uint32_t kMaxRow = core::kDefaultRows - 1, kMaxCol = core::kMaxCols - 1;
+  size_t formula_errors = 0, past_last_row = 0, linked = 0;
   for (const auto& sr : sheets) {
     pugi::xml_document sx;
     if (sr.path.empty() || !load(sr.path, &sx)) {
@@ -1160,8 +1732,11 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
     struct Shared {
       std::string text;
       uint32_t r, c;
+      std::shared_ptr<formula::ParseResult> parsed;  // of text at (r, c), once a cell that shares it is met
     };
     std::map<int, Shared> shared;
+    OneValue one_value(doc, sr.id);
+    const bool any_names = !doc.wb().names->empty();
     // dynamic arrays (cm="1" on an array formula): their other cells are the spilled values, not typed ones (typed
     // values would block the array: #SPILL!)
     std::vector<core::Rect> dynamic;
@@ -1189,9 +1764,16 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
       }
       return false;
     };
+    uint32_t after = 1;  // the row a <row> without its number is: the one after the last (the format lets it be left out)
     for (const auto& row : ws.child("sheetData").children("row")) {
-      const uint32_t rr = row.attribute("r").as_uint(0);
-      if (rr == 0 || rr - 1 > kMaxRow) continue;
+      const auto number = row.attribute("r");
+      const uint32_t rr = number ? number.as_uint(0) : after;
+      if (rr != 0) after = rr + 1;
+      if (rr != 0 && rr - 1 > kMaxRow) {
+        for (const auto& c : row.children("c")) (void)c, ++past_last_row;
+        continue;
+      }
+      if (rr == 0) continue;
       const uint32_t r = rr - 1;
       if (row.attribute("customHeight").as_bool() || row.attribute("ht")) {
         if (row.attribute("ht")) msh->rows.mut().Set(r, static_cast<int32_t>(std::lround(row.attribute("ht").as_double() * 96.0 / 72.0)));
@@ -1208,7 +1790,8 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
           if (!ParseRef(ref.value(), &cr, &cc)) continue;
         }
         next_c = cc + 1;
-        if (cc > kMaxCol) continue;
+        if (cc <= kMaxCol && cr > kMaxRow) ++past_last_row;
+        if (cc > kMaxCol || cr > kMaxRow) continue;
         const std::string t = cell.attribute("t").as_string("n");
         const size_t si = cell.attribute("s").as_uint(0);
         if (si > 0 && si < st.xfs.size()) {
@@ -1225,15 +1808,38 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
         if (const auto f = cell.child("f")) {
           const std::string ftype = f.attribute("t").as_string("normal");
           std::string text = StripPrefixes(f.text().get());
+          bool plain = true;
           if (ftype == "shared") {
             const int id = f.attribute("si").as_int(-1);
             if (!text.empty()) {
               shared[id] = Shared{text, cr, cc};
             } else if (auto it = shared.find(id); it != shared.end()) {
-              // the master's formula moved to this cell
-              const auto pr = formula::Parse(it->second.text, core::CellPos{it->second.r, it->second.c}, &doc);
-              text = pr.ok ? formula::ToA1(pr.root, core::CellPos{cr, cc}, &doc) : std::string();
+              // the master's formula moved to this cell (read once: a column Excel filled down is one master and
+              // 300,000 cells that share it)
+              Shared& m = it->second;
+              if (ReadsOtherWorkbook(m.text, linked_names)) {
+                text = m.text;  // (not read: the value the file has, as below)
+              } else {
+                if (!m.parsed) {
+                  m.parsed = std::make_shared<formula::ParseResult>(formula::Parse(m.text, core::CellPos{m.r, m.c}, &doc));
+                  if (m.parsed->ok) one_value.In(&m.parsed->root);
+                }
+                text = m.parsed->ok ? formula::ToA1(m.parsed->root, core::CellPos{cr, cc}, &doc) : std::string();
+                plain = false;  // (its @ are in the tree the cells share)
+              }
             }
+          }
+          if (!text.empty() && ReadsOtherWorkbook(text, linked_names)) {
+            // the value the file has: the formula would calculate as if the other workbook were empty
+            ++linked;
+            text.clear();
+          }
+          // a formula that isn't an array formula means one value (OneValue): only one that holds what may be
+          // several cells is read for it
+          if (plain && ftype != "array" && !text.empty() && (text.find_first_of(":{") != std::string::npos || any_names || text.find("INDIRECT(") != std::string::npos ||
+                                                             text.find("SEQUENCE(") != std::string::npos || text.find("RANDARRAY(") != std::string::npos ||
+                                                             text.find("OFFSET(") != std::string::npos || text.find("MUNIT(") != std::string::npos)) {
+            if (std::string with = one_value.Of(text, core::CellPos{cr, cc}); !with.empty()) text = std::move(with);
           }
           if (!text.empty()) {
             std::string err;
@@ -1268,7 +1874,16 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
           val = core::Value::String(CellText(cell.child("is")));
           rich = CellRich(cell.child("is"));
         } else if (t == "str") {
-          val = core::Value::String(v.text().get());
+          val = core::Value::String(TextOf(v.text().get()));
+        } else if (t == "d") {
+          double serial = 0;
+          const std::string iso = v.text().get();
+          if (IsoSerial(iso, &serial)) {
+            // (of a workbook in the 1904 date system, a date's serial counts from 1904-01-01)
+            val = core::Value::Number(serial - (doc.wb().date1904 && iso.find('-') != std::string::npos && iso.find('-') < 5 ? 1462 : 0));
+          } else if (v) {
+            val = core::Value::String(TextOf(iso.c_str()));
+          }
         } else if (t == "b") {
           val = core::Value::Bool(v.text().as_int() != 0);
         } else if (t == "e") {
@@ -1325,6 +1940,8 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
     }
   }
   if (formula_errors && warnings) warnings->push_back(std::to_string(formula_errors) + TR(" formulas couldn't be read and were kept as values"));
+  if (linked && warnings) warnings->push_back(std::to_string(linked) + TR(" formulas that read another workbook were kept as the values the file has"));
+  if (past_last_row && warnings) warnings->push_back(std::to_string(past_last_row) + TR(" cells past row 1,048,576, where an .xlsx file ends, were left out"));
   doc.LoadedNotEntered();  // (the formulas read from the file aren't typed: a cycle leaves them as the file has them)
   doc.Recalc();
   doc.ClearUndo();
@@ -1436,7 +2053,8 @@ struct ExportStyles {
     const int bi = Intern(borders, border_ix, b);
     // number format
     int nf = 0;
-    const std::string code = tbl.NumberFormat(s);
+    // (as Excel's reader takes it: Excel calls the whole workbook damaged for one code it doesn't)
+    const std::string code = formula::ExcelFormatCode(tbl.NumberFormat(s)).code;
     if (code != "General") {
       nf = -1;
       for (const auto& [id, c] : BuiltinFormats()) {
@@ -1525,7 +2143,7 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
   const bool has_tables = std::any_of(wb.sheets.begin(), wb.sheets.end(), [](const auto& s) { return !s->tables->empty(); });
   auto t_elem = [](const std::string& s) {
     const bool keep = !s.empty() && (s.front() == ' ' || s.back() == ' ' || s.find('\n') != std::string::npos);
-    return std::string("<t") + (keep ? " xml:space=\"preserve\"" : "") + ">" + Esc(s) + "</t>";
+    return std::string("<t") + (keep ? " xml:space=\"preserve\"" : "") + ">" + EscText(s) + "</t>";
   };
   auto shared_xml = [&](const std::string& key, const std::function<std::string()>& xml) {
     ++sst_refs;
@@ -1610,10 +2228,35 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
     std::string rows;
     uint32_t last_row = std::max<uint32_t>(sh.has_used ? used.r1 : 0, row_sizes.empty() ? 0 : static_cast<uint32_t>(std::min<int64_t>(row_sizes.rbegin()->first, core::kMaxRows - 1)));
     if (!sh.row_styles->empty()) last_row = std::max(last_row, std::min(sh.row_styles->rbegin()->first, core::kMaxRows - 1));
+    // an .xlsx file ends at row 1,048,576 (ExportXlsx refuses a sheet with cells past it): a height or a format of a
+    // row further down stays in the .ycg, and the rows up to it aren't walked (two thousand million of them)
+    last_row = std::min(last_row, core::kDefaultRows - 1);
+    // the tiles of columns that hold anything, by band of rows: a row's cells are looked for only there. Every cell
+    // between a value in XFD1 and one in the sheet's last row was asked for, a minute of questions for two cells
+    std::vector<uint32_t> held;
+    uint32_t band = UINT32_MAX;
+    const auto tiles_of = [&](uint32_t rt) {
+      held.clear();
+      if (!sh.has_used) return;
+      const uint32_t ct0 = used.c0 / model::kTileCols, ct1 = std::min<uint32_t>(used.c1 / model::kTileCols, model::kPageTiles - 1);
+      sh.values.ForEachInBand(rt, ct0, ct1, [&](uint32_t ct, const model::ValueTile&) { held.push_back(ct); });
+      sh.meta.ForEachInBand(rt, ct0, ct1, [&](uint32_t ct, const model::MetaTile&) { held.push_back(ct); });
+      std::sort(held.begin(), held.end());
+      held.erase(std::unique(held.begin(), held.end()), held.end());
+    };
     for (uint32_t r = 0; r <= last_row && (sh.has_used || !row_sizes.empty() || !sh.row_styles->empty()); ++r) {
       std::string cells;
+      if (r / model::kTileRows != band) tiles_of(band = r / model::kTileRows);
       if (sh.has_used && r >= used.r0 && r <= used.r1) {
+        size_t at = 0;  // of held: the tile the column is in, or the next one
         for (uint32_t c = used.c0; c <= used.c1; ++c) {
+          const uint32_t ct = c / model::kTileCols;
+          while (at < held.size() && held[at] < ct) ++at;
+          if (at == held.size()) break;
+          if (held[at] != ct) {
+            c = held[at] * model::kTileCols - 1;  // (the loop goes on at that tile's first column)
+            continue;
+          }
           const core::Value v = sh.GetValue(r, c);
           const uint32_t fid = sh.GetFormula(r, c);
           const uint32_t style_id = sh.GetStyle(r, c);
@@ -1631,8 +2274,10 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
             if (!text.empty() && text[0] == '=') text.erase(0, 1);
             if (!text.empty() && engine::DataTableText(sh, r, c).empty()) {
               if (has_tables) text = WithoutTables(wb, sh.id, core::CellPos{r, c}, text);
-              f = AddPrefixes(text);
-              if (spill && spill->cse) {
+              f = ExcelFormula(text);
+              if (f.empty()) {
+                // (no form Excel takes: the value alone)
+              } else if (spill && spill->cse) {
                 const auto& sr = spill->rect;
                 f = "<f t=\"array\" ref=\"" + CellRef(sr.r0, sr.c0) + ":" + CellRef(sr.r1, sr.c1) + "\">" + Esc(f) + "</f>";
               } else if (spill) {
@@ -1656,7 +2301,7 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
             // a cell of an Excel workbook holds 32,767 characters; YCGrid's holds more (Excel cuts a longer text a script
             // writes there, measured, and repairs a file that has one)
             const std::string_view text = core::Utf16First(v.str(), 32767);
-            if (!f.empty()) cell += " t=\"str\">" + f + "<v>" + Esc(std::string(text)) + "</v></c>";
+            if (!f.empty()) cell += " t=\"str\">" + f + "<v>" + EscText(text) + "</v></c>";
             else if (auto ri = sh.rich->find((uint64_t{r} << 16) | c); ri != sh.rich->end() && ri->second.text == text)
               cell += " t=\"s\"><v>" + std::to_string(shared_rich(ri->second, st)) + "</v></c>";
             else cell += " t=\"s\"><v>" + std::to_string(shared(std::string(text))) + "</v></c>";
@@ -1720,7 +2365,9 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
     std::string refers = n.refers_to;
     if (!refers.empty() && refers[0] == '=') refers.erase(0, 1);
     if (has_tables) refers = WithoutTables(wb, UINT32_MAX, core::CellPos{0, 0}, refers);
-    names_xml += "<definedName name=\"" + Esc(n.name) + "\"" + local + (n.hidden ? " hidden=\"1\"" : "") + ">" + Esc(AddPrefixes(refers)) + "</definedName>";
+    const std::string written = ExcelFormula(refers);
+    if (written.empty()) continue;  // (no form Excel takes: a formula that uses the name is #NAME? there)
+    names_xml += "<definedName name=\"" + Esc(n.name) + "\"" + local + (n.hidden ? " hidden=\"1\"" : "") + ">" + Esc(written) + "</definedName>";
   }
   const int n = idx;
   // shared strings
@@ -1791,6 +2438,10 @@ bool ExportXlsx(const model::Workbook& wb, const std::wstring& path, std::string
     }
   }
   const std::string bytes = ExportXlsxBytes(wb);
+  if (bytes.empty()) {  // (WriteZip: past 4 GB)
+    if (error) *error = TR("The workbook is too large for an .xlsx file, which holds 4 GB: save it as .ycg, or copy fewer sheets.");
+    return false;
+  }
   return WriteFileAtomic(path, bytes, error);
 }
 

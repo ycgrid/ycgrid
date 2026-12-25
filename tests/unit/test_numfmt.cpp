@@ -427,3 +427,127 @@ TEST_CASE("finder f27-4: a [DBNum] code with a percent, an exponent or a fractio
   CHECK(ValidFormatCode("[$-404]0%"));
   CHECK(ValidFormatCode("[DBNum1]General"));
 }
+
+TEST_CASE("numfmt: a code as an Excel workbook holds it") {
+  // Excel calls a whole workbook damaged for one number format code its reader doesn't take. Each line was measured
+  // in Excel 16, one code a workbook (scripts/excel_opens_copy.py does it again): the code on the left is refused or
+  // read as something else, the one on the right is opened. `less`: the cell shows something else there.
+  struct Case {
+    const char* code;
+    const char* excel;
+    bool less;
+  };
+  const Case cases[] = {
+      // text that Excel's reader takes for a code goes between quotes (N and n end the workbook wherever they are)
+      {"NT$ #,##0", "\"NT\"$ #,##0", false},
+      {"R$ #,##0.00", "\"R\"$ #,##0.00", false},
+      {"0.0 x", "0.0 \"x\"", false},
+      {"#,##0 pt", "#,##0 \"pt\"", false},
+      {"0 \"k\"pc", "0 \"kpc\"", false},
+      {"0:00", "0\":\"00", false},
+      {"/0", "\"/\"0", false},
+      {"#,##0 \xE5\x85\x83", "#,##0 \"\xE5\x85\x83\"", false},
+      {"yyyy\xE5\xB9\xB4m\xE6\x9C\x88" "d\xE6\x97\xA5", "yyyy\"\xE5\xB9\xB4\"m\"\xE6\x9C\x88\"d\"\xE6\x97\xA5\"", false},
+      {"yyyy-mm-ddThh:mm:ss", "yyyy-mm-dd\"T\"hh:mm:ss", false},
+      {"h:mm:ss1", "h:mm:ss\"1\"", false},
+      {"0\xEF\xBC\x85", "0\"\xEF\xBC\x85\"", false},
+      // what only YCGrid has
+      {"[epoch][utc]yyyy-mm-dd hh:mm:ss.000000000", "General", true},
+      {"[EPOCH]hh:mm:ss", "General", true},
+      {"[mul=10000]0.0\"bp\"", "General", true},
+      {"[tz=+08:00]yyyy/m/d h:mm", "yyyy/m/d h:mm", false},
+      {"[utc]h:mm:ss.000", "h:mm:ss.000", false},
+      {"h:mm:ss.000000", "h:mm:ss.000", true},
+      {"[utc]", "General", false},
+      // a modifier Excel doesn't know is left out, as it does nothing here; the last of two colors is the one shown
+      {"[Purple]0.0", "0.0", false},
+      {"[foo]", "General", false},
+      {"[Red][Blue]0", "[Blue]0", false},
+      {"[red]0;[COLOR5]-0", "[Red]0;[Color5]-0", false},
+      {"0[Red]", "[Red]0", false},
+      {"[\xE7\xB4\x85\xE8\x89\xB2]0", "[Red]0", false},
+      {"[DBNum1][>5]0", "[>5][DBNum1]0", false},
+      {"bbbb/mm", "yyyy/mm", false},
+      // what has no form there is General
+      {"[>0]0;[<0]-0;[=0]\"-\"", "General", true},
+      {"0;0;[>5]0", "General", true},
+      {"0 kg", "General", true},
+      {"0.00 USD", "General", true},
+      {"0General", "General", true},
+      {"General General", "General", true},
+      {"0%0%", "General", true},
+      {"0.0E+0E+0", "General", true},
+      {"0/0/0", "General", true},
+      {"# ?/100000", "General", true},
+      {"0/", "General", true},
+      {"[h]:[mm]", "General", true},
+      {"[h]:mm AM/PM", "General", true},
+      {"[$-404][$-409]0", "General", true},
+      {"*\xE5\x85\x83" "0", "General", true},
+      {"0-0-0-0-0-0-0-0-0-0-0-0", "General", true},
+      {"[>abc]0", "General", true},
+      {"0E+\"x\"0", "General", true},
+      {"ddd[utc]dddd", "General", true},  // (without what is left out, the two parts would be one)
+      {"ddd\"\"dddd", "General", true},
+      {"bbyy", "General", true},
+      {"yy-mm-dd-hh-mm-ss-yy-mm-dd-hh-mm-ss-yy-mm-dd-hh", "General", true},
+      {"\"" "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" "\"0", "General", true},
+      // a code Excel refuses when it is typed shows as General here too
+      {"0;0;0;0;0", "General", false},
+      {"@;0", "General", false},
+      // what Excel writes itself stays as it is
+      {"General", "General", false},
+      {"0.00", "0.00", false},
+      {"#,##0.00;[Red]-#,##0.00", "#,##0.00;[Red]-#,##0.00", false},
+      {"#,##0_);[Red](#,##0)", "#,##0_);[Red](#,##0)", false},
+      {"_(\"$\"* #,##0.00_);_(\"$\"* \\(#,##0.00\\);_(\"$\"* \"-\"??_);_(@_)", "_(\"$\"* #,##0.00_);_(\"$\"* \\(#,##0.00\\);_(\"$\"* \"-\"??_);_(@_)", false},
+      {"_-[$NT$-404]* #,##0.00_-;-[$NT$-404]* #,##0.00_-;_-[$NT$-404]* \"-\"??_-;_-@_-", "_-[$NT$-404]* #,##0.00_-;-[$NT$-404]* #,##0.00_-;_-[$NT$-404]* \"-\"??_-;_-@_-", false},
+      {"[>=1000000]0.0,,\"M\";[>=1000]0.0,\"K\";0", "[>=1000000]0.0,,\"M\";[>=1000]0.0,\"K\";0", false},
+      {"[Green]\"+\"0.00%;[Red]-0.00%;\"-\"", "[Green]\"+\"0.00%;[Red]-0.00%;\"-\"", false},
+      {"0.0\"[epoch]\"", "0.0\"[epoch]\"", false},
+      {"m/d/yyyy h:mm AM/PM", "m/d/yyyy h:mm AM/PM", false},
+      {"[$-404]e/m/d", "[$-404]e/m/d", false},
+      {"[$-F800]dddd, mmmm dd, yyyy", "[$-F800]dddd, mmmm dd, yyyy", false},
+      {"[DBNum1][$-404]General", "[DBNum1][$-404]General", false},
+      {"yyyy\"\xE5\xB9\xB4\"m\"\xE6\x9C\x88\"d\"\xE6\x97\xA5\"", "yyyy\"\xE5\xB9\xB4\"m\"\xE6\x9C\x88\"d\"\xE6\x97\xA5\"", false},
+      {"\xE4\xB8\x8A\xE5\x8D\x88/\xE4\xB8\x8B\xE5\x8D\x88hh\"\xE6\x99\x82\"mm\"\xE5\x88\x86\"", "\xE4\xB8\x8A\xE5\x8D\x88/\xE4\xB8\x8B\xE5\x8D\x88hh\"\xE6\x99\x82\"mm\"\xE5\x88\x86\"", false},
+      {"[h]:mm:ss", "[h]:mm:ss", false},
+      {"mm:ss.0", "mm:ss.0", false},
+      {"0.00E+00", "0.00E+00", false},
+      {"##0.0E+0", "##0.0E+0", false},
+      {"# ??/??", "# ??/??", false},
+      {"# ?/8", "# ?/8", false},
+      {"@", "@", false},
+      {"0;-0;;@", "0;-0;;@", false},
+      {";;;", ";;;", false},
+      {"[Red]General;[Blue]-General", "[Red]General;[Blue]-General", false},
+      {"(000) 000-0000", "(000) 000-0000", false},
+      {"0000-0000-0000-0000", "0000-0000-0000-0000", false},
+      {"\\N\\T$ 0", "\\N\\T$ 0", false},
+  };
+  for (const Case& c : cases) {
+    INFO(c.code);
+    const formula::ExcelCode x = formula::ExcelFormatCode(c.code);
+    CHECK(x.code == std::string(c.excel));
+    CHECK(x.less == c.less);
+    CHECK(formula::ExcelFormatCode(x.code).code == x.code);
+    if (x.less) continue;
+    // ... and the form shows here what the code shows
+    for (const double v : {1234.5678, -0.5, 0.0, 45000.75}) {
+      CHECK(formula::FormatValue(Value::Number(v), x.code).text == formula::FormatValue(Value::Number(v), c.code).text);
+    }
+    CHECK(formula::FormatValue(Value::String("text"), x.code).text == formula::FormatValue(Value::String("text"), c.code).text);
+  }
+}
+
+TEST_CASE("numfmt: a code with a decimal point and a fraction reads no digit past the numerator's") {
+  // 0.0 0/0 has more digit placeholders before its slash than the numerator has: the formatter read two characters
+  // past a string's end for them (a debug build's runtime ends there; a release build showed a NUL and what followed)
+  for (const char* code : {"0.0 0/0", "0.00 $/u", "0.0E +00#N/A", "0.000 ?/?", "#.## #/#", "0.0 0/0E+0"}) {
+    for (const double v : {1234.5678, -0.5, 0.0, 1e300}) {
+      INFO(code);
+      const std::string shown = F(v, code);
+      CHECK(shown.find('\0') == std::string::npos);
+    }
+  }
+}

@@ -65,6 +65,14 @@ class DatesTest(unittest.TestCase):
         self.assertEqual(serial_to_datetime(1), dt.datetime(1900, 1, 1))
         # a time alone (Ctrl+Shift+;) is on 1899-12-30, as Excel gives it, and goes back to the same serial
         self.assertEqual(serial_to_datetime(0.5), dt.datetime(1899, 12, 30, 12))
+        # 16 digits of a serial, as openpyxl and pandas write one, are the time that was meant (it read 09:30:00.000001)
+        self.assertEqual(serial_to_datetime(46381.39583333334), dt.datetime(2026, 12, 25, 9, 30))
+        self.assertEqual(serial_to_datetime(46381.395833333336), dt.datetime(2026, 12, 25, 9, 30))
+        self.assertEqual(serial_to_datetime(46381.99998842592), dt.datetime(2026, 12, 25, 23, 59, 59))
+        self.assertEqual(serial_to_datetime(46381.99999999999), dt.datetime(2026, 12, 26))
+        self.assertEqual(serial_to_datetime(datetime_to_serial(dt.datetime(2026, 12, 25, 9, 30, 0, 123000))), dt.datetime(2026, 12, 25, 9, 30, 0, 123000))
+        near = serial_to_datetime(datetime_to_serial(dt.datetime(2026, 12, 25, 9, 30, 0, 123456)))   # what a serial holds of it
+        self.assertLess(abs((near - dt.datetime(2026, 12, 25, 9, 30, 0, 123456)).total_seconds()), 2e-6)
         self.assertAlmostEqual(datetime_to_serial(dt.datetime(1899, 12, 30, 12)), 0.5)
         self.assertAlmostEqual(datetime_to_serial(dt.datetime(1900, 1, 1)), 1)
 

@@ -755,7 +755,8 @@ bool Document::RoundShown(uint32_t sheet, uint32_t r, uint32_t c, Value* v) cons
   return true;
 }
 
-void Document::RoundShownIn(const std::vector<CellChange>& regions) {
+// (a copy of the regions: MarkChanged below adds to the step's own list, which is the one Commit passes)
+void Document::RoundShownIn(std::vector<CellChange> regions) {
   for (const CellChange& rg : regions) {
     Sheet* s = M(rg.sheet);
     if (!s || !s->has_used) continue;

@@ -86,6 +86,7 @@ struct Geom {
 using SeriesBuf = engine::ChartSeriesValues;
 
 struct ChartCache {
+  int drawn_frame = 0;  // the frame it was last asked for (ForgetGoneCharts)
   uint64_t version = 0;
   size_t def_hash = 0;
   double built_at = -1.0;
@@ -995,6 +996,7 @@ void BuildCache(const AppState& s, uint32_t sheet, const ChartObj& ch, ChartCach
 
 ChartCache& CacheFor(const AppState& s, uint32_t sheet, const ChartObj& ch) {
   ChartCache& cc = U().charts[ch.id];
+  cc.drawn_frame = ImGui::GetFrameCount();
   const size_t h = ChartDefHash(ch);
   bool stale = cc.version != s.snap->version;
   if (stale && h == cc.def_hash && cc.built_at >= 0 && cc.from == ChartSources(s.snap->wb, sheet, ch)) {
@@ -1908,6 +1910,50 @@ std::string ChartUnitLabel(double unit) {
   return "x " + engine::FormatChartNumber(unit, "General");
 }
 
+// What is kept for a chart by its id was never given back: its values, its drawn scene and the sheets they were read
+// from (UiState::charts), and the state ImPlot keeps for a plot (axes, items, legend). A chart deleted, one a script
+// makes again at every update, and every chart of a workbook another was opened over stayed for good, each holding the
+// sheets it had read as they were then (scripts\leak_check.py: 30 KB for each small chart made and deleted). Every
+// few seconds what belongs to a chart the workbook no longer has, and that wasn't drawn lately (a dialog's picture is
+// no chart of the workbook), is let go. A plot is made new where it lies: taken out of ImPlot's pool, ImPlot's own
+// walks over the pool would meet it.
+struct PlotSeen {
+  uint32_t chart;
+  int frame;
+};
+static std::unordered_map<ImGuiID, PlotSeen> g_chart_plots;  // the plots charts were drawn in (the UI thread only)
+
+static void ForgetGoneCharts(AppState& s) {
+  static int last = 0;
+  const int now = ImGui::GetFrameCount();
+  if (now - last < 120 || !s.snap) return;
+  last = now;
+  UiState& u = U();
+  if (u.charts.empty() && g_chart_plots.empty()) return;
+  std::vector<uint32_t> alive;
+  for (const auto& sh : s.snap->wb.sheets) {
+    for (const ChartObj& c : *sh->charts) alive.push_back(c.id);
+  }
+  std::sort(alive.begin(), alive.end());
+  const auto gone = [&](uint32_t chart, int frame) { return now - frame >= 120 && !std::binary_search(alive.begin(), alive.end(), chart); };
+  for (auto it = u.charts.begin(); it != u.charts.end();) {
+    if (gone(it->first, it->second.drawn_frame)) it = u.charts.erase(it);
+    else ++it;
+  }
+  ImPlotContext& gp = *ImPlot::GetCurrentContext();
+  for (auto it = g_chart_plots.begin(); it != g_chart_plots.end();) {
+    if (!gone(it->second.chart, it->second.frame)) {
+      ++it;
+      continue;
+    }
+    if (ImPlotPlot* p = gp.Plots.GetByKey(it->first); p && p != gp.CurrentPlot) {
+      p->~ImPlotPlot();
+      IM_PLACEMENT_NEW(p) ImPlotPlot();
+    }
+    it = g_chart_plots.erase(it);
+  }
+}
+
 void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2& pos0, const ImVec2& size0, bool allow_input, float font_scale) {
   if (size0.x < 20 || size0.y < 20) return;
   const engine::PaletteScope palette(ch.color_scheme);  // Change Colors
@@ -2226,6 +2272,7 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
   ImPlotFlags flags = ImPlotFlags_NoMenus | ImPlotFlags_NoBoxSelect | ImPlotFlags_NoMouseText | ImPlotFlags_NoLegend;
   if (!interactive) flags |= ImPlotFlags_NoInputs;
   const std::string plot_id = "##ycchart" + std::to_string(ch.id);
+  g_chart_plots[ImGui::GetID(plot_id.c_str())] = PlotSeen{ch.id, ImGui::GetFrameCount()};
   if (ImPlot::BeginPlot(plot_id.c_str(), size, flags)) {
     // ---- what each series is drawn as ----
     std::vector<ChartType> types(ns);
@@ -5647,6 +5694,7 @@ bool ShapeDrawingArmed() { return SD().armed; }
 void DrawGalleryPreview(AppState& s, uint32_t sheet_id, const render::OverlayGeom& g);
 
 void DrawSheetObjects(AppState& s, uint32_t sheet_id, const render::OverlayGeom& g) {
+  ForgetGoneCharts(s);
   const model::Sheet* sh = s.snap->Sheet(sheet_id);
   if (!sh) return;
   UiState& u = U();

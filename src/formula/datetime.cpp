@@ -399,7 +399,9 @@ bool ParseDateTime(std::string_view s, double* serial, DateForm* form, bool* tim
       }
       half += s[i];
     }
-    return ParseDateTime(half, serial, form, time_overflow);
+    // (only when a character changed: a half-width katakana letter has the same first bytes and stays as it is, and
+    // the text went round here without an end)
+    if (half.size() != s.size()) return ParseDateTime(half, serial, form, time_overflow);
   }
   while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
   while (!s.empty() && s.back() == ' ') s.remove_suffix(1);

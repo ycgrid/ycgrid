@@ -98,7 +98,16 @@ _EPOCH = _dt.datetime(1899, 12, 30)
 def serial_to_datetime(serial: float) -> _dt.datetime:
     if 1 <= serial < 61:
         serial += 1  # before 1900/3/1 (Excel's 1900 leap year bug); a time alone (< 1) stays on 1899-12-30, as in Excel
-    return _EPOCH + _dt.timedelta(days=serial)
+    d = _EPOCH + _dt.timedelta(days=serial)
+    # A serial of today's dates is exact to about a microsecond, and a program that writes 16 digits of it (openpyxl,
+    # pandas) is off by half of one more: 09:30:00 written by them came back as 09:30:00.000001, which equals no time
+    # anybody typed. A time within two microseconds of a whole millisecond is that millisecond.
+    off = d.microsecond % 1000
+    if off <= 2:
+        d -= _dt.timedelta(microseconds=off)
+    elif off >= 998:
+        d += _dt.timedelta(microseconds=1000 - off)
+    return d
 
 
 def datetime_to_serial(value) -> float:

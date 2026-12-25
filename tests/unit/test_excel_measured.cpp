@@ -6,8 +6,10 @@
 // [Red], [Blue], [Color10]), and the few measured differences listed under Open.
 #include <catch2/catch_test_macros.hpp>
 
+#include "formula/numfmt.h"
 #include "test_helpers.h"
 
+#include <set>
 #include <string>
 
 namespace {
@@ -52,4 +54,30 @@ TEST_CASE("Number formats: every case measured in Excel 16 reads as Excel's (TEX
     }
   }
   CHECK(failed == 0);
+}
+
+TEST_CASE("Number formats: what a .xlsx copy holds for a code shows what the code shows") {
+  // Excel calls a workbook damaged for one format code its reader doesn't take, so a copy holds each code in a form it
+  // takes (formula::ExcelFormatCode). Every code of the measured table is one Excel takes: none may become General,
+  // and the form shows what Excel showed.
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  std::set<std::string> general;
+  size_t failed = 0;
+  for (const Measured& m : kMeasured) {
+    const yc::formula::ExcelCode x = yc::formula::ExcelFormatCode(m.code);
+    INFO("code " << m.code << "  for Excel " << x.code);
+    CHECK(yc::formula::ValidFormatCode(x.code));
+    CHECK(yc::formula::ExcelFormatCode(x.code).code == x.code);
+    if (x.code == "General" && std::string(m.code) != "General") {
+      general.insert(m.code);
+      continue;
+    }
+    if (x.less) continue;
+    t.d.SetValue(sh, 0, 0, m.value);
+    const std::string got = t.Eval("TEXT(A1,\"" + Quote(x.code.c_str()) + "\")");
+    if (got != m.excel && ++failed <= 25) CHECK(got == std::string(m.excel));
+  }
+  CHECK(failed == 0);
+  for (const std::string& code : general) FAIL_CHECK("written as General: " << code);
 }

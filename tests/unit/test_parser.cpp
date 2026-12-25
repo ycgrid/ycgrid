@@ -2,6 +2,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "formula/parser.h"
+#include "io/ycg.h"
+#include "test_helpers.h"
 
 using namespace yc;
 
@@ -103,4 +105,39 @@ TEST_CASE("Typed text that is a signed amount is not a formula", "[parser]") {
   CHECK_FALSE(formula::LooksLikeFormula("-$5"));   // a currency amount, not the name $5
   CHECK_FALSE(formula::LooksLikeFormula("+$1,000"));
   CHECK_FALSE(formula::LooksLikeFormula("-"));
+}
+
+TEST_CASE("Parser: a number too large to hold is refused, not kept as infinity") {
+  // =1E999 was kept as infinity: #NUM!, a formula that read =INF, and #NAME? once the file was opened again
+  // (yc_input_fuzz). Excel 16 refuses the formula (measured 2026-12-25, Range.Formula2 raises 1004)
+  yctest::Doc t;
+  for (const char* text : {"=1E999", "=1e309", "=-1E999", "=SUM(1,2E400)", "=1.8E308"}) {
+    INFO(text);
+    CHECK_FALSE(yc::formula::Parse(std::string_view(text).substr(1), yc::core::CellPos{0, 0}, nullptr).ok);
+  }
+  CHECK(yc::formula::Parse("1E308", yc::core::CellPos{0, 0}, nullptr).ok);
+  CHECK(yc::formula::Parse("1E-999+1", yc::core::CellPos{0, 0}, nullptr).ok);
+  CHECK(t.Eval("1E308*10") == "#NUM!");
+  CHECK(t.Eval("1E-999") == "0");
+}
+
+TEST_CASE("Parser: the plus a file kept before a number stays when the file is opened again") {
+  // ++1299 typed is =+1299 (Excel 16, measured), and was =1299 after one save and open (yc_input_fuzz): the formula
+  // of a file is read as it was kept, not as if it were typed again
+  yctest::Doc t;
+  t.Set("A1", "++1299");
+  t.Set("A2", "=+1299");
+  t.Set("A3", "=2*+++3");
+  CHECK(t.F("A1") == "=+1299");
+  CHECK(t.F("A2") == "=1299");
+  CHECK(t.F("A3") == "=2*++3");
+  yc::io::LoadResult lr = yc::io::LoadYcgFromBytes(yc::io::SaveYcgToBytes(t.d.wb(), yc::io::SaveOptions{}));
+  REQUIRE(lr.ok);
+  yc::engine::Document again(std::move(lr.wb));
+  const uint32_t sh = again.wb().sheets[0]->id;
+  CHECK(again.GetFormulaA1(sh, 0, 0) == "=+1299");
+  CHECK(again.GetFormulaA1(sh, 1, 0) == "=1299");
+  CHECK(again.GetFormulaA1(sh, 2, 0) == "=2*++3");
+  CHECK(again.GetValue(sh, 0, 0).AsDouble() == 1299);
+  CHECK(again.GetValue(sh, 2, 0).AsDouble() == 6);
 }

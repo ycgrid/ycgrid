@@ -2,6 +2,7 @@
 #include "formula/numfmt.h"
 
 #include "core/decimal.h"
+#include "core/utf8.h"
 #include "formula/datetime.h"
 #include "formula/functions.h"
 
@@ -66,7 +67,55 @@ struct Section {
   double mul = 1;  // [YC] [mul=10000]: the value is multiplied before formatting (basis points, per-mille...)
   int tz_mode = 0;  // 0 local, 1 UTC, 2 fixed offset
   int tz_offset_min = 0;
+  // The section as an Excel workbook holds it (ExcelFormatCode). Excel's reader calls the whole workbook damaged for
+  // one code it doesn't take, and it takes less than the parser here: `xl` is the section in a form it takes (what is
+  // text here goes between quotes, what only YCGrid has is left out), with its color, condition and [DBNum] apart,
+  // which go in front. `xl_no`: it has no such form. `xl_less`: the form shows less than the code does.
+  std::string xl, xl_color, xl_cond, xl_dbnum;
+  bool xl_no = false, xl_less = false;
+  int xl_cost = 0;     // of the 255 bytes Excel compiles a code into: an upper bound
+  int xl_between = 0;  // pieces of text between digit placeholders
 };
+
+// the UTF-16 units of a text: what Excel counts
+int Utf16Units(std::string_view s) {
+  int n = 0;
+  for (const char ch : s) {
+    const unsigned char u = static_cast<unsigned char>(ch);
+    if ((u & 0xC0) != 0x80) n += u >= 0xF0 ? 2 : 1;
+  }
+  return n;
+}
+
+// [Red] as an Excel workbook writes it (one of its eight names, or [Color1] to [Color56]); "" for anything else
+std::string ExcelColor(const std::string& lower) {
+  static const std::pair<const char*, const char*> kNames[] = {
+      {"black", "Black"}, {"blue", "Blue"}, {"cyan", "Cyan"}, {"green", "Green"}, {"magenta", "Magenta"}, {"red", "Red"}, {"white", "White"},
+      {"yellow", "Yellow"}, {"\351\273\221\350\211\262", "Black"}, {"\350\227\215\350\211\262", "Blue"}, {"\351\235\222\350\211\262", "Cyan"},
+      {"\347\266\240\350\211\262", "Green"}, {"\346\264\213\347\264\205\350\211\262", "Magenta"}, {"\347\264\205\350\211\262", "Red"},
+      {"\347\231\275\350\211\262", "White"}, {"\351\273\203\350\211\262", "Yellow"}};
+  for (const auto& [name, written] : kNames) {
+    if (lower == name) return std::string("[") + written + "]";
+  }
+  if (lower.rfind("color", 0) == 0 && lower.size() > 5 && lower.size() <= 7 && lower.find_first_not_of("0123456789", 5) == std::string::npos) {
+    const int n = std::atoi(lower.c_str() + 5);
+    if (n >= 1 && n <= 56) return "[Color" + std::to_string(n) + "]";
+  }
+  return {};
+}
+
+// [>=100] as Excel's reader takes it: one of the six comparisons and a number; "" for anything else
+std::string ExcelCondition(const std::string& b) {
+  size_t k = 0;
+  while (k < b.size() && (b[k] == '>' || b[k] == '<' || b[k] == '=')) ++k;
+  const std::string op = b.substr(0, k);
+  if (op != "<" && op != "<=" && op != ">" && op != ">=" && op != "=" && op != "<>") return {};
+  if (k >= b.size() || b.find_first_not_of("0123456789.E+-", k) != std::string::npos) return {};
+  char* end = nullptr;
+  const double v = std::strtod(b.c_str() + k, &end);
+  if (end != b.c_str() + b.size() || !std::isfinite(v)) return {};
+  return "[" + b + "]";
+}
 
 uint32_t ColorByName(std::string name) {
   for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -108,13 +157,48 @@ Section ParseSection(std::string_view c) {
   size_t i = 0;
   bool after_point = false, after_exp = false, after_slash = false;
   int digits_before_slash = 0;
+  // The same walk writes the section as Excel's reader takes it (Section::xl). What that reader refuses was measured
+  // in Excel 16, one code a workbook: a letter that is text here may be a code there (N, R) or refused among digits
+  // (B, D, E, G, H, M, S, Y), a digit is refused in a date, a colon before a digit placeholder; and a second color,
+  // locale, percent sign, exponent, fraction or elapsed time in one section, more than a few pieces of text between
+  // digits, a CJK character to fill with, an elapsed time with AM/PM, a condition in the third section, anything
+  // but a digit placeholder right after E+, and a date of more than some thirty parts (of 25,000 codes none with fewer
+  // than 34 was refused).
+  std::string xl_run;  // text waiting for its quotes
+  bool xl_digit = false, xl_text_after_digit = false, xl_question = false, xl_exp_now = false;
+  char xl_letter = 0;  // the date letter just written: the same one again would be one longer part (ddd[utc]dddd)
+  int xl_generals = 0, xl_exps = 0, xl_slashes = 0, xl_elapsed = 0, xl_locales = 0, xl_parts = 0;
+  const auto xl_flush = [&] {
+    if (xl_run.empty()) return;
+    s.xl += '"';
+    s.xl += xl_run;
+    s.xl += '"';
+    s.xl_cost += 4 + 2 * Utf16Units(xl_run);
+    ++xl_parts;
+    xl_run.clear();
+  };
+  const auto xl_keep = [&](std::string_view text, int cost) {  // as it is written
+    xl_flush();
+    s.xl.append(text);
+    s.xl_cost += cost;
+    ++xl_parts;
+    xl_letter = 0;
+    if (xl_exp_now) s.xl_no = true;
+  };
+  const auto xl_text = [&] {  // a piece of text went out
+    xl_text_after_digit = xl_digit;
+    xl_letter = 0;
+    if (xl_exp_now) s.xl_no = true;
+  };
   while (i < c.size()) {
     const char ch = c[i];
     const unsigned char uch = static_cast<unsigned char>(ch);
     if (ch == '"') {
       size_t j = c.find('"', i + 1);
-      if (j == std::string_view::npos) j = c.size();
+      if (j == std::string_view::npos) j = c.size(), s.xl_no = true;
       AddLit(s, std::string(c.substr(i + 1, j - i - 1)));
+      xl_run.append(c.substr(i + 1, j - i - 1));  // (one pair of quotes with the text around it)
+      if (j > i + 1) xl_text();
       i = j + 1;
       continue;
     }
@@ -127,15 +211,28 @@ Section ParseSection(std::string_view c) {
         else if (nb >= 0xE0) len = 3;
         else if (nb >= 0xC0) len = 2;
         AddLit(s, std::string(c.substr(i + 1, len)));
+        xl_keep(c.substr(i, 1 + len), 4);
+        xl_text();
         i += 1 + len;
       } else {
+        s.xl_no = true;
         ++i;
       }
       continue;
     }
-    if (ch == '_') {  // space for alignment
+    if (ch == '_') {  // space for alignment, as wide as the character after it
       AddLit(s, " ");
-      i += 2;
+      size_t len = 0;
+      if (i + 1 < c.size()) {
+        const unsigned char nb = static_cast<unsigned char>(c[i + 1]);
+        len = nb >= 0xF0 ? 4 : nb >= 0xE0 ? 3 : nb >= 0xC0 ? 2 : 1;
+        len = std::min(len, c.size() - i - 1);
+        xl_keep(c.substr(i, 1 + len), 4);
+        xl_text();
+      } else {
+        s.xl_no = true;
+      }
+      i += 1 + std::max<size_t>(len, 1);
       continue;
     }
     if (ch == '*') {  // repeat fill: \x02 marks where FormatValue's caller repeats the character
@@ -146,28 +243,38 @@ Section ParseSection(std::string_view c) {
         len = std::min(len, c.size() - i - 1);
       }
       if (len > 0) s.t.push_back(FTok{TK::Fill, std::string(c.substr(i + 1, len))});
+      if (len == 1) xl_keep(c.substr(i, 2), 4), xl_text();
+      else s.xl_no = true;
       i += 1 + len;
       continue;
     }
     if (ch == '[') {
       const size_t j = c.find(']', i);
       if (j == std::string_view::npos) {
+        s.xl_no = true;
         ++i;
         continue;
       }
       std::string b(c.substr(i + 1, j - i - 1));
+      const std::string_view whole = c.substr(i, j - i + 1);
       i = j + 1;
       s.modifier = true;
       std::string lb = b;
       for (char& x : lb) x = static_cast<char>(std::tolower(static_cast<unsigned char>(x)));
+      const bool elapsed = lb == "h" || lb == "hh" || lb == "m" || lb == "mm" || lb == "s" || lb == "ss";
+      if (elapsed) xl_keep(whole, 4), ++xl_elapsed;
+      // (any other but a locale leaves its place: a comma before it would then stand before the digits after it, and
+      // group them by thousands)
+      if (!elapsed && !(b.size() > 0 && b[0] == '$') && xl_run.empty() && !s.xl.empty() && s.xl.back() == ',') s.xl_no = true;
       if (lb == "h" || lb == "hh") s.t.push_back(FTok{TK::ElapsedH, "", static_cast<int>(lb.size())}), s.is_date = true;
       else if (lb == "m" || lb == "mm") s.t.push_back(FTok{TK::ElapsedM, "", static_cast<int>(lb.size())}), s.is_date = true;
       else if (lb == "s" || lb == "ss") s.t.push_back(FTok{TK::ElapsedS, "", static_cast<int>(lb.size())}), s.is_date = true;
-      else if (lb == "epoch") s.epoch = true, s.is_date = true;
+      else if (lb == "epoch") s.epoch = true, s.is_date = true, s.xl_no = true;
       else if (lb.rfind("mul=", 0) == 0) {
         const double m = std::strtod(lb.c_str() + 4, nullptr);
         if (m != 0 && std::isfinite(m)) s.mul = m;
-      } else if (lb == "utc") s.tz_mode = 1;
+        if (s.mul != 1) s.xl_no = true;
+      } else if (lb == "utc") s.tz_mode = 1;  // (a time zone moves a value under [epoch] only: left out for Excel)
       else if (lb == "local") s.tz_mode = 0;
       else if (lb.rfind("tz=", 0) == 0) {
         const std::string v = b.substr(3);
@@ -192,8 +299,11 @@ Section ParseSection(std::string_view c) {
         s.has_cond = true;
         s.cond_op = b.substr(0, k);
         s.cond_val = std::atof(b.c_str() + k);
+        s.xl_cond = ExcelCondition(b);
+        if (s.xl_cond.empty()) s.xl_no = true;
       } else if (lb == "dbnum1" || lb == "dbnum2" || lb == "dbnum3") {
         s.dbnum = lb.back() - '0';
+        s.xl_dbnum = std::string("[DBNum") + lb.back() + "]";
       } else if (!b.empty() && b[0] == '$') {
         // [$NT$-404]: currency symbol and locale
         const size_t dash = b.find('-');
@@ -201,9 +311,13 @@ Section ParseSection(std::string_view c) {
         AddLit(s, sym);
         if (dash != std::string::npos) s.lcid = static_cast<int>(std::strtol(b.c_str() + dash + 1, nullptr, 16) & 0xFFFF);
         if (b.find("404") != std::string::npos || lb.find("-zh") != std::string::npos) s.locale_zh = true;
+        xl_keep(whole, 8 + 2 * Utf16Units(b));
+        xl_text();
+        ++xl_locales;
+        if (b.find_first_of("\"[;\\") != std::string::npos) s.xl_no = true;
       } else {
         const uint32_t col = ColorByName(b);
-        if (col) s.color = col;
+        if (col) s.color = col, s.xl_color = ExcelColor(lb);
       }
       continue;
     }
@@ -211,12 +325,16 @@ Section ParseSection(std::string_view c) {
     if ((ch == 'G' || ch == 'g') && (IEq(c.substr(i, 7), "General"))) {
       s.t.push_back(FTok{TK::General});
       s.is_general = true;
+      xl_keep("General", 7);
+      ++xl_generals;
       i += 7;
       continue;
     }
     if (c.substr(i).rfind("G/\351\200\232\347\224\250\346\240\274\345\274\217", 0) == 0) {
       s.t.push_back(FTok{TK::General});
       s.is_general = true;
+      xl_keep("General", 7);
+      ++xl_generals;
       i += std::string_view("G/\351\200\232\347\224\250\346\240\274\345\274\217").size();
       continue;
     }
@@ -224,6 +342,7 @@ Section ParseSection(std::string_view c) {
       s.t.push_back(FTok{TK::AmPm, "", 0, false, 3});
       s.has_ampm = true;
       s.is_date = true;
+      xl_keep("\344\270\212\345\215\210/\344\270\213\345\215\210", 10);
       i += std::string_view("\344\270\212\345\215\210/\344\270\213\345\215\210").size();
       continue;
     }
@@ -233,6 +352,9 @@ Section ParseSection(std::string_view c) {
       while (j < c.size() && (c[j] == 'a' || c[j] == 'A')) ++j;
       s.t.push_back(FTok{TK::Day, "zh", static_cast<int>(j - i)});
       s.is_date = true;
+      if (xl_letter == 'a') s.xl_no = true;
+      xl_keep(std::string(j - i, 'a'), static_cast<int>(j - i));
+      xl_letter = 'a';
       i = j;
       continue;
     }
@@ -241,6 +363,7 @@ Section ParseSection(std::string_view c) {
       s.t.push_back(FTok{TK::AmPm, std::string(c.substr(i, 5)), 0, false, 1});
       s.has_ampm = true;
       s.is_date = true;
+      xl_keep(c.substr(i, 5), 5);
       i += 5;
       continue;
     }
@@ -248,6 +371,7 @@ Section ParseSection(std::string_view c) {
       s.t.push_back(FTok{TK::AmPm, std::string(c.substr(i, 3)), 0, false, 2});
       s.has_ampm = true;
       s.is_date = true;
+      xl_keep(c.substr(i, 3), 3);
       i += 3;
       continue;
     }
@@ -273,6 +397,12 @@ Section ParseSection(std::string_view c) {
       } else {
         s.t.push_back(FTok{k, "", n});
         s.is_date = true;
+        // (b is the year here, and the Buddhist calendar's in Excel)
+        const char letter = lc == 'b' ? 'y' : lc;
+        if (xl_letter == letter) s.xl_no = true;
+        if (lc == 'b') xl_keep(std::string(static_cast<size_t>(n), 'y'), n);
+        else xl_keep(c.substr(i, j - i), n);
+        xl_letter = letter;
         i = j;
         continue;
       }
@@ -281,6 +411,10 @@ Section ParseSection(std::string_view c) {
       s.t.push_back(FTok{TK::Exp, "", 0, c[i + 1] == '+'});
       s.has_exp = true;
       after_exp = true;
+      xl_keep(c[i + 1] == '+' ? "E+" : "E-", 2);
+      if (!xl_digit) s.xl_no = true;
+      ++xl_exps;
+      xl_exp_now = true;
       i += 2;
       continue;
     }
@@ -297,6 +431,12 @@ Section ParseSection(std::string_view c) {
           ++s.int_slots;
           ++digits_before_slash;
         }
+        xl_exp_now = false;
+        xl_keep(c.substr(i, 1), 1);
+        if (xl_text_after_digit) ++s.xl_between;
+        xl_text_after_digit = false;
+        xl_digit = true;
+        xl_question = xl_question || ch == '?';
         ++i;
         continue;
       }
@@ -306,20 +446,29 @@ Section ParseSection(std::string_view c) {
           size_t j = i + 1;
           while (j < c.size() && c[j] == '0') ++j;
           if (j > i + 1) {
-            s.t.push_back(FTok{TK::SubSec, "", static_cast<int>(j - i - 1)});
+            const int places = static_cast<int>(j - i - 1);
+            s.t.push_back(FTok{TK::SubSec, "", places});
+            xl_keep("." + std::string(static_cast<size_t>(std::min(places, 3)), '0'), 4);  // (Excel has three places)
+            if (places > 3) s.xl_less = true;
             i = j;
             continue;
           }
           AddLit(s, ".");
+          xl_keep(".", 4);
+          xl_text();
           ++i;
           continue;
         }
         s.t.push_back(FTok{TK::Point});
         s.has_point = true;
         after_point = true;
+        xl_keep(".", 1);
+        if (after_exp) s.xl_no = true;
         ++i;
         continue;
       case ',':
+        xl_keep(",", 1);
+        if (after_exp) s.xl_no = true;
         // between digit placeholders = thousands separator; after the digit placeholders (before the decimal point or at the end) = scale by /1000
         {
           bool digit_after = false;
@@ -340,6 +489,7 @@ Section ParseSection(std::string_view c) {
       case '%':
         s.t.push_back(FTok{TK::Percent});
         ++s.percent;
+        xl_keep("%", 1);
         ++i;
         continue;
       case '/':
@@ -348,6 +498,8 @@ Section ParseSection(std::string_view c) {
           s.has_fraction = true;
           s.num_slots = digits_before_slash;
           after_slash = true;
+          xl_keep("/", 1);
+          ++xl_slashes;
           // fixed denominator: /8, /16, /100 (its zeros are digits, not placeholders)
           size_t j = i + 1;
           int den = 0;
@@ -358,6 +510,7 @@ Section ParseSection(std::string_view c) {
           if (den > 0) {
             s.den_fixed = den;
             s.t.push_back(FTok{TK::DenLit, std::to_string(den)});
+            xl_keep(c.substr(i + 1, j - i - 1), static_cast<int>(j - i - 1));
             i = j;
             continue;
           }
@@ -365,16 +518,22 @@ Section ParseSection(std::string_view c) {
           continue;
         }
         AddLit(s, "/");
+        if (s.is_date) xl_keep("/", 4);
+        else xl_run += '/';
+        xl_text();
         ++i;
         continue;
       case '@':
         s.t.push_back(FTok{TK::Text});
         s.is_text = true;
+        xl_keep("@", 1);
         ++i;
         continue;
       case ' ':
         if (s.has_fraction || after_slash) {
           AddLit(s, " ");
+          xl_keep(" ", 4);
+          xl_text();
           ++i;
           continue;
         }
@@ -385,11 +544,23 @@ Section ParseSection(std::string_view c) {
         else if (uch >= 0xE0) len = 3;
         else if (uch >= 0xC0) len = 2;
         AddLit(s, std::string(c.substr(i, len)));
+        // (these marks are text to Excel's reader wherever they are; a colon is, in a date)
+        if (len == 1 && ch != '\0' && (std::strchr(" -+()$!&'~{}<>=^", ch) != nullptr || (ch == ':' && s.is_date))) xl_keep(c.substr(i, 1), 4);
+        else xl_run.append(c.substr(i, len));
+        xl_text();
         i += len;
         continue;
       }
     }
   }
+  xl_flush();
+  if (s.is_date && (xl_digit || s.has_point || s.percent > 0 || s.has_exp || s.has_fraction)) s.xl_no = true;
+  if (xl_generals > 1 || (xl_generals == 1 && (xl_digit || s.is_date || s.is_text || s.percent > 0 || s.has_point))) s.xl_no = true;
+  if (s.is_text && (xl_digit || s.is_date || s.percent > 0 || s.has_point)) s.xl_no = true;
+  if (xl_exps > 1 || (s.has_exp && (s.exp_slots == 0 || s.exp_slots > 4 || s.percent > 0 || s.has_fraction || xl_question))) s.xl_no = true;
+  if (xl_slashes > 1 || (s.has_fraction && ((s.den_slots == 0 && s.den_fixed == 0) || s.den_fixed > 32767 || s.has_point))) s.xl_no = true;
+  if (s.percent > 1 || xl_locales > 1 || xl_elapsed > 1 || (xl_elapsed == 1 && s.has_ampm)) s.xl_no = true;
+  if (s.frac_slots > 30 || s.xl_between > 8 || (s.is_date && xl_parts > 28)) s.xl_no = true;
   // fractions: the numerator placeholders are the last group of integer placeholders
   if (s.has_fraction) {
     // count the consecutive digit placeholders before the slash
@@ -401,6 +572,7 @@ Section ParseSection(std::string_view c) {
     }
     s.num_slots = n;
     s.int_slots -= n;
+    if (n == 0) s.xl_no = true;
   }
   // the ambiguity of m: right after h or before s it means minutes
   if (s.is_date) {
@@ -426,6 +598,7 @@ Section ParseSection(std::string_view c) {
   if (s.modifier && s.t.empty() && !s.is_text) {
     s.t.push_back(FTok{TK::General});
     s.is_general = true;
+    s.xl += "General";
   }
   if (s.t.empty() && !s.is_text) s.is_general = false;
   return s;
@@ -440,8 +613,10 @@ std::vector<std::string> SplitSections(std::string_view code) {
     const char ch = code[i];
     if (ch == '"') q = !q;
     if (!q && ch == '[') ++br;
-    if (!q && ch == ']') --br;
-    if (!q && br == 0 && ch == '\\' && i + 1 < code.size()) {
+    if (!q && ch == ']' && br > 0) --br;  // (a ] alone is text)
+    // the character after a backslash, a pad or a fill is that character, whatever it is (Excel 16, measured: _;0 is
+    // one section)
+    if (!q && br == 0 && (ch == '\\' || ch == '_' || ch == '*') && i + 1 < code.size()) {
       cur += ch;
       cur += code[++i];
       continue;
@@ -761,7 +936,8 @@ std::string FormatNumber(const Section& s, double v, const core::Dec* dec, bool 
           const int pos_from_right = nslot - 1 - num_seen;
           ++num_seen;
           if (num_seen == 1 && static_cast<int>(nstr.size()) > nslot) out += nstr.substr(0, nstr.size() - static_cast<size_t>(nslot));
-          if (pos_from_right < static_cast<int>(nstr.size())) out += nstr[nstr.size() - 1 - static_cast<size_t>(pos_from_right)];
+          // (a code with a decimal point and a fraction has more digit placeholders here than the numerator has)
+          if (pos_from_right >= 0 && pos_from_right < static_cast<int>(nstr.size())) out += nstr[nstr.size() - 1 - static_cast<size_t>(pos_from_right)];
           else if (t.k == TK::DQ) out += ' ';
           break;
         }
@@ -769,7 +945,7 @@ std::string FormatNumber(const Section& s, double v, const core::Dec* dec, bool 
           const int pos_from_right = s.exp_slots - 1 - exp_seen;
           ++exp_seen;
           if (exp_seen == 1 && static_cast<int>(ep.size()) > s.exp_slots) out += ep.substr(0, ep.size() - static_cast<size_t>(s.exp_slots));
-          if (pos_from_right < static_cast<int>(ep.size())) out += ep[ep.size() - 1 - static_cast<size_t>(pos_from_right)];
+          if (pos_from_right >= 0 && pos_from_right < static_cast<int>(ep.size())) out += ep[ep.size() - 1 - static_cast<size_t>(pos_from_right)];
           break;
         }
         if (after_point) {
@@ -786,7 +962,7 @@ std::string FormatNumber(const Section& s, double v, const core::Dec* dec, bool 
           for (int k = 0; k < L - S; ++k) emit_int_digit(ip[static_cast<size_t>(k)], L - 1 - k);
         }
         ++int_seen;
-        if (pr < L) emit_int_digit(ip[static_cast<size_t>(L - 1 - pr)], pr);
+        if (pr >= 0 && pr < L) emit_int_digit(ip[static_cast<size_t>(L - 1 - pr)], pr);
         else if (t.k == TK::D0) emit_int_digit('0', pr);
         else if (t.k == TK::DQ) out += ' ';
         break;
@@ -1350,10 +1526,10 @@ std::shared_ptr<const NumberFormat> CompileFormat(std::string_view code) {
   return f;
 }
 
-bool ValidFormatCode(std::string_view code) {
-  // Excel 16 also refuses a code past 255 characters, two percent signs together and an E not followed by + or -
-  // (measured 2026-12-10: 0.00%% and 0E0 raise, 0.00E+00, 0.00E-0, 0.00\%, 0 "%" and %0 are taken; feature walk f7-13)
-  if (code.size() > 255) return false;
+namespace {
+
+// ValidFormatCode but for the code's length
+bool ValidFormatMarks(std::string_view code) {
   // [DBNum1] / [DBNum2] / [DBNum3] read a number out in Chinese: a percent, an exponent or a fraction in the same code is
   // refused (Excel 16, measured 2026-12-12: [DBNum1]0%, [DBNum1]0.00E+00, [DBNum1]# ?/? raise, [DBNum1]0"%" and
   // [DBNum1]0\\% are taken; finder f27-4 took them)
@@ -1389,6 +1565,54 @@ bool ValidFormatCode(std::string_view code) {
     }
   }
   return !CompileFormat(code)->bad;
+}
+
+}  // namespace
+
+bool ValidFormatCode(std::string_view code) {
+  // Excel 16 also refuses a code past 255 characters, two percent signs together and an E not followed by + or -
+  // (measured 2026-12-10: 0.00%% and 0E0 raise, 0.00E+00, 0.00E-0, 0.00\%, 0 "%" and %0 are taken; feature walk f7-13)
+  return code.size() <= 255 && ValidFormatMarks(code);
+}
+
+namespace {
+
+// one reading of the code
+ExcelCode ExcelForm(std::string_view code) {
+  ExcelCode out;
+  const std::shared_ptr<const NumberFormat> f = CompileFormat(code);
+  if (f->general || f->bad) return out;  // (a code Excel refuses shows the value as General here as well)
+  if (!ValidFormatMarks(code)) return ExcelCode{"General", true};  // (refused when typed, for what the parser reads past)
+  std::string text;
+  // Excel compiles a code into 255 bytes and refuses one that needs more (measured: 125 characters between quotes, or
+  // 70 single ones after a backslash); xl_cost counts each part as more than it was seen to take
+  int cost = 6;
+  for (size_t i = 0; i < f->sec.size(); ++i) {
+    const Section& s = f->sec[i];
+    if (s.xl_no || (s.has_cond && i > 1)) return ExcelCode{"General", true};
+    if (i > 0) text += ';';
+    text += s.xl_color;
+    text += s.xl_cond;
+    text += s.xl_dbnum;
+    text += s.xl;
+    cost += s.xl_cost + 8 + (s.xl_color.empty() ? 0 : 4) + (s.xl_cond.empty() ? 0 : 12) + (s.xl_dbnum.empty() ? 0 : 4);
+    out.less = out.less || s.xl_less;
+  }
+  // (a control character can't go into the file's XML, nor U+FFFE and U+FFFF: left out, the code would be another)
+  bool unwritable = text.find("\xEF\xBF\xBE") != std::string::npos || text.find("\xEF\xBF\xBF") != std::string::npos;
+  for (const char ch : text) unwritable = unwritable || (static_cast<unsigned char>(ch) < 0x20 && ch != '\t');
+  if (text.empty() || text.size() > 255 || cost > 235 || unwritable || core::Utf8Valid(text) != text) return ExcelCode{"General", true};
+  out.code = std::move(text);
+  return out;
+}
+
+}  // namespace
+
+ExcelCode ExcelFormatCode(std::string_view code) {
+  // ... and the form is one that reads here as itself: a code this parser would read another way isn't written
+  ExcelCode out = ExcelForm(code);
+  if (out.code != "General" && (!ValidFormatMarks(out.code) || ExcelForm(out.code).code != out.code)) return ExcelCode{"General", true};
+  return out;
 }
 
 std::string FormatGeneral(double v, int max_chars) {
