@@ -65,6 +65,8 @@ def jobs(seconds: int, seed: int, only: set[str], live: str) -> list[tuple[str, 
         for name, cmd, cwd in cp.jobs(True)[0]:
             if keep and not any(name.startswith(k) for k in keep):
                 continue
+            if name.endswith("CrashDumpTest"):   # (it ends the program on purpose, to see its dump written)
+                continue
             safe = "".join(ch if ch.isalnum() else "_" for ch in name)
             out.append((f"live_{safe}", cmd, {"YCGRID_EXE": cp.EXE, "CWD": cwd}))
     return out
