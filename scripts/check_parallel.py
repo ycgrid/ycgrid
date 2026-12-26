@@ -30,6 +30,8 @@ Jobs:
 - window_day                       what Windows does to the window, on a desktop nobody sees: minimized under a script,
                                    resized, its display device taken away
 - trader_session                   timed (frozen screens, lost clicks): runs alone at the end, after the others
+- frame_cost                       what a frame costs in the states people keep a 300,000-row list in (filtered, rows
+                                   hidden, frozen, grouped, the page views, a selection of 100,000 areas...): timed too
 - chaos:<seed>                     --chaos: every seed of scripts\chaos_seeds.txt on the debug build (dist_debug)
 Each job gets its own TEMP folder (hidden instances put their unsaved projects there), and its own log:
 %TEMP%\yc_check_<job>.txt. Exit code 1 when a job failed; the summary names the failed jobs and their logs.
@@ -146,7 +148,8 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
     par.append(("leak_check", py + [os.path.join(ROOT, "scripts", "leak_check.py"), "--exe", EXE], ROOT))
     after = [("feature:coverage", py + [os.path.join(ROOT, "scripts", "feature_check.py"), "--exe", EXE, "--coverage-from",
                                         ",".join(f"{cov}{k}.txt" for k in range(FEATURE_SHARDS))], ROOT),
-             ("trader_session", py + [os.path.join(ROOT, "scripts", "trader_session.py"), "--exe", EXE], ROOT)]
+             ("trader_session", py + [os.path.join(ROOT, "scripts", "trader_session.py"), "--exe", EXE], ROOT),
+             ("frame_cost", py + [os.path.join(ROOT, "scripts", "frame_cost.py"), "--exe", EXE], ROOT)]
     return par, after
 
 

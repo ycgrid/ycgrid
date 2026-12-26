@@ -63,6 +63,7 @@ cd python
 |---|---|
 | `common_use.py` | everyday work on realistic workbooks, every value checked ([random-testing.md](random-testing.md)) |
 | `everyday_speed.py` | times everyday operations on a table and a list of 300,000 rows: 5 s at most, no frame over 1 s; `--cores 4` as on a laptop |
+| `frame_cost.py [--only state,...] [--against EXE]` | what a frame costs with a 300,000-row list in each of 31 states (filtered, hidden rows, frozen, grouped, page views, 100,000 selected areas...), while it stands still, scrolls, moves by the keys and takes typing: 8 ms a frame at most (160 s; run alone, frames are timed). After a change to what the grid, the status bar or a view draws; a new kind of thing a sheet can hold gets a state in it |
 | `formula_growth.py [--against EXE]` | every function that reads a list, filled down 3,000 and 12,000 rows: which take the square of the rows. A new function fails it until it says how it reads a list (`FORMULAS` or `VALUES`). `--against`: the same answers as an older program's |
 | `random_rounds.py run / report` | rounds of the random tools with fresh seeds, and whether they still find P0 / P1 |
 | `yc_doc_fuzz.exe` (`build\msvc-release\tests`) | the Document in-process: Undo / Redo exact, save and open equal; `--clip`: a copy read from the bytes another window gets pastes as the copy itself. `--replay FILE --minimize` cuts a failing stream down, `--every-step`, `--verbose` |
@@ -90,8 +91,10 @@ cd python
 - **A crash**: a hidden instance's dumps are in `%TEMP%\ycgrid-dumps` (a normal one's in `%LOCALAPPDATA%\ycgrid\logs`);
   `scripts\dump_stack.py <file.dmp>` prints the stack. Without a dump (fast-fail `0xC0000409`),
   `scripts\crash_stack.py <pid>` attaches to the hidden instance.
-- **A freeze or a stutter**: `perf.stats` gives each frame's work (`frame_cpu_max_ms`), `scripts\ui_sampler.py <pid>`
-  names the functions (`--thread yc-engine` for the engine), `debug.engine` the index sizes.
+- **A freeze or a stutter**: `perf.stats` gives each frame's work (`frame_cpu_max_ms`; every frame's with `each`),
+  `scripts\ui_sampler.py <pid>` names the functions (`--thread yc-engine` for the engine), `debug.engine` the index
+  sizes. Every request to the window gives it a new snapshot: the frame after one makes again what is kept from a
+  snapshot to the next, which a person's frames don't (`frame_cost.py` leaves those frames out).
 - **An ImGui check**: `ui.state()`'s `imgui_asserts`, `imgui_assert_last`, `imgui_assert_stack`
   (`dump_stack.py --offsets`). A debug build stops on the first one.
 - **What changed**: `conn.request("debug.dump")` before and after a step.

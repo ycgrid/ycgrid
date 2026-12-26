@@ -58,6 +58,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - The outline's level buttons and `Outline.ShowLevels` answer at once on a long list with subtotals. The button that
   shows the subtotals alone looked through the whole outline once for each of them: 24 s for 300,000 rows under 3,000
   subtotals, 0.2 s now.
+- The cells a filter shows on a long list, selected with Alt+; (Go To Special > Visible cells only), no longer slow the
+  window down: every frame copied the selection's areas several times and looked through them for each row and column
+  on screen, 10 to 16 ms a frame with 120,000 areas, 3 ms now. Page Break Preview of a long list draws the page breaks
+  the window shows, not all 6,500 of a 300,000-row list in every frame.
 
 ## 0.18.3 (2026-12-26)
 

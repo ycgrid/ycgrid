@@ -79,7 +79,7 @@ QaState& Q() {
 // the selection Quick Analysis offers its tools for: one area of more than one cell, with something in it
 bool Offered(AppState& s, Rect* out) {
   const model::Sheet* sh = s.FocusSheet();
-  if (!sh || !s.snap || s.edit.active) return false;
+  if (!sh || !s.snap || s.edit.active || s.FocusView().sel.areas.size() != 1) return false;
   const auto areas = SelAreas(s);
   if (areas.size() != 1 || areas[0].IsCell() || areas[0].Count() > 2000000) return false;
   const Rect a = areas[0];

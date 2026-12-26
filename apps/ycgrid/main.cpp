@@ -777,10 +777,11 @@ render::GridResult DrawSheet(uint32_t id, const ImRect& r, render::TabBarIO* tab
     view.h.first = std::clamp<int64_t>(view.h.first, std::max<int64_t>(a.c0, view.freeze_cols ? view.FrozenColEnd() : 0), a.c1);
   };
   clamp_to_area(false);
-  const std::vector<Rect> areas_before = view.sel.areas;
+  const bool scroll_area = g_app.scroll_areas.count(id) != 0;
+  const std::vector<Rect> areas_before = scroll_area ? view.sel.areas : std::vector<Rect>{};
   const uint32_t act_r_before = view.sel.act_r, act_c_before = view.sel.act_c;
   render::GridResult res = render::DrawGrid(*g_app.snap, *sh, view, g_app.edit, r, opt, tabs);
-  clamp_to_area(view.sel.areas != areas_before || view.sel.act_r != act_r_before || view.sel.act_c != act_c_before);
+  if (scroll_area) clamp_to_area(view.sel.areas != areas_before || view.sel.act_r != act_r_before || view.sel.act_c != act_c_before);
   if (wide_cols && res.act.resize_kind == 1) res.act.resize_px = std::max(0, res.act.resize_px / 2);  // the stored width
   if (res.act.clicked) {
     app::ClearObjectSelection();
@@ -1196,7 +1197,22 @@ void DrawStatusBar(const ImRect& r, double last_frame_ms) {
   std::string stat_text[6];  // the values shown in the menu, as Excel does
   const model::Sheet* sh = g_app.FocusSheet();
   if (sh && g_app.snap) {
-    const auto areas = app::SelAreas(g_app);
+    // the areas as the commands take them, made again when the selection changes and not in every frame (the cells a
+    // filter shows, selected with Alt+;, are 100,000 areas)
+    static struct {
+      uint32_t sheet = 0, win = 0;
+      render::SelectMode mode = render::SelectMode::Cells;
+      const void* merges = nullptr;
+      std::vector<Rect> raw, as_is, areas;
+    } held;
+    const render::Selection& fsel = g_app.FocusView().sel;
+    if (held.sheet != g_app.focus_sheet || held.win != g_app.focus_win || held.mode != fsel.mode || held.merges != &*sh->merges ||
+        held.raw != fsel.areas || held.as_is != fsel.as_is) {
+      held.sheet = g_app.focus_sheet, held.win = g_app.focus_win, held.mode = fsel.mode, held.merges = &*sh->merges;
+      held.raw = fsel.areas, held.as_is = fsel.as_is;
+      held.areas = app::SelAreas(g_app);
+    }
+    const std::vector<Rect>& areas = held.areas;
     bool multi = areas.size() > 1 || (!areas.empty() && !areas[0].IsCell());
     if (multi) {
       // a new snapshot (live data, a recalculation in slices) with the same cells selected: a selection of 200,000
@@ -1204,7 +1220,7 @@ void DrawStatusBar(const ImRect& r, double last_frame_ms) {
       // took the frame's time)
       const bool same_cells = g_stats.sheet == g_app.focus_sheet && g_stats.areas.size() == areas.size() &&
                               std::equal(areas.begin(), areas.end(), g_stats.areas.begin());
-      const bool big = g_stats.st.count >= 200000;
+      const bool big = g_stats.st.count >= 200000 || g_stats.cost > 0.005;  // (or of very many areas)
       const bool stale = g_stats.version != g_app.snap->version;
       // a gathering that takes longer than its second (millions of filled cells, a debug build) waits four times its own
       // cost: once a second, the frames did nothing else (chaos seed 6089, the UI stuck on B10:J1048576's statistics)

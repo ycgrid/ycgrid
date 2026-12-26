@@ -6839,10 +6839,16 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   if (m == "perf.stats") {
     const size_t last = static_cast<size_t>(std::max<int64_t>(1, p.GetInt("last", 120)));
     const bool reset_latency = p.GetBool("reset_latency");
-    return OnUi([this, &eng, last, reset_latency](AppState& s) {
+    const bool each = p.GetBool("each");  // every frame's time too, oldest first (at most the last 20,000)
+    return OnUi([this, &eng, last, reset_latency, each](AppState& s) {
       MV o = MV::Map();
       o.Set("frames", MV::Int(static_cast<int64_t>(s.frames_presented)));
       std::vector<double> v(s.frame_ms.end() - static_cast<std::ptrdiff_t>(std::min(last, s.frame_ms.size())), s.frame_ms.end());
+      if (each) {
+        MV a = MV::Array();
+        for (size_t i = v.size() > 20000 ? v.size() - 20000 : 0; i < v.size(); ++i) a.Push(MV::Double(v[i]));
+        o.Set("frame_cpu_each_ms", std::move(a));
+      }
       std::sort(v.begin(), v.end());
       double sum = 0;
       for (double x : v) sum += x;

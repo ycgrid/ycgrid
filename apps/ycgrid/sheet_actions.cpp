@@ -34,42 +34,50 @@ namespace yc::app {
 
 using engine::Document;
 
+namespace {
+// one area of the selection as the commands take it
+Rect AreaAsTaken(const model::Sheet& sh, const render::Selection& sel, Rect a) {
+  if (sel.mode == render::SelectMode::Rows || sel.mode == render::SelectMode::All) {
+    a.c0 = 0;
+    a.c1 = sh.col_limit - 1;
+  }
+  if (sel.mode == render::SelectMode::Cols || sel.mode == render::SelectMode::All) {
+    a.r0 = 0;
+    a.r1 = sh.row_limit - 1;
+  }
+  // expand to the whole merged area: not whole rows or columns, nor an area kept as it was made (Excel 16, measured by
+  // clicks 2026-12-01: Delete over row 4 that cuts B3:C4 merged is refused, Ctrl+B formats row 4 alone; grown to rows
+  // 3:4, Delete cleared rows nobody selected)
+  const bool lines = (a.c0 == 0 && a.c1 >= sh.col_limit - 1) || (a.r0 == 0 && a.r1 >= sh.row_limit - 1);
+  const bool grows = !lines && !sh.merges->empty() && !sel.AsIs(a);
+  for (bool changed = grows; changed;) {
+    changed = false;
+    for (const Rect& m : *sh.merges) {
+      if (a.Intersects(m) && !a.Contains(m)) {
+        a = a.Union(m);
+        changed = true;
+      }
+    }
+  }
+  return a;
+}
+}  // namespace
+
 std::vector<Rect> SelAreas(AppState& s) {
   std::vector<Rect> out;
   const model::Sheet* sh = s.FocusSheet();
   if (!sh) return out;
   const auto& sel = s.FocusView().sel;
-  for (Rect a : sel.areas) {
-    if (sel.mode == render::SelectMode::Rows || sel.mode == render::SelectMode::All) {
-      a.c0 = 0;
-      a.c1 = sh->col_limit - 1;
-    }
-    if (sel.mode == render::SelectMode::Cols || sel.mode == render::SelectMode::All) {
-      a.r0 = 0;
-      a.r1 = sh->row_limit - 1;
-    }
-    // expand to the whole merged area: not whole rows or columns, nor an area kept as it was made (Excel 16, measured by
-    // clicks 2026-12-01: Delete over row 4 that cuts B3:C4 merged is refused, Ctrl+B formats row 4 alone; grown to rows
-    // 3:4, Delete cleared rows nobody selected)
-    const bool lines = (a.c0 == 0 && a.c1 >= sh->col_limit - 1) || (a.r0 == 0 && a.r1 >= sh->row_limit - 1);
-    const bool grows = !lines && !sel.AsIs(a);
-    for (bool changed = grows; changed;) {
-      changed = false;
-      for (const Rect& m : *sh->merges) {
-        if (a.Intersects(m) && !a.Contains(m)) {
-          a = a.Union(m);
-          changed = true;
-        }
-      }
-    }
-    out.push_back(a);
-  }
+  out.reserve(sel.areas.size());
+  for (const Rect& a : sel.areas) out.push_back(AreaAsTaken(*sh, sel, a));
   return out;
 }
 
+// (the last area alone: asked in every frame, and the cells a filter shows, selected with Alt+;, are 100,000 areas)
 Rect SelRect(AppState& s) {
-  auto a = SelAreas(s);
-  return a.empty() ? Rect{} : a.back();
+  const model::Sheet* sh = s.FocusSheet();
+  const auto& sel = s.FocusView().sel;
+  return !sh || sel.areas.empty() ? Rect{} : AreaAsTaken(*sh, sel, sel.areas.back());
 }
 
 Rect SelRectOrCell(AppState& s) {

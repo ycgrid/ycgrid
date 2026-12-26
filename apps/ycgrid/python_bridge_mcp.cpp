@@ -674,7 +674,9 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
     bool busy = true;
     while (busy && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(timeout_ms)) {
       std::this_thread::sleep_for(std::chrono::milliseconds(15));
-      busy = OnUi([](AppState&) { return MV::Bool(UiScriptBusy()); }).b;
+      // (asked without waiting for the engine, which gives the window a new snapshot each time: the frames of a script
+      // were then other frames than a person's, every one with what is kept from a snapshot to the next made again)
+      busy = OnUi([](AppState&) { return MV::Bool(UiScriptBusy()); }, false).b;
     }
     eng.Sync();
     MV r = MV::Map();
