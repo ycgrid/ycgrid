@@ -2475,11 +2475,14 @@ ImGuiID ScriptViewportAt(ImVec2 pos) {
   return best ? best->ID : 0;
 }
 
-void FeedScript() {
+// step: the frame is shown. A frame that only answers a request (RenderFrame) keeps the script's mouse where it is and
+// takes no step, so a script's steps come at the display's pace whatever is asked of the window meanwhile
+void FeedScript(bool step) {
   if (g_script_mouse_set) {
     if (app::UiScriptBusy()) ImGui::GetIO().AddMousePosEvent(g_script_mouse.x, g_script_mouse.y);
     else g_script_mouse_set = false;
   }
+  if (!step) return;
   ImGuiIO& io = ImGui::GetIO();
   if (g_dbl_frames > 0 && --g_dbl_frames == 0) {
     io.MouseDoubleClickTime = g_dbl_time;
@@ -2675,7 +2678,17 @@ void RenderFrame() {
   // a display), it never does: a second's wait for it before each frame made every request to the window a second long
   // (ui.state 997 ms against 12). After one such second the wait is a frame's time, until DXGI answers again
   static DWORD wait_ms = 1000;
-  if (g_gfx.frame_waitable) wait_ms = ::WaitForSingleObjectEx(g_gfx.frame_waitable, wait_ms, TRUE) == WAIT_TIMEOUT ? 15 : 1000;
+  // What Python asks of the window is answered now, in a frame that isn't shown when the display has no room for one
+  // yet: every request waited for the display's next frame (8 ms at 120 Hz, 17 ms at 60), so a macro's Select,
+  // ActiveCell or Selection each took that long, 80 times an engine request. A shown frame follows within 20 ms
+  // however many requests come (a script's steps and a screenshot are taken in shown frames only).
+  static double shown_at = 0.0;
+  bool show = true;
+  if (g_gfx.frame_waitable) {
+    const bool asked = g_app.python && g_app.python->UiWorkWaiting() && g_app.shots.empty() && !g_lose_device;
+    if (asked && NowMs() - shown_at < 20.0) show = ::WaitForSingleObjectEx(g_gfx.frame_waitable, 0, TRUE) != WAIT_TIMEOUT;
+    else if (!asked) wait_ms = ::WaitForSingleObjectEx(g_gfx.frame_waitable, wait_ms, TRUE) == WAIT_TIMEOUT ? 15 : 1000;
+  }
   if (g_gfx.resize_w && g_gfx.resize_h) {
     ReleaseRtv();
     const HRESULT resized = g_gfx.swap->ResizeBuffers(0, g_gfx.resize_w, g_gfx.resize_h, DXGI_FORMAT_UNKNOWN, g_gfx.swap_flags);
@@ -2703,7 +2716,7 @@ void RenderFrame() {
       if (void* h = render::NativeCursor(want)) ::SetCursor(static_cast<HCURSOR>(h));
     }
   }
-  if (!g_script.empty()) FeedScript();
+  if (!g_script.empty()) FeedScript(show);
   if (g_script_mouse_set) ImGui::GetIO().AddMouseViewportEvent(ScriptViewportAt(g_script_mouse));
   // in a dialog, Tab goes through every control and Space ticks a check box, as in Excel (Enter stays the default
   // button); in a drop-down of the ribbon the arrows move and Enter picks (Alt, H, N, Down, Enter); elsewhere the keys
@@ -2836,6 +2849,17 @@ void RenderFrame() {
     }
   }
   ImGui::Render();
+  if (!show) {
+    // the frame answered what was asked; the next one draws what it made of the window
+    ui::RequestRedrawIn(0.0);
+    last_ms = NowMs() - t0;
+    g_app.frame_ms.push_back(last_ms);
+    if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) ImGui::UpdatePlatformWindows();
+    ++g_frame_count;
+    ++g_app.frames_presented;
+    g_rendering = false;
+    return;
+  }
   const float clear[4] = {1, 1, 1, 1};
   g_gfx.ctx->OMSetRenderTargets(1, &g_gfx.rtv, nullptr);
   g_gfx.ctx->ClearRenderTargetView(g_gfx.rtv, clear);
@@ -2851,6 +2875,7 @@ void RenderFrame() {
     ImGui::RenderPlatformWindowsDefault();
   }
   const HRESULT presented = g_gfx.swap->Present(g_app.vsync && g_app.perf_hz <= 0 ? 1 : 0, 0);
+  shown_at = NowMs();
   if (presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET || g_lose_device) {
     // the frame went nowhere: the next one is drawn with a new device
     if (!RecreateDevice(g_app.hwnd, g_args.warp)) app::ReportError("YCGrid", TR("Display"), TR("The display device was lost and couldn't be made again. Save your work."));
