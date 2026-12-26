@@ -2666,6 +2666,21 @@ bool TableRowsCols(AppState& s, bool insert, int what) {
         d.TableInsertRows(sheet, id, lines.front(), static_cast<uint32_t>(lines.size()));
         return;
       }
+      // the rows a filter shows go as whole sheet rows, every run of them in one shift: what stands beside them goes
+      // too, and a range over them shrinks (Excel 16, measured 2026-12-27: the visible rows of A1:C9 deleted take E2,
+      // E4 and E5 with them and =SUM(A2:E9) beside the table is =SUM(A2:E4)). A run at a time, each moving the table's
+      // cells under it, the shown rows of a 300,000-row table never ended
+      if (const model::Table* tb = filtered ? d.TableById(sheet, id) : nullptr) {
+        const uint32_t first = tb->Data().r0;
+        std::vector<Rect> runs;
+        for (const uint32_t line : lines) {
+          if (!runs.empty() && runs.back().r1 + 1 == first + line) runs.back().r1 = first + line;
+          else runs.push_back(Rect{first + line, 0, first + line, core::kMaxCols - 1});
+        }
+        if (runs.size() == 1) d.DeleteRows(sheet, runs[0].r0, static_cast<uint32_t>(runs[0].Rows()));
+        else d.DeleteRowRuns(sheet, runs);
+        return;
+      }
       for (size_t hi = lines.size(); hi > 0;) {
         size_t lo = hi - 1;
         while (lo > 0 && lines[lo - 1] + 1 == lines[lo]) --lo;

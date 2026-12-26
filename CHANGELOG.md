@@ -80,6 +80,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   of 20,000 and never ended for those of 300,000 (half a second now), `Range.Delete` shifting up took 20 s for 200
   rows, one value or formula written over a column (`Range.Value`, `Range.Formula`) 10 s, `Range.RowHeight` 10 s and
   `Rows.Hidden` 3 s; each takes under a second.
+- The rows a filter shows of a table are deleted as whole sheet rows, in one move, as in Excel (Delete > Table Rows,
+  Ctrl+- in the table): what stands beside those rows goes with them, and a range over them shrinks. YCGrid took the
+  table's cells only, a run of shown rows at a time: 200 rows of a 300,000-row table took 39 s, and a whole column's
+  shown rows never ended.
 - Increase Font Size, Decrease Font Size and a font size chosen over a column of a filtered list answer in a second.
   The rows a bigger font grows were sized one at a time: on a list of 300,000 rows it took more than two minutes, during
   which the sheet took no other change. `Range.Font.Size` from Python did the same. Hide Rows and Unhide Rows over such

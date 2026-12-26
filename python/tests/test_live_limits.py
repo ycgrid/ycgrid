@@ -526,6 +526,45 @@ class LongListTest(unittest.TestCase):
         self.keys("k:c-Z|w:4")
         self.assertEqual((ws.Rows(buy).Hidden, ws.Rows(sell).Hidden, ws.Range("E1").Value2), (False, True, shown))
 
+    def test_the_rows_a_filter_shows_of_a_table_are_deleted_as_whole_rows_in_one_move(self):
+        # Excel 16 (measured 2026-12-27 in an Excel of the probe's own: the visible rows of the filtered table A1:C9
+        # deleted): the sheet's rows go, with E2, E4 and E5 beside them, and =SUM(A2:E9) in F3 is =SUM(A2:E4) in F2.
+        # YCGrid took the table's cells only, a run of rows at a time: the shown rows of a long table never ended
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:C9").Value = [["Name", "Side", "Qty"]] + [[f"n{i}", "Buy" if i % 3 else "Sell", i] for i in range(2, 10)]
+        ws.Range("E1:E12").Value = [[f"e{i}"] for i in range(1, 13)]
+        ws.Range("F3").Formula = "=SUM(A2:E9)"
+        ws.Range("A11:C11").Value = [["under", "u", 99]]
+        lo = ws.ListObjects.Add(excel.xlSrcRange, ws.Range("A1:C9"), None, excel.xlYes)
+        lo.Range.AutoFilter(2, "Buy")
+        self.keys("g:B2:B9|w:2|x:DeleteTableRows|w:6")
+        self.assertEqual(lo.Range.Address, "$A$1:$C$4")
+        self.assertEqual([r[0] for r in ws.Range("A1:A7").Value2], ["Name", "n3", "n6", "n9", None, "under", None])
+        self.assertEqual([r[0] for r in ws.Range("E1:E8").Value2], ["e1", "e3", "e6", "e9", "e10", "e11", "e12", None])
+        self.assertEqual(ws.Range("F2").Formula, "=SUM(A2:E4)")
+        self.assertEqual([ws.Rows(r).Hidden for r in range(1, 6)], [False, True, True, True, False])
+        self.keys("k:c-Z|w:4")
+        self.assertEqual((lo.Range.Address, ws.Range("E5").Value2, ws.Range("F3").Formula), ("$A$1:$C$9", "e5", "=SUM(A2:E9)"))
+        # and a long one: Ctrl+- over 200 of its rows took 39 s, over a column it never ended
+        n, long = 60000, excel.Worksheets.Add()
+        long.Activate()
+        side = lambda i: ("Buy", "Sell")[i * 7 % 5 < 2]  # noqa: E731
+        long.Range(f"A1:C{n + 1}").Value = [["Id", "Side", "Qty"]] + [[i, side(i), i % 100] for i in range(n)]
+        table = long.ListObjects.Add(excel.xlSrcRange, long.Range(f"A1:C{n + 1}"), None, excel.xlYes)
+        table.Range.AutoFilter(2, "Buy")
+        t = time.perf_counter()
+        self.keys(f"g:A50:C249|w:2|k:c-minus|w:6|g:B300:B{n - 300}|w:2|x:DeleteTableRows|w:6")
+        long.Range("A1").Value2
+        self.assertLess(time.perf_counter() - t, 6.0)
+        gone = lambda i: side(i) == "Buy" and (50 <= i + 2 <= 249 or 300 <= i + 2 - sum(side(k) == "Buy" for k in range(48, 248)) <= n - 300)  # noqa: E731
+        left = [i for i in range(n) if not gone(i)]
+        self.assertEqual(table.Range.Address, f"$A$1:$C${len(left) + 1}")
+        long.AutoFilterMode = False
+        table.Range.AutoFilter()
+        self.assertEqual([r[0] for r in long.Range(f"A2:A{len(left) + 1}").Value2], left)
+
 
 if __name__ == "__main__":
     unittest.main()

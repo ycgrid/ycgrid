@@ -2,11 +2,12 @@
 r"""What a macro does to a long list, call by call: which calls make it wait (docs/random-testing.md).
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\macro_speed.py [--rows 300000] [--limit 3] [--only Delete,Sort]
-        [--state plain,filtered,table] [--exe path] [--list]
+        [--state plain,filtered,table,filtered-table] [--exe path] [--list]
 
 The object model's calls that recorded macros and scripts are made of (values and formulas read and written, rows
 deleted and inserted, the rows a filter shows, formats, sorting, fills, copies, find and replace, tables, names), each
-made on a list of --rows rows: as it stands, with a filter on that shows a run of rows every few rows, and as a table.
+made on a list of --rows rows: as it stands, with a filter on that shows a run of rows every few rows, as a table, and
+as a table with that filter.
 Python's own way through the bridge isn't the window's: Rows.Delete on a filtered list went a run of shown rows at a
 time and took hours where Ctrl+- took a second. A call fails when it takes more than --limit seconds, when YCGrid ends
 or when it doesn't answer; a call the object model doesn't have is listed as such. What a call changes isn't taken
@@ -21,6 +22,10 @@ import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 HEAD = ["Date", "Symbol", "Side", "Qty", "Price", "Amount", "Note"]
+
+
+class Longest(float):
+    """The seconds the longest of an entry's steps took (what it returns instead of being timed as one call)."""
 
 
 def calls(n):
@@ -60,7 +65,7 @@ def calls(n):
             step()
             w.Range("A1").Value2  # answered once the engine has done it
             worst = max(worst, time.time() - t)
-        return worst
+        return Longest(worst)
 
     def list_rows(w, X):  # (a row at a time moves the rows under it and reads the table's formulas again)
         lo = table(w, X)
@@ -178,10 +183,11 @@ class Run:
         n, w = self.a.rows, X.Worksheets(1)
         w.Range("A1:G1").Value = [HEAD]
         w.Range(f"A2:E{n + 1}").Value = [[46000 + i % 300, f"S{i % 97}", ("Buy", "Sell")[i * 7 % 5 < 2], i % 50, 1.5 + i % 97] for i in range(n)]
-        if state == "table":
+        table = state in ("table", "filtered-table")
+        if table:
             w.ListObjects.Add(1, w.Range(f"A1:G{n + 1}"), None, 1)
-        w.Range(f"F2:F{n + 1}").Formula = "=[@Qty]*[@Price]" if state == "table" else "=D2*E2"
-        if state == "filtered":
+        w.Range(f"F2:F{n + 1}").Formula = "=[@Qty]*[@Price]" if table else "=D2*E2"
+        if state.startswith("filtered"):
             w.Range(f"A1:G{n + 1}").AutoFilter(3, "Buy")
         self.w = w
         w.Range("A1").Value2
@@ -210,7 +216,7 @@ class Run:
                     t = time.time()
                     part = call(self.w, X)
                     self.w.Range("A1").Value2  # answered once the engine has done it
-                    took = part if isinstance(part, float) else time.time() - t  # (several steps: the longest of them)
+                    took = part if isinstance(part, Longest) else time.time() - t  # (several steps: the longest of them)
                     if took > self.a.limit:
                         self.bad.append(label)
                     if took > 1:
@@ -245,7 +251,7 @@ def main() -> int:
     ap.add_argument("--limit", type=float, default=3, help="seconds a call may take")
     ap.add_argument("--wait", type=int, default=120, help="seconds until a call counts as not answered")
     ap.add_argument("--only", default="", help="calls whose name holds one of these, comma separated")
-    ap.add_argument("--state", default="plain,filtered,table", help="the list as it stands, filtered, as a table")
+    ap.add_argument("--state", default="plain,filtered,table,filtered-table", help="the list as it stands, filtered, as a table, as a filtered table")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
