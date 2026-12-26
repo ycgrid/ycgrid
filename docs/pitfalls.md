@@ -43,6 +43,9 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - `formula::NeedCell` isn't a `std::exception`: code that evaluates outside the calculation loop catches it by name.
 - Every workbook is a process, so what goes between two of them crosses Windows: a copy leaves as `io/clip_bytes.h`'s
   bytes, text is for other programs. What `ClipData` gains goes into the bytes (`yc_doc_fuzz --clip` fails otherwise).
+- A frame is what does a script's request: no wait in the loop may be longer than a frame while one is waiting
+  (minimized, or where Windows doesn't compose the window, each request took a second). `scripts\window_day.py`.
+- Windows takes the display device away (a driver update): a cache of textures asks `TexturesLost` before it uses one.
 
 ## The document: undo, structure, references
 

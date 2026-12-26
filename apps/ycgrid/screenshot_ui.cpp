@@ -684,6 +684,11 @@ void RegisterScreenshotCommands(AppState& s) {
 void DrawScreenshot(AppState& s) {
   RefreshWindows(s);
   ShotUi& u = U();
+  static uint32_t epoch = TextureEpoch();
+  if (TexturesLost(&epoch) && u.tex) {  // (the preview closes by itself: it isn't made again)
+    ReleaseTexture(u.tex);
+    u.tex = ImTextureID{};
+  }
   if (!u.open || !u.tex) return;
   const ImGuiViewport* vp = ImGui::GetMainViewport();
   const float pad = ui::S(16);

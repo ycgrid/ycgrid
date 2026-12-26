@@ -27,6 +27,8 @@ Jobs:
 - clipboard_check                  what crosses Windows' clipboard, in a window station of its own: a list copied between
                                    two YCGrid windows, text to and from other programs, a program that holds the clipboard
 - doc_fuzz_clip                    a copy read from the bytes another window gets pastes as the copy itself: 400 seeds
+- window_day                       what Windows does to the window, on a desktop nobody sees: minimized under a script,
+                                   resized, its display device taken away
 - trader_session                   timed (frozen screens, lost clicks): runs alone at the end, after the others
 - chaos:<seed>                     --chaos: every seed of scripts\chaos_seeds.txt on the debug build (dist_debug)
 Each job gets its own TEMP folder (hidden instances put their unsaved projects there), and its own log:
@@ -138,6 +140,8 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
     par.append(("xlsx_from_others", py + [os.path.join(ROOT, "scripts", "xlsx_from_others.py"), "--exe", EXE], ROOT))
     # what crosses Windows' clipboard between two YCGrid windows and other programs (a window station of the script's own)
     par.append(("clipboard_check", py + [os.path.join(ROOT, "scripts", "clipboard_check.py"), "--exe", EXE], ROOT))
+    # what Windows does to the window during a day (the same station: the two take turns)
+    par.append(("window_day", py + [os.path.join(ROOT, "scripts", "window_day.py"), "--exe", EXE], ROOT))
     # what an operation leaves behind when it is done hundreds of times (memory, handles, threads)
     par.append(("leak_check", py + [os.path.join(ROOT, "scripts", "leak_check.py"), "--exe", EXE], ROOT))
     after = [("feature:coverage", py + [os.path.join(ROOT, "scripts", "feature_check.py"), "--exe", EXE, "--coverage-from",

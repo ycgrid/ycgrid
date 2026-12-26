@@ -30,6 +30,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - A saved workbook is on the disk before it replaces the one it was saved over. The new file took the old one's place
   while Windows still held its content in memory, so a power cut in the seconds after a save could leave a file of
   zeros and neither version.
+- A script isn't slowed by a minimized YCGrid. What a script asks of the window (`Select`, `Activate`, `ui.state`, a
+  screenshot, each key of `ui.input`) waited for the frame a minimized window draws four times a second, or for the
+  next message after it: `ui.state` took 800 ms where it takes 18, three keys 7 s. The same where Windows doesn't
+  compose the window at all (a session without a display): each frame waited a second for the display.
+- YCGrid draws again after Windows takes the display device away (the graphics driver is updated or reset, the adapter
+  goes). The window stayed as it was, or black, until YCGrid was closed, with the workbook still in it.
 
 ## 0.18.3 (2026-12-26)
 

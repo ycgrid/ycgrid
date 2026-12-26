@@ -1386,6 +1386,17 @@ void DrawNameBoxList(AppState& s);
 bool ImageSize(const std::string& bytes, int* w, int* h);
 ImTextureID TextureFromImage(const std::string& bytes, int* w = nullptr, int* h = nullptr);  // 0 when it can't be decoded
 void ReleaseTexture(ImTextureID t);
+// How many times the display device has been made (anew when Windows takes it away: RecreateDevice in main.cpp). The
+// textures made before the last time draw nothing: a cache that keeps textures asks TexturesLost with a count of its own
+// before it uses one, and when that says true frees what it holds (ReleaseTexture) and makes it again
+uint32_t TextureEpoch();
+inline bool TexturesLost(uint32_t* seen) {
+  const uint32_t now = TextureEpoch();
+  if (*seen == now) return false;
+  *seen = now;
+  return true;
+}
+void LoseDeviceForTest();  // debug.device_lost
 // engine thread: a control's value set by the user (or a simulated click): its linked cell follows (TRUE / FALSE for check boxes,
 // option and toggle buttons), and an option button that turns on turns the others in its group off
 void ApplyControlValue(engine::Document& d, uint32_t sheet, uint32_t id, const std::string& value, int list_index);

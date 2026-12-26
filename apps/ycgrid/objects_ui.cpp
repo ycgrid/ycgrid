@@ -3938,8 +3938,19 @@ const ShapeObj* FindShape(const model::Sheet& sh, uint32_t id) {
 
 ImU32 Argb(uint32_t c) { return IM_COL32((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, (c >> 24) ? (c >> 24) & 0xFF : 255); }
 
+// the pictures' textures are of the display device that is there now
+void KeepTexturesFresh(UiState& u) {
+  static uint32_t epoch = TextureEpoch();
+  if (!TexturesLost(&epoch)) return;
+  for (auto& [id, t] : u.textures) {
+    if (t.tex) ReleaseTexture(t.tex);
+    t.tex = ImTextureID{};
+  }
+}
+
 ImTextureID TextureOf(const ShapeObj& sh) {
   UiState& u = U();
+  KeepTexturesFresh(u);
   const size_t h = std::hash<std::string>{}(sh.image);
   auto& t = u.textures[sh.id];
   if (t.hash != h || !t.tex) {
@@ -4782,6 +4793,7 @@ void SetControlValueUi(AppState& s, uint32_t sheet, const Control& c, const std:
 
 ImTextureID ControlTexture(const Control& c) {
   UiState& u = U();
+  KeepTexturesFresh(u);
   const size_t h = std::hash<std::string>{}(c.picture);
   auto& t = u.textures[c.id];
   if (t.hash != h || !t.tex) {

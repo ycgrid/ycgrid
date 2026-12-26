@@ -326,6 +326,13 @@ void RequestAll(AppState& s, const std::string& only = {}) {
 // getImage returns such a name or a full path
 ImTextureID ImageFor(AppState& s, const RxControl& c) {
   Rx& x = X();
+  static uint32_t epoch = TextureEpoch();
+  if (TexturesLost(&epoch)) {
+    for (auto& [p, t] : x.textures) {
+      if (t.tex) ReleaseTexture(t.tex);
+    }
+    x.textures.clear();
+  }
   std::string name = c.image;
   if (const std::string* v = Cached(c.id, "image"); v && !v->empty()) name = *v;
   if (name.empty()) return ImTextureID{};

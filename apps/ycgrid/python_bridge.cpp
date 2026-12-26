@@ -1142,6 +1142,11 @@ void PythonBridge::ServeController(std::shared_ptr<Conn> c) {
 
 // ---- UI queue ----
 
+bool PythonBridge::UiWorkWaiting() {
+  std::lock_guard<std::mutex> lk(ui_mu_);
+  return !ui_queue_.empty();
+}
+
 void PythonBridge::CloseUi() {
   ui_closed_ = true;
   std::deque<std::function<void(AppState&)>> q;
@@ -7062,6 +7067,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         if (params.GetBool("link")) PasteLink(s);
         else PasteClipboard(s, pm, params.GetBool("transpose"), params.GetBool("skip_blanks"), op >= 1 && op <= 4 ? static_cast<engine::PasteOp>(op) : engine::PasteOp::None);
       }
+      return MV();
+    });
+  }
+  if (m == "debug.device_lost") {  // tests: the next frame ends as one whose display device Windows took away
+    return OnUi([](AppState&) {
+      LoseDeviceForTest();
+      ui::RequestRedrawIn(0.0);
       return MV();
     });
   }
