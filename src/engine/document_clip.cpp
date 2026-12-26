@@ -3145,6 +3145,13 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
     NoteTooLarge(sheet, lanes_src);
     return;
   }
+  // every cell filled is written by itself: past 20,000,000 of them the fill is refused, as Fill Down and a copy that
+  // large are (a whole row's handle dragged past a million hidden rows, on a sheet used to its last column, is a paste
+  // for each of 17 billion cells: hours, and memory by the gigabyte until none is left)
+  if (total > n && uint64_t{lanes} * (total - n) > 20'000'000) {
+    NoteTooLarge(sheet, dest);
+    return;
+  }
   const ClipData clip = Copy(sheet, lanes_src);
   if (clip.rows * clip.cols == 0 || (vertical ? clip.cols : clip.rows) != lanes || (vertical ? clip.rows : clip.cols) != n) return;
   // cells beside each other across the fill that belong to one series (10 and 20, Jan and Feb, Item1 and Item2; blanks

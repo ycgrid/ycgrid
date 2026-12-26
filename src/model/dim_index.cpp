@@ -115,11 +115,31 @@ int64_t DimIndex::IndexAt(int64_t px) const {
 }
 
 int64_t DimIndex::NextVisible(int64_t index, int dir, int64_t limit) const {
-  while (index >= 0 && index < limit) {
-    if (Size(index) > 0) return index;
-    index += dir;
+  if (index < 0 || index >= limit) return -1;
+  const size_t j = Find(index);
+  if (j >= idx_.size() || idx_[j] != index || size_[j] > 0) return index;
+  // a hidden line: the lines hidden around it stand at the same place, so the entries say where they end without a
+  // step for each (the rows under a report hidden to the sheet's end: a million searches for each line asked)
+  if (dirty_) Rebuild();
+  auto place = [&](size_t k) { return idx_[k] * default_ + before_[k]; };
+  const int64_t at = place(j);
+  if (dir > 0) {
+    size_t lo = j, hi = idx_.size();  // the last entry at that place: every line up to it is hidden
+    while (lo + 1 < hi) {
+      const size_t mid = lo + (hi - lo) / 2;
+      if (place(mid) <= at) lo = mid;
+      else hi = mid;
+    }
+    const int64_t next = size_[lo] > 0 ? idx_[lo] : idx_[lo] + 1;
+    return next < limit ? next : -1;
   }
-  return -1;
+  size_t lo = 0, hi = j;  // the first entry at that place: the line before it is shown, when there is one
+  while (lo < hi) {
+    const size_t mid = lo + (hi - lo) / 2;
+    if (place(mid) < at) lo = mid + 1;
+    else hi = mid;
+  }
+  return idx_[lo] - 1;  // (-1: hidden from the first line on)
 }
 
 void DimIndex::SetLevel(int64_t index, int level) {

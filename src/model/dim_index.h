@@ -39,6 +39,7 @@ class DimIndex {
 
   int64_t Offset(int64_t index) const;
   int64_t IndexAt(int64_t px) const;
+  // the first shown line from `index` on in `dir` (+1 / -1), itself included, before `limit`; -1 when there is none
   int64_t NextVisible(int64_t index, int dir, int64_t limit) const;
   size_t custom_count() const { return idx_.size() - stale_; }
   // call before publishing a snapshot: finish the lazy rebuild so mutable members are never written while threads read the snapshot

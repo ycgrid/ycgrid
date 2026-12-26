@@ -96,7 +96,13 @@ void Collect(const model::DimIndex& dim, int64_t first, int64_t end, float start
   double pos = start;
   for (int64_t i = first; i < end && pos < stop && out.size() < 4096; ++i) {
     const int32_t sz = dim.Size(i);
-    if (sz <= 0) continue;
+    if (sz <= 0) {
+      // the hidden lines after it in one step: a million hidden rows under a report cost every frame 50 ms
+      i = dim.NextVisible(i, +1, end);
+      if (i < 0) break;
+      --i;
+      continue;
+    }
     const double next = pos + sz * sc;
     const float a = static_cast<float>(std::floor(pos + 0.5));
     const float b = static_cast<float>(std::floor(next + 0.5));

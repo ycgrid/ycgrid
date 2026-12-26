@@ -16,10 +16,12 @@
 #include "model/tile_dir.h"
 #include "test_helpers.h"
 
+#include <algorithm>
 #include <chrono>
 #include <random>
 #include <set>
 #include <sstream>
+#include <vector>
 
 #include <windows.h>
 #include <psapi.h>
@@ -128,6 +130,128 @@ TEST_CASE("Rows: hiding to the end marker or past the sheet stops at its last ro
   CHECK(t.d.S(sh)->rows->Size(5) == 30);
   CHECK(t.d.S(sh)->cols->Size(5) == 90);
   CHECK(Seconds(t0) < Limit(5.0));
+}
+
+TEST_CASE("Rows: the next shown row past a million hidden ones is found without a step for each") {
+  // the rows under a report hidden to the sheet's end (Ctrl+Shift+Down, Ctrl+9): the grid asked for the next shown row
+  // one hidden row at a time, a search each, in every frame (50 ms a frame)
+  constexpr int64_t kRows = 1048576;
+  DimIndex d(20);
+  d.Set(3, 35);
+  for (int64_t r = 10; r < kRows - 5; ++r) d.Hide(r, true);
+  d.Set(kRows - 5, 50);  // a custom row right after the hidden ones
+  d.Finalize();
+  const auto t0 = std::chrono::steady_clock::now();
+  int64_t sum = 0;
+  for (int k = 0; k < 20000; ++k) {
+    sum += d.NextVisible(10 + k, +1, kRows);
+    sum += d.NextVisible(kRows - 6 - k, -1, kRows);
+  }
+  CHECK(Seconds(t0) < Limit(1.0));  // was 20,000 walks of a million rows
+  CHECK(sum == 20000 * (kRows - 5 + 9));
+  CHECK(d.NextVisible(9, +1, kRows) == 9);
+  CHECK(d.NextVisible(10, +1, kRows) == kRows - 5);
+  CHECK(d.NextVisible(10, +1, kRows - 5) == -1);  // none before the limit
+  CHECK(d.NextVisible(kRows - 6, -1, kRows) == 9);
+  CHECK(d.NextVisible(kRows, +1, kRows) == -1);
+  CHECK(d.NextVisible(-1, -1, kRows) == -1);
+  // hidden from the first row on, and to the last
+  DimIndex e(20);
+  for (int64_t r = 0; r < 100; ++r) e.Hide(r, true);
+  for (int64_t r = 500; r < 1000; ++r) e.Hide(r, true);
+  CHECK(e.NextVisible(0, +1, 1000) == 100);
+  CHECK(e.NextVisible(50, -1, 1000) == -1);
+  CHECK(e.NextVisible(99, -1, 1000) == -1);
+  CHECK(e.NextVisible(700, +1, 1000) == -1);
+  CHECK(e.NextVisible(700, -1, 1000) == 499);
+  CHECK(e.NextVisible(999, +1, 2000) == 1000);
+  // any mix of sizes, hidden rows and rows set back to the default gives what a walk gives
+  std::mt19937 rng(20261226);
+  DimIndex f(20);
+  std::vector<int32_t> naive(3000, 20);
+  for (int round = 0; round < 40; ++round) {
+    for (int i = 0; i < 150; ++i) {
+      const int64_t at = static_cast<int64_t>(rng() % 3000);
+      const int64_t run = 1 + static_cast<int64_t>(rng() % (round % 4 == 0 ? 400 : 12));
+      const int what = static_cast<int>(rng() % 5);
+      for (int64_t r = at; r < std::min<int64_t>(3000, at + run); ++r) {
+        if (what == 0) f.Hide(r, true), naive[static_cast<size_t>(r)] = 0;
+        else if (what == 1) {
+          f.Hide(r, false);
+          if (naive[static_cast<size_t>(r)] == 0) naive[static_cast<size_t>(r)] = f.Size(r);
+        } else if (what == 2) f.Set(r, 20), naive[static_cast<size_t>(r)] = 20;
+        else if (what == 3) f.Set(r, 0), naive[static_cast<size_t>(r)] = 0;
+        else f.Set(r, 33), naive[static_cast<size_t>(r)] = 33;
+      }
+    }
+    bool same = true;
+    for (int64_t r = 0; r < 3000 && same; ++r) {
+      const int64_t limit = round % 2 ? 3000 : 2000 + static_cast<int64_t>(rng() % 1000);
+      int64_t up = -1, down = -1;
+      for (int64_t x = r; x < limit; ++x) {
+        if (naive[static_cast<size_t>(x)] > 0) {
+          up = x;
+          break;
+        }
+      }
+      for (int64_t x = r; x >= 0 && r < limit; --x) {
+        if (naive[static_cast<size_t>(x)] > 0) {
+          down = x;
+          break;
+        }
+      }
+      same = f.NextVisible(r, +1, limit) == up && f.NextVisible(r, -1, limit) == down;
+      if (!same) INFO("row " << r << " of " << limit << ": " << f.NextVisible(r, +1, limit) << " for " << up << ", " << f.NextVisible(r, -1, limit) << " for " << down);
+      CHECK(same);
+    }
+  }
+}
+
+TEST_CASE("Fill: a fill handle's fill of more than 20,000,000 cells is refused before it writes them") {
+  // a whole row's handle dragged past a million hidden rows on a sheet used to its last column: a paste for each of
+  // 17 billion cells, memory by the gigabyte until none was left
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A1", "Name"));
+  REQUIRE(t.Set("A2", "kept"));
+  REQUIRE(t.Set("XFD5", "far"));  // the sheet is used to its last column: a whole row has 16,384 lanes
+  const Rect row{0, 0, 0, yc::core::kMaxCols - 1};
+  const auto t0 = std::chrono::steady_clock::now();
+  const uint32_t refused = t.d.protect_blocks();
+  t.d.Begin("AutoFill");
+  t.d.AutoFill(sh, row, Rect{0, 0, 1048575, yc::core::kMaxCols - 1}, 0);
+  t.d.Commit();
+  CHECK(Seconds(t0) < Limit(5.0));  // was hours, and all the memory
+  CHECK(t.d.protect_blocks() == refused + 1);
+  CHECK(t.d.block_too_large());
+  CHECK(t.T("A2") == "kept");
+  CHECK(t.T("XFD5") == "far");
+  // across, from a whole column: as many lanes as the sheet has used rows
+  REQUIRE(t.Set("A300000", "end"));
+  t.d.Begin("AutoFill");
+  t.d.AutoFill(sh, Rect{0, 0, 1048575, 0}, Rect{0, 0, 1048575, 199}, 0);  // 300,000 lanes, 199 columns each
+  t.d.Commit();
+  CHECK(t.d.protect_blocks() == refused + 2);
+  CHECK(t.d.block_too_large());
+  CHECK(t.T("B1").empty());
+  // a fill a list has is done: three columns down 300,000 rows, and the whole row down a few rows
+  REQUIRE(t.Set("C1", "=ROW()*2"));
+  REQUIRE(t.Set("D1", "1"));
+  REQUIRE(t.Set("E1", "Item1"));
+  t.d.Begin("AutoFill");
+  t.d.AutoFill(sh, Rect{0, 2, 0, 4}, Rect{0, 2, 299999, 4}, 0);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.d.protect_blocks() == refused + 2);
+  CHECK(t.N("C300000") == 600000);
+  CHECK(t.N("D300000") == 300000);
+  CHECK(t.T("E300000") == "Item300000");
+  t.d.Begin("AutoFill");
+  t.d.AutoFill(sh, row, Rect{0, 0, 3, yc::core::kMaxCols - 1}, 0);
+  t.d.Commit();
+  CHECK(t.d.protect_blocks() == refused + 2);
+  CHECK(t.T("A3") == "Name");
+  CHECK(t.T("A2") == "Name");
 }
 
 TEST_CASE("Fill: Ctrl+D down a whole column or the whole sheet stops at the sheet's end and takes no time") {

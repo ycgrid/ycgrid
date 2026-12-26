@@ -49,6 +49,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   opened, so recovered work that was lost again before the next copy (the same steps, the same end) was gone for good.
 - Unsaved work is offered at the next start though another program has taken the process number of the YCGrid that
   ended: the copy was taken for one still being edited and left out, until that program ended too.
+- A fill by the fill handle, the Series dialog's AutoFill or `Range.AutoFill` that would write more than 20,000,000
+  cells is refused with the message Fill Down gives. It wrote the cells one by one: a whole row's handle dragged past
+  hidden rows, on a sheet used to its last column, went on for hours and took the machine's memory.
+- A sheet whose rows are hidden to its end (the rows under a report, hidden so that it ends there) draws and moves as
+  fast as any other. Every frame went through the hidden rows one by one: 50 ms a frame for a million of them, where a
+  frame takes 1 ms.
 
 ## 0.18.3 (2026-12-26)
 
