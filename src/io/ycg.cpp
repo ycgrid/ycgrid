@@ -5212,8 +5212,11 @@ bool WriteFileAtomic(const std::wstring& path, std::string_view data, std::strin
   const std::wstring tmp = path + L".tmp~";
   const std::filesystem::path target(path);
   {
-    std::ofstream f(std::filesystem::path(tmp), std::ios::binary | std::ios::trunc);
-    if (!f) {
+    // written through Windows itself, and flushed to the disk before the copy takes the file's place: a rename is kept
+    // through a power cut and what a closed file holds isn't until Windows writes it out, seconds later, so the file
+    // could come back as its size in zeros, with the one it replaced gone
+    const HANDLE f = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
       // why, as Excel says it (one message for every cause sent people looking for a read-only folder)
       const std::wstring name = target.filename().wstring();
       std::error_code ec;
@@ -5228,10 +5231,16 @@ bool WriteFileAtomic(const std::wstring& path, std::string_view data, std::strin
       }
       return false;
     }
-    f.write(data.data(), static_cast<std::streamsize>(data.size()));
-    f.flush();
-    if (!f) {
-      f.close();
+    bool ok = true;
+    for (size_t at = 0; ok && at < data.size();) {
+      const DWORD part = static_cast<DWORD>(std::min<size_t>(data.size() - at, size_t{1} << 26));
+      DWORD put = 0;
+      ok = ::WriteFile(f, data.data() + at, part, &put, nullptr) != 0 && put > 0;
+      at += put;
+    }
+    ok = ok && ::FlushFileBuffers(f) != 0;
+    ::CloseHandle(f);
+    if (!ok) {
       ::DeleteFileW(tmp.c_str());  // a half-written copy isn't left beside the file
       if (error) *error = TR("Write failed (out of disk space?)");
       return false;

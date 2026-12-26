@@ -12,6 +12,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   as in Excel. It showed as `="0050"`. Any other formula in a `.csv` stays the text it is written as.
 - A text file in UTF-16 without a byte order mark opens as its text. Each cell held its characters with zeros between
   them, and the lines broke apart.
+- A saved workbook is on the disk before it replaces the one it was saved over. The new file took the old one's place
+  while Windows still held its content in memory, so a power cut in the seconds after a save could leave a file of
+  zeros and neither version.
 
 ## 0.18.3 (2026-12-26)
 
