@@ -3000,6 +3000,88 @@ TEST_CASE("Subtotal over a list nobody sorted, a total under every row, takes a 
   CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(6));
 }
 
+namespace {
+// a table A1:D<n + 1> (Name, Qty, Px and a calculated Amount), numbers beside it and a total under it that read it
+uint32_t ListTable(yctest::Doc& t, uint32_t n, bool totals) {
+  const uint32_t sh = t.sheet();
+  std::vector<yc::core::Value> v;
+  for (uint32_t r = 0; r <= n; ++r) {
+    v.push_back(r ? yc::core::Value::String("S" + std::to_string(r % 7)) : yc::core::Value::String("Name"));
+    v.push_back(r ? yc::core::Value::Number(r) : yc::core::Value::String("Qty"));
+    v.push_back(r ? yc::core::Value::Number(1.5 + r % 9) : yc::core::Value::String("Px"));
+    v.push_back(r ? yc::core::Value() : yc::core::Value::String("Amount"));
+  }
+  t.d.SetValues(sh, Rect{0, 0, n, 3}, v);
+  std::string err;
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, n, 3}, true, "TableStyleMedium2", &err);
+  REQUIRE(id != 0);
+  REQUIRE(t.d.SetFormula(sh, 1, 3, "[@Qty]*[@Px]", &err));
+  t.d.FillDown(sh, Rect{1, 3, n, 3});
+  if (totals) REQUIRE(t.d.UpdateTable(sh, id, [](yc::model::Table& x) { x.totals = true; }));
+  REQUIRE(t.d.SetFormula(sh, 2, 6, "SUM(B2:B" + std::to_string(n + 1) + ")", &err));  // G3 reads the column's cells
+  REQUIRE(t.d.SetFormula(sh, 3, 6, "B4+B6", &err));                                    // and two of them
+  t.d.Recalc();
+  return id;
+}
+}  // namespace
+
+TEST_CASE("Table rows inserted or deleted together are what one row at a time gives") {
+  // the command did them one at a time; together they must leave the same table, formulas, formats and what reads them
+  struct Case {
+    bool insert, totals;
+    uint32_t index, count;
+  };
+  for (const Case& c : {Case{true, false, 2, 3}, Case{true, false, 0, 4}, Case{true, true, 5, 2}, Case{true, false, 9, 5},
+                        Case{false, false, 2, 3}, Case{false, false, 0, 4}, Case{false, true, 6, 4}, Case{false, false, 7, 3},
+                        Case{false, false, 0, 10}, Case{false, true, 0, 10}, Case{false, false, 9, 1}, Case{true, true, 0, 1}}) {
+    yctest::Doc one, all;
+    const uint32_t ia = ListTable(one, 10, c.totals), ib = ListTable(all, 10, c.totals);
+    one.d.Begin("rows");
+    for (uint32_t k = 0; k < c.count; ++k) {
+      // (as the command did: inserted above the first of them, deleted from the last one up)
+      if (c.insert ? !one.d.TableInsertRow(one.sheet(), ia, c.index) : !one.d.TableDeleteRow(one.sheet(), ia, c.index + c.count - 1 - k)) break;
+    }
+    one.d.Commit();
+    one.d.Recalc();
+    all.d.Begin("rows");
+    if (c.insert) all.d.TableInsertRows(all.sheet(), ib, c.index, c.count);
+    else all.d.TableDeleteRows(all.sheet(), ib, c.index, c.count);
+    all.d.Commit();
+    all.d.Recalc();
+    INFO((c.insert ? "insert " : "delete ") << c.count << " at " << c.index << (c.totals ? " with totals" : ""));
+    CHECK(yc::io::ContentDump(all.d.wb()) == yc::io::ContentDump(one.d.wb()));
+    REQUIRE(all.d.Undo());
+    yctest::Doc fresh;
+    ListTable(fresh, 10, c.totals);
+    CHECK(yc::io::ContentDump(all.d.wb()) == yc::io::ContentDump(fresh.d.wb()));
+  }
+}
+
+TEST_CASE("Fifty rows of a long table are inserted and deleted in a moment") {
+  // one at a time, each moved the rows under it and built again what reads the sheet: 50 rows of a 300,000-row table
+  // took 25 s
+  yctest::Doc t;
+  const uint32_t n = 120000, id = ListTable(t, n, false), sh = t.sheet();
+  const auto start = std::chrono::steady_clock::now();
+  t.d.Begin("Delete Table Rows");
+  REQUIRE(t.d.TableDeleteRows(sh, id, 100, 50));
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.d.TableById(sh, id)->Data().Rows() == n - 50);
+  CHECK(t.N("B101") == 100);
+  CHECK(t.N("B102") == 151);  // (data row 100 is the sheet's row 102)
+  t.d.Begin("Insert Table Rows");
+  REQUIRE(t.d.TableInsertRows(sh, id, 100, 50));
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.d.TableById(sh, id)->Data().Rows() == n);
+  CHECK(t.T("B102").empty());
+  CHECK(t.F("D102") == "=[@Qty]*[@Px]");  // the calculated column goes on in the new rows
+  CHECK(t.T("B151").empty());
+  CHECK(t.N("B152") == 151);
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(2));
+}
+
 TEST_CASE("The outline's level buttons take a long list's subtotals in a moment") {
   // the button for level 2 after Data > Subtotal: for each subtotal's group, the group around it was looked for again
   // through the whole outline (24 s for 300,000 rows under 3,000 subtotals)

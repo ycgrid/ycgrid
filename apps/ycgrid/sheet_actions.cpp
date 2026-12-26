@@ -29,6 +29,7 @@
 #include <map>
 #include <sstream>
 #include <tuple>
+#include <unordered_set>
 
 namespace yc::app {
 
@@ -2658,14 +2659,29 @@ bool TableRowsCols(AppState& s, bool insert, int what) {
   const char* label = what == 1 ? (insert ? TR("Insert Table Rows") : TR("Delete Table Rows"))
                                 : (insert ? TR("Insert Table Columns") : TR("Delete Table Columns"));
   s.engine->PostUser(label, [=](Document& d) {
+    if (what == 1) {
+      // rows: as many as are selected above the first one, or each run of them from the last one up, a run in one move
+      // of the cells (a row at a time, 50 rows of a 300,000-row table took 25 s)
+      if (insert) {
+        d.TableInsertRows(sheet, id, lines.front(), static_cast<uint32_t>(lines.size()));
+        return;
+      }
+      for (size_t hi = lines.size(); hi > 0;) {
+        size_t lo = hi - 1;
+        while (lo > 0 && lines[lo - 1] + 1 == lines[lo]) --lo;
+        if (!d.TableDeleteRows(sheet, id, lines[lo], static_cast<uint32_t>(hi - lo))) break;
+        hi = lo;
+      }
+      return;
+    }
     if (insert) {
-      // as many lines as are selected, above (left of) the first one
+      // as many columns as are selected, left of the first one
       for (size_t i = 0; i < lines.size(); ++i) {
-        if (!(what == 1 ? d.TableInsertRow(sheet, id, lines.front()) : d.TableInsertColumn(sheet, id, lines.front() + static_cast<int64_t>(i)))) break;  // (named left to right: Column1, Column2)
+        if (!d.TableInsertColumn(sheet, id, lines.front() + static_cast<int64_t>(i))) break;  // (named left to right: Column1, Column2)
       }
     } else {
       for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
-        if (!(what == 1 ? d.TableDeleteRow(sheet, id, *it) : d.TableDeleteColumn(sheet, id, *it))) break;
+        if (!d.TableDeleteColumn(sheet, id, *it)) break;
       }
     }
   });
@@ -2914,6 +2930,20 @@ using AutoSumWritten = std::map<std::pair<uint32_t, uint32_t>, std::string>;  //
 
 void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect, const AutoSumWritten& written = {});
 
+// AutoSum's formulas, entered as typed. A table's column takes a typed formula down all its rows, and looks through
+// the column before it does: for the first formula written into a column, not again for each one under it (they are
+// the same formula, moved). A total for each row beside a table of 300,000 rows looked through the column 300,000
+// times and never ended
+void EnterTotals(Document& d, uint32_t sheet, const std::vector<std::pair<core::CellPos, std::string>>& cells, const char* lead) {
+  const bool was = d.no_calculated_fill;
+  std::unordered_set<uint32_t> columns;
+  for (const auto& [at, text] : cells) {
+    d.no_calculated_fill = was || !columns.insert(at.col).second;
+    d.SetInput(sheet, at.row, at.col, lead + text);
+  }
+  d.no_calculated_fill = was;
+}
+
 }  // namespace
 
 void AutoSum(AppState& s, const char* fn) {
@@ -3043,9 +3073,7 @@ void AutoSum(AppState& s, const char* fn) {
     }
     const uint32_t sheet = s.focus_sheet;
     if (!all.empty()) {
-      s.engine->PostUser(TR("AutoSum"), [sheet, all](Document& d) {
-        for (const auto& [at, text] : all) d.SetInput(sheet, at.row, at.col, "=" + text);
-      });
+      s.engine->PostUser(TR("AutoSum"), [sheet, all](Document& d) { EnterTotals(d, sheet, all, "="); });
     }
     if (edit) {
       // the edited area keeps its place, the other areas go: Excel 16 edits F1 of A5:B6,F:F with F:F selected, and A7 of
@@ -3480,9 +3508,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
           out.push_back({core::CellPos{r, c}, "=SUBTOTAL(" + std::to_string(sub_total) + "," + ref(dt.r0 + (r - sel.r0), c, r - 1, c) + ")"});
         }
       }
-      s.engine->PostUser(TR("AutoSum"), [sheet, out](Document& d) {
-        for (const auto& [at, text] : out) d.SetInput(sheet, at.row, at.col, text);
-      });
+      s.engine->PostUser(TR("AutoSum"), [sheet, out](Document& d) { EnterTotals(d, sheet, out, ""); });
       return;
     }
   }
@@ -3852,9 +3878,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   }
   // entered as typed: a total written under a table makes its row the totals row (Excel 16, measured: Alt+= over
   // C3:C6 writes =SUM(C3:C6) in C7 and the table shows its totals row)
-  s.engine->PostUser(TR("AutoSum"), [sheet, out](Document& d) {
-    for (const auto& [at, text] : out) d.SetInput(sheet, at.row, at.col, "=" + text);
-  });
+  s.engine->PostUser(TR("AutoSum"), [sheet, out](Document& d) { EnterTotals(d, sheet, out, "="); });
   // the selection takes in the row (column) of totals below (beside) it, from its first number; the active cell stays
   // (Excel 16, measured by keys: B5 of B3:D6 is still the active one of B3:D7)
   auto& gv = s.FocusView().sel;

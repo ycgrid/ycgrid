@@ -2015,6 +2015,62 @@ bool Document::TableDeleteRow(uint32_t sheet, uint32_t id, uint32_t index) {
   return true;
 }
 
+bool Document::TableInsertRows(uint32_t sheet, uint32_t id, int64_t pos, uint32_t count) {
+  const Table* t = TableById(sheet, id);
+  if (!t) return false;
+  const Rect d = t->Data();
+  const uint32_t rows = d.r0 <= d.r1 ? d.r1 - d.r0 + 1 : 0;
+  if (count <= 1 || pos < 0 || pos >= static_cast<int64_t>(rows)) {  // (under the last row: each grows what reads the table)
+    for (uint32_t k = 0; k < count; ++k) {
+      if (!TableInsertRow(sheet, id, pos)) return false;
+    }
+    return true;
+  }
+  if (RefuseReadOnly(sheet)) return false;
+  const uint32_t at = d.r0 + static_cast<uint32_t>(pos);
+  if (!InsertCells(sheet, Rect{at, t->range.c0, at + count - 1, t->range.c1}, true)) return false;
+  const Table* t3 = TableById(sheet, id);
+  if (!t3) return true;
+  if (at == t3->Data().r0) {
+    FillCalculatedColumns(sheet, at, count);  // above the first data row: each column's formula from the rows under them
+    return true;
+  }
+  // calculated columns go on in the new rows, each from the row one new row takes it from (TableInsertRow)
+  const Rect body = t3->Data();
+  for (uint32_t c = t3->range.c0; c <= t3->range.c1; ++c) {
+    bool gaps = false;
+    for (uint32_t r = body.r0; r < at && !gaps; ++r) gaps = S(sheet)->IsEmptyCell(r, c);
+    const int64_t from = gaps ? -1 : CalculatedRow(*S(sheet), c, body.r0, at - 1);
+    if (from < 0) continue;
+    const ClipData one = Copy(sheet, Rect::Cell(static_cast<uint32_t>(from), c));
+    if (one.cells.size() != 1) continue;
+    ClipData col;  // (a formula is kept relative to its cell: the copies are the same formula moved)
+    col.rows = count;
+    col.cols = 1;
+    col.src_sheet = sheet;
+    col.src = Rect{at, c, at + count - 1, c};
+    col.cells.assign(count, one.cells[0]);
+    Paste(sheet, at, c, col, PasteMode::Formulas);
+  }
+  return true;
+}
+
+bool Document::TableDeleteRows(uint32_t sheet, uint32_t id, uint32_t index, uint32_t count) {
+  if (count <= 1) return count == 0 || TableDeleteRow(sheet, id, index);
+  if (RefuseReadOnly(sheet)) return false;
+  const Table* t = TableById(sheet, id);
+  if (!t) return false;
+  const Rect d = t->Data();
+  if (d.r0 > d.r1 || index >= d.Rows()) return false;
+  count = static_cast<uint32_t>(std::min<uint64_t>(count, d.Rows() - index));
+  // every data row: the first of them is the table's last row then, and goes as that one does (TableDeleteRow: it
+  // stays, empty, in a table with headers and no totals)
+  const bool all = count == d.Rows();
+  const uint32_t first = d.r0 + index + (all ? 1 : 0), n = count - (all ? 1 : 0);
+  if (n > 0) DeleteCells(sheet, Rect{first, t->range.c0, first + n - 1, t->range.c1}, true);
+  return !all || TableDeleteRow(sheet, id, index);
+}
+
 bool Document::TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos) {
   if (RefuseReadOnly(sheet)) return false;  // read-only mode: nothing of the table changes (it changed half)
   const Table* t = TableById(sheet, id);

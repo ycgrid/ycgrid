@@ -118,6 +118,10 @@ class Run:
         self.step("hide rows", lambda: self.inp("g:10:5000|x:HideRows"))
         self.step("replace all", lambda: w.Range(f"B2:B{last}").Replace("S3", "Z3"))
         self.step("autofit", lambda: w.Columns("A:G").AutoFit())
+        if self.table and not filtered:  # (rows of the table by their cells: each run of them is one move of the cells)
+            self.step("insert 200 table rows", lambda: self.inp("g:A50:G249|x:InsertTableRowsAbove"))
+            self.step("delete 200 table rows", lambda: self.inp("g:A50:G249|x:DeleteTableRows"))
+            self.step("totals for every row (AutoSum)", lambda: self.inp(f"g:A1:G{last}|x:AutoSum"))
         self.step("delete rows", lambda: self.inp(f"g:50:{last - 50}|k:c-Minus"))
         if not filtered:
             self.step("remove duplicates", lambda: w.Range(f"A1:G{last}").RemoveDuplicates(2, 1))

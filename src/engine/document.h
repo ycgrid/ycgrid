@@ -620,6 +620,11 @@ class Document : public formula::SheetResolver {
   // data rows share (as a row the table grows by), not the row above's formats as ListRows.Add's
   bool TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos, bool as_grown = false);
   bool TableDeleteRow(uint32_t sheet, uint32_t id, uint32_t index);    // index: 0-based data row
+  // `count` rows above data row `pos`, or `count` rows from data row `index` on, as that many single rows give them
+  // (inserted above the same row, deleted from the last one up) but in one move of the cells: a row at a time, each
+  // moved the rows under it and built again what reads the sheet (50 rows of a 300,000-row table: 25 s)
+  bool TableInsertRows(uint32_t sheet, uint32_t id, int64_t pos, uint32_t count);
+  bool TableDeleteRows(uint32_t sheet, uint32_t id, uint32_t index, uint32_t count);
   bool TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos);    // < 0 = at the end
   bool TableDeleteColumn(uint32_t sheet, uint32_t id, uint32_t index);
   const model::Table* TableAt(uint32_t sheet, uint32_t r, uint32_t c) const;

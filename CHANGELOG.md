@@ -66,6 +66,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   window: every frame the chart was on screen took 40 s or more. The 3-D charts, the funnel and the surface of more
   than 2,000 rows are drawn from the largest values of each group of rows, where they took every so-manieth row: a
   list that comes back to zero at regular rows (every 50th of 300,000) was drawn as a flat line.
+- Several rows of a long table are inserted or deleted in one move of its cells (Insert > Table Rows Above, Delete >
+  Table Rows, Ctrl+- over rows of a table). They went one at a time, each moving the rows under it and reading every
+  formula of the sheet again: 50 rows of a 300,000-row table took 25 s, where 200 take 0.6 s now.
+- AutoSum (and Average, Count, Max, Min) over a whole table writes its total for each row in two seconds for 300,000
+  rows. Each total looked through the whole column it was written into, and YCGrid didn't answer for minutes.
 - The Name Manager of a workbook with many names works out the rows its list shows, not all of them in every frame
   (1,500 names: 10 ms a frame, 1 ms now).
 - The cells a filter shows on a long list, selected with Alt+; (Go To Special > Visible cells only), no longer slow the
