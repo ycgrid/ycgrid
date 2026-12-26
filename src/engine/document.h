@@ -1479,6 +1479,12 @@ class Document : public formula::SheetResolver {
 
   // ---- Change tracking (for OnChange, snapshots, charts) ----
   std::vector<CellChange> TakeChanges();
+  // The used range worked out again where a change left its last row or column without a cell (asked before each
+  // snapshot, of the changes it holds). Sheet::used only grows as cells are written: a cell typed far to the right by
+  // mistake and cleared left every whole row 16,384 cells wide for what copies, charts or fills them. The corner it
+  // had stays the sheet's last cell (Sheet::emptied_last_row), as Excel's does until its used range is worked out
+  // again: Ctrl+End goes where it went.
+  void SettleUsedRanges(const std::vector<CellChange>& changes);
   // sheets whose formulas were calculated, and sheets added (AddSheet), since the last call: Worksheet_Calculate and
   // Workbook_NewSheet. Copies and loaded workbooks don't count as added, as in Excel.
   void TakeSheetEvents(std::vector<uint32_t>* calculated, std::vector<uint32_t>* added) {

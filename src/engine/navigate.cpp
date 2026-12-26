@@ -668,6 +668,9 @@ core::CellPos LastCell(const model::Sheet& s) {
     p.row = std::max(p.row, s.fill_record.r1);
     p.col = std::max(p.col, s.fill_record.c1);
   }
+  // and as far as the used range reached before its last cells were emptied (Sheet::emptied_last_row)
+  if (s.emptied_last_row > static_cast<int64_t>(p.row)) p.row = static_cast<uint32_t>(s.emptied_last_row);
+  if (s.emptied_last_col > static_cast<int64_t>(p.col)) p.col = static_cast<uint32_t>(s.emptied_last_col);
   // and as far as the lines a group made records of (rows 5:6 grouped under A1:E6 take it to E7, measured)
   if (s.outline_last_row > static_cast<int64_t>(p.row)) p.row = static_cast<uint32_t>(s.outline_last_row);
   if (s.outline_last_col > static_cast<int64_t>(p.col)) p.col = static_cast<uint32_t>(s.outline_last_col);

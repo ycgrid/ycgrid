@@ -382,6 +382,31 @@ class LongListTest(unittest.TestCase):
             r.NumberFormat
         self.assertLess(time.perf_counter() - t, 1.5)  # 2.1 s when each slept a millisecond
 
+    def test_whole_rows_after_a_cell_typed_far_away_by_mistake(self):
+        # a cell typed far to the right and cleared: the used range kept it, and every whole row was 16,384 cells wide
+        # for what copies or charts it. 5,000 rows were refused as too large, 200 held 500 MB
+        from yc import excel, ui
+
+        n = 6000
+        self.ws.Range(f"A1:C{n}").Value = [[r, r * 2, f"t{r}"] for r in range(1, n + 1)]
+        inp = lambda s: self.conn.request("ui.input", {"script": s, "timeout_ms": 60000}, timeout=80)  # noqa: E731
+        for wrong in ("g:XFD3|t:x|k:Enter|g:XFD3|k:Delete", "g:XFD9|t:x|k:Enter|k:c-Z"):  # cleared, and taken back
+            inp(wrong + "|w:2")
+            ui.clear_errors()
+            held = self.conn.request("perf.stats", {})["private_mb"]
+            inp("g:2:5001|k:c-C|w:3")
+            other = excel.Worksheets.Add()
+            other.Activate()
+            inp("g:A1|k:c-V|w:4|k:Escape")
+            self.assertEqual(other.Range("C5000").Value2, "t5001", wrong)
+            self.assertEqual(other.UsedRange.Address, "$A$1:$C$5000", wrong)
+            self.assertEqual([e["text"] for e in ui.errors(errors_only=True)], [], wrong)
+            self.assertLess(self.conn.request("perf.stats", {})["private_mb"] - held, 200, wrong)
+            self.ws.Activate()
+            # Ctrl+End still goes as far as that cell, as in Excel until the used range is read
+            inp("g:A1|k:c-End|w:2")
+            self.assertTrue(self.conn.request("ui.state", {})["active_cell"].startswith("XFD"), wrong)
+
 
 if __name__ == "__main__":
     unittest.main()

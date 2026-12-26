@@ -3710,6 +3710,7 @@ void Document::DropFillRecord(uint32_t sheet) {
   Sheet* ms = M(sheet);
   ms->has_fill_record = false;
   ms->fill_record = Rect{};
+  ms->emptied_last_row = ms->emptied_last_col = -1;
   ms->ComputeUsedRange();  // (the estimate had grown to the record)
 }
 

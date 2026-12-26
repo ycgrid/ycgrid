@@ -1211,7 +1211,54 @@ void Document::MarkLate() {
   }
 }
 
+namespace {
+// whether a row (a column) of the sheet's used range holds a value, a formula, a format of its own or a merged cell
+bool LineHoldsCell(const Sheet& s, bool row, uint32_t at) {
+  const Rect line = row ? Rect{at, 0, at, s.used.c1} : Rect{0, at, s.used.r1, at};
+  bool any = false;
+  ForEachCellInTiles(s.values, line, [](const model::ValueTile& t) { return t.count != 0; },
+                     [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t idx) { any = any || t.Occupied(idx); });
+  if (any) return true;
+  ForEachCellInTiles(s.meta, line, [](const model::MetaTile& t) { return t.formula_count != 0 || t.style_count != 0; },
+                     [&](uint32_t, uint32_t, const model::MetaTile& t, uint32_t idx) { any = any || t.formula[idx] != 0 || t.style[idx] != 0; });
+  if (any) return true;
+  for (const Rect& m : *s.merges) {
+    if (row ? (m.r0 <= at && at <= m.r1) : (m.c0 <= at && at <= m.c1)) return true;
+  }
+  return false;
+}
+}  // namespace
+
+void Document::SettleUsedRanges(const std::vector<CellChange>& changes) {
+  // (sheet, its last row was changed, its last column was changed)
+  std::vector<std::tuple<uint32_t, bool, bool>> edges;
+  for (const CellChange& ch : changes) {
+    const Sheet* s = S(ch.sheet);
+    if (!s || !s->has_used) continue;
+    const bool row = ch.rect.r0 <= s->used.r1 && ch.rect.r1 >= s->used.r1, col = ch.rect.c0 <= s->used.c1 && ch.rect.c1 >= s->used.c1;
+    if (!row && !col) continue;
+    auto it = std::find_if(edges.begin(), edges.end(), [&](const auto& e) { return std::get<0>(e) == ch.sheet; });  // lesson-ok: find-push one entry a sheet
+    if (it == edges.end()) edges.emplace_back(ch.sheet, row, col);
+    else std::get<1>(*it) = std::get<1>(*it) || row, std::get<2>(*it) = std::get<2>(*it) || col;
+  }
+  for (const auto& [sheet, row, col] : edges) {
+    const Sheet* s = S(sheet);
+    if (!s || !s->has_used) continue;
+    if (!(row && !LineHoldsCell(*s, true, s->used.r1)) && !(col && !LineHoldsCell(*s, false, s->used.c1))) continue;
+    const core::CellPos last = LastCell(*s);
+    Sheet* ms = M(sheet);
+    const Rect was = ms->used;
+    ms->ComputeUsedRange();
+    if (ms->has_used && ms->used == was) continue;  // (held by a row's own format or height: as it was)
+    if (!(LastCell(*ms) == last)) {
+      ms->emptied_last_row = std::max<int64_t>(ms->emptied_last_row, last.row);
+      ms->emptied_last_col = std::max<int64_t>(ms->emptied_last_col, last.col);
+    }
+  }
+}
+
 std::vector<CellChange> Document::TakeChanges() {
+  if (!changes_.empty()) SettleUsedRanges(changes_);
   if (!wb_.parameters->empty() && !changes_.empty()) AuditParameters(changes_);
   std::vector<CellChange> out;
   out.swap(changes_);

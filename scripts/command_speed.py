@@ -2,12 +2,13 @@
 r"""Every command on a long list: which ones make a person wait (docs/random-testing.md).
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\command_speed.py [--rows 300000] [--shape list|table] [--limit 3]
-        [--memory 300] [--only Sort,Subtotal] [--tab Home] [--shard 0/4] [--exe path] [--list]
+        [--memory 300] [--only Sort,Subtotal] [--where list,block] [--tab Home] [--shard 0/4] [--exe path] [--list]
 
 A command that goes through its cells or its groups one at a time is quick on the forty rows it was written on and
 takes half a minute on the list a person has. Every command YCGrid has (one of each family: the first chart type, the
-first paper size) is run as its button runs it, on a list of --rows rows: with a cell of it selected, then a column of
-it, then the whole list. A dialog or a menu it opens is closed with Escape, and what it changed is taken back with Undo.
+first paper size) is run as its button runs it, on a list of --rows rows: with a cell of it selected, a column of it,
+the whole list, 200 rows of it, 200 whole rows and two whole columns (--where). A dialog or a menu it opens is closed
+with Escape, and what it changed is taken back with Undo.
 The command, or its Undo, fails when it takes more than --limit seconds, when YCGrid ends, or when it doesn't answer.
 A command that can't be taken back (a new sheet, a view) gets a new YCGrid and a new list after it. A command after
 which YCGrid holds --memory MB more than before it, Undo done, is named too (not a failure: what holds it is looked at
@@ -88,8 +89,10 @@ class Run:
         from yc import excel as X
 
         n = self.a.rows
-        return (X.Worksheets.Count, X.ActiveSheet.Name, self.w.UsedRange.Address, repr(self.w.Range("A1:G3").Value),
-                repr(self.w.Range(f"A{n}:G{n + 1}").Value), bool(self.w.Rows(5).Hidden), int(X.ActiveWindow.View))
+        table = self.w.ListObjects(1).Range.Address if self.a.shape == "table" and self.w.ListObjects.Count else ""
+        return {"sheets": X.Worksheets.Count, "sheet": X.ActiveSheet.Name, "used range": self.w.UsedRange.Address, "first rows": repr(self.w.Range("A1:G3").Value),
+                "last rows": repr(self.w.Range(f"A{n}:G{n + 1}").Value), "hidden rows": bool(self.w.Rows(5).Hidden), "view": int(X.ActiveWindow.View),
+                "table": table, "tables": self.w.ListObjects.Count, "charts": self.w.ChartObjects().Count}
 
     def one(self, cid: str, where: str, sel: str):
         name = f"{cid} on {where}"
@@ -106,7 +109,8 @@ class Run:
                 self.inp("|".join(["k:c-Z"] * min(steps, 8)) + "|w:3")
                 self.settle()
                 back = time.time() - t
-            same = self.mark() == self.first
+            now = self.mark()
+            same = now == self.first
             more = self.memory() - held
             if more > self.a.memory:
                 print(f"  more {name:55s} {more:6.0f} MB held after it ({held + more:.0f} MB in all)", flush=True)
@@ -122,6 +126,8 @@ class Run:
             self.slow.append(name)
             print(f"  {'FAIL' if name in self.bad else 'slow'} {name:55s} {took:6.2f} s   undo {back:5.2f} s", flush=True)
         if not same:  # a sheet, a view, a filter: what Undo doesn't take back
+            if self.a.kept:
+                print(f"  kept {name}: " + ", ".join(f"{k} {str(self.first[k])[:40]} -> {str(v)[:40]}" for k, v in now.items() if v != self.first[k]), flush=True)
             self.start()
 
     def run(self) -> list[str]:
@@ -141,7 +147,9 @@ class Run:
             k, n = (int(x) for x in self.a.shard.split("/"))
             ids = ids[k::n]
         last = self.a.rows + 1
-        places = [("a cell", "D5"), ("a column of the list", f"D2:D{last}"), ("the list", f"A1:G{last}")]
+        places = {"cell": ("a cell", "D5"), "column": ("a column of the list", f"D2:D{last}"), "list": ("the list", f"A1:G{last}"),
+                  "block": ("200 rows of the list", "A50:G249"), "rows": ("200 whole rows", "50:249"), "columns": ("two whole columns", "D:E")}
+        places = [places[k] for k in self.a.where]
         print(f"command_speed: {len(ids)} commands on a {self.a.shape} of {self.a.rows} rows, {len(places)} selections each", flush=True)
         t0 = time.time()
         try:
@@ -163,6 +171,9 @@ def main() -> int:
     ap.add_argument("--limit", type=float, default=3, help="seconds a command or its Undo may take")
     ap.add_argument("--memory", type=float, default=300, help="MB more held after a command and its Undo that are worth a line")
     ap.add_argument("--only", default="", help="commands whose id holds one of these, comma separated")
+    ap.add_argument("--kept", action="store_true", help="name what each command leaves changed after its Undo (a new list follows it)")
+    ap.add_argument("--where", default="cell,column,list,block,rows,columns",
+                    help="the selections each command is run with: cell, column, list, block (200 rows of the list), rows, columns")
     ap.add_argument("--tab", default="", help="the commands of one ribbon tab (its English name)")
     ap.add_argument("--shard", default="", help="k/n: every n-th command from the k-th")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
@@ -170,6 +181,10 @@ def main() -> int:
     a = ap.parse_args()
     a.exe = os.path.abspath(a.exe)
     a.only = [x for x in a.only.split(",") if x]
+    a.where = [x for x in a.where.split(",") if x]
+    if any(x not in ("cell", "column", "list", "block", "rows", "columns") for x in a.where):
+        print("--where takes cell, column, list, block, rows, columns")
+        return 2
     sys.path.insert(0, os.path.join(os.path.dirname(a.exe), "python"))
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if a.list:
