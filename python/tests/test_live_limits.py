@@ -382,6 +382,37 @@ class LongListTest(unittest.TestCase):
             r.NumberFormat
         self.assertLess(time.perf_counter() - t, 1.5)  # 2.1 s when each slept a millisecond
 
+    def test_what_a_macro_asks_of_the_window_waits_for_no_frame_of_the_display(self):
+        # Select and Selection are answered by the window, at the start of a frame: each waited for the display to take
+        # one, 8 ms and 17 ms where a request to the engine takes a tenth of one
+        from yc import excel
+
+        r = self.ws.Range("B2:C3")
+        t = time.perf_counter()
+        for _ in range(300):
+            r.Select()
+            self.assertEqual(excel.Selection.Address, "$B$2:$C$3")
+        self.assertLess(time.perf_counter() - t, 2.0)  # 7.5 s at 120 Hz, 15 s at 60
+
+    def test_a_scripts_steps_keep_the_displays_pace_after_requests_to_the_window(self):
+        # a frame shown for a request without the display's signal left that signal to the next frames: after forty
+        # requests a script's forty steps came every 3 ms, not every 8, and two clicks of a test were a double-click
+        from yc import ui
+
+        def steps():
+            t = time.perf_counter()
+            self.keys("w:40")
+            return time.perf_counter() - t
+
+        before = min(steps() for _ in range(2))
+        after = []
+        for _ in range(2):
+            for _ in range(40):
+                ui.state()
+                time.sleep(0.03)
+            after.append(steps())
+        self.assertGreater(min(after), before * 0.6)
+
     def test_whole_rows_after_a_cell_typed_far_away_by_mistake(self):
         # a cell typed far to the right and cleared: the used range kept it, and every whole row was 16,384 cells wide
         # for what copies or charts it. 5,000 rows were refused as too large, 200 held 500 MB

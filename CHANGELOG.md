@@ -11,7 +11,7 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - What Python asks of the window (`Range.Select`, `Activate`, `Selection`, `ActiveCell`, `ActiveWindow`, `yc.ui`) is
   answered at once. Each such call waited for the display's next frame, 8 ms on a 120 Hz display and 17 ms at 60 Hz, so
   a macro that selects cells or reads the selection in a loop ran ten to twenty times slower than one that writes
-  ranges directly: `Range.Select` takes 0.7 ms where it took 8.4.
+  ranges directly: `Range.Select` takes 0.2 ms where it took 8.3, `Selection.Address` 0.3 ms where it took 16.7.
 - `yc.launch(hidden=True)` from a process that works on a window station of its own starts the YCGrid there, where it
   uses that station's clipboard instead of one of its own and makes windows of their own for what floats outside the
   main one: tests can check what crosses Windows' clipboard, and what a person's windows do, without touching the

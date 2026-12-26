@@ -661,10 +661,12 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
       }
     } auto_guard{auto_dialogs_, auto_dialogs};
     if (auto_dialogs) ++auto_dialogs_;
+    // (a script's requests are answered in shown frames, at the pace its steps are taken: two clicks of two scripts are
+    // as far apart as they were, and no frame is made for the questions below)
     const MV refused = OnUi([script](AppState&) {
       const std::string e = QueueUiScript(script);
       return e.empty() ? MV() : MV::Str(e);
-    });
+    }, true, true);
     if (refused.t == MV::T::Str) {
       *ec = "E_ARG";
       *em = refused.s;
@@ -672,13 +674,11 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
     }
     const auto t0 = std::chrono::steady_clock::now();
     bool busy = true;
-    int nap = 2;  // asked soon at first (a key is done in two frames), then every 15 ms
     while (busy && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(timeout_ms)) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(nap));
-      nap = std::min(15, nap * 2);
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
       // (asked without waiting for the engine, which gives the window a new snapshot each time: the frames of a script
       // were then other frames than a person's, every one with what is kept from a snapshot to the next made again)
-      busy = OnUi([](AppState&) { return MV::Bool(UiScriptBusy()); }, false).b;
+      busy = OnUi([](AppState&) { return MV::Bool(UiScriptBusy()); }, false, true).b;
     }
     eng.Sync();
     MV r = MV::Map();

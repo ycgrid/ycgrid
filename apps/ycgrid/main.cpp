@@ -2682,14 +2682,29 @@ void RenderFrame() {
   static DWORD wait_ms = 1000;
   // What Python asks of the window is answered now, in a frame that isn't shown when the display has no room for one
   // yet: every request waited for the display's next frame (8 ms at 120 Hz, 17 ms at 60), so a macro's Select,
-  // ActiveCell or Selection each took that long, 80 times an engine request. A shown frame follows within 20 ms
-  // however many requests come (a script's steps and a screenshot are taken in shown frames only).
+  // ActiveCell or Selection each took that long, 80 times an engine request. (A script's steps and a screenshot are
+  // taken in shown frames only, and what ui.input itself asks waits for one: PythonBridge::OnUi's at_shown_frame.)
+  // The display's signal is taken by the frame that is shown for it and by no other: frames shown without it left
+  // their signals to the next ones, and after some requests a script's steps came every 3 ms instead of every 8, so two
+  // clicks of a test were a double-click.
   static double shown_at = 0.0;
   bool show = true;
   if (g_gfx.frame_waitable) {
-    const bool asked = g_app.python && g_app.python->UiWorkWaiting() && g_app.shots.empty() && !g_lose_device;
-    if (asked && NowMs() - shown_at < 20.0) show = ::WaitForSingleObjectEx(g_gfx.frame_waitable, 0, TRUE) != WAIT_TIMEOUT;
-    else if (!asked) wait_ms = ::WaitForSingleObjectEx(g_gfx.frame_waitable, wait_ms, TRUE) == WAIT_TIMEOUT ? 15 : 1000;
+    const bool may_skip = g_app.python && g_app.python->UiUrgentEvent() && g_app.shots.empty() && !g_lose_device;
+    const bool asked = may_skip && g_app.python->UiWorkUrgent();
+    const HANDLE waits[2] = {g_gfx.frame_waitable, may_skip ? g_app.python->UiUrgentEvent() : nullptr};
+    DWORD got = WAIT_IO_COMPLETION;
+    while (got == WAIT_IO_COMPLETION) got = ::WaitForMultipleObjectsEx(may_skip ? 2 : 1, waits, FALSE, asked ? 0 : wait_ms, TRUE);
+    if (got == WAIT_OBJECT_0) {
+      wait_ms = 1000;
+    } else if (asked || got == WAIT_OBJECT_0 + 1) {
+      // (a display that gives no signals has none to keep for the shown frame: one is shown every 20 ms where a wait
+      // for it has run out, and 100 ms after the last one where requests have left no time for such a wait, so a
+      // script's steps and the window go on)
+      show = NowMs() - shown_at >= (wait_ms == 15 ? 20.0 : 100.0);
+    } else {
+      wait_ms = 15;
+    }
   }
   if (g_gfx.resize_w && g_gfx.resize_h) {
     ReleaseRtv();

@@ -502,6 +502,7 @@ PythonBridge::~PythonBridge() {
     std::filesystem::remove(std::filesystem::path(Wide(instance_file_)), ec);
   }
   if (job_) ::CloseHandle(job_);
+  if (ui_urgent_event_) ::CloseHandle(ui_urgent_event_);
 }
 
 std::wstring PythonBridge::FindPython(const std::wstring& app_dir) {
@@ -1147,12 +1148,19 @@ bool PythonBridge::UiWorkWaiting() {
   return !ui_queue_.empty();
 }
 
+bool PythonBridge::UiWorkUrgent() {
+  std::lock_guard<std::mutex> lk(ui_mu_);
+  return ui_urgent_ > 0;
+}
+
 void PythonBridge::CloseUi() {
   ui_closed_ = true;
   std::deque<std::function<void(AppState&)>> q;
   {
     std::lock_guard<std::mutex> lk(ui_mu_);
     q.swap(ui_queue_);
+    ui_urgent_ = 0;
+    if (ui_urgent_event_) ::ResetEvent(ui_urgent_event_);
   }
   // dropping the queued calls breaks their promises: the threads waiting on them get an error now
 }
@@ -1169,7 +1177,7 @@ void PythonBridge::WaitUi(std::future<MV>& fut, int timeout_s) {
   }
 }
 
-io::MV PythonBridge::OnUi(std::function<MV(AppState&)> fn, bool sync) {
+io::MV PythonBridge::OnUi(std::function<MV(AppState&)> fn, bool sync, bool at_shown_frame) {
   if (ui_closed_) throw std::runtime_error("YCGrid is closing");
   if (HostStopping()) throw std::runtime_error("The Python host is stopping");
   auto prom = std::make_shared<std::promise<MV>>();
@@ -1183,6 +1191,10 @@ io::MV PythonBridge::OnUi(std::function<MV(AppState&)> fn, bool sync) {
   if (sync) s_.engine->Sync();
   {
     std::lock_guard<std::mutex> lk(ui_mu_);
+    if (!at_shown_frame) {
+      ++ui_urgent_;
+      if (ui_urgent_event_) ::SetEvent(ui_urgent_event_);
+    }
     ui_queue_.push_back([this, prom, alive, sink = engine::Engine::CurrentBlockSink(), fn = std::move(fn)](AppState& s) {
       if (!alive->load()) return;
       engine::Engine::BlockScope scope(sink);  // the UI's commands for this request count its refusals
@@ -1218,6 +1230,8 @@ void PythonBridge::ProcessUiQueue() {
   {
     std::lock_guard<std::mutex> lk(ui_mu_);
     q.swap(ui_queue_);
+    ui_urgent_ = 0;
+    if (ui_urgent_event_) ::ResetEvent(ui_urgent_event_);
   }
   for (auto& f : q) f(s_);
   ui_focus_sheet_ = s_.focus_sheet;
