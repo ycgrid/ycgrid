@@ -29,6 +29,8 @@ Jobs:
 - doc_fuzz_clip                    a copy read from the bytes another window gets pastes as the copy itself: 400 seeds
 - window_day                       what Windows does to the window, on a desktop nobody sees: minimized under a script,
                                    resized, its display device taken away
+- shape_check                      every kind of chart, sparkline and picture in a cell from columns of awkward data
+                                   (zeros, one value, nothing, text, errors, huge numbers), 1, 2 and 3,000 rows long
 - trader_session                   timed (frozen screens, lost clicks): runs alone at the end, after the others
 - frame_cost                       what a frame costs in the states people keep a 300,000-row list in (filtered, rows
                                    hidden, frozen, grouped, the page views, a selection of 100,000 areas, a dialog
@@ -147,6 +149,8 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
     par.append(("window_day", py + [os.path.join(ROOT, "scripts", "window_day.py"), "--exe", EXE], ROOT))
     # what an operation leaves behind when it is done hundreds of times (memory, handles, threads)
     par.append(("leak_check", py + [os.path.join(ROOT, "scripts", "leak_check.py"), "--exe", EXE], ROOT))
+    # what is drawn from data of awkward shapes (the 300,000 rows are for a run by hand: 15 minutes more)
+    par.append(("shape_check", py + [os.path.join(ROOT, "scripts", "shape_check.py"), "--exe", EXE, "--rows", "1,2,3000"], ROOT))
     after = [("feature:coverage", py + [os.path.join(ROOT, "scripts", "feature_check.py"), "--exe", EXE, "--coverage-from",
                                         ",".join(f"{cov}{k}.txt" for k in range(FEATURE_SHARDS))], ROOT),
              ("trader_session", py + [os.path.join(ROOT, "scripts", "trader_session.py"), "--exe", EXE], ROOT),

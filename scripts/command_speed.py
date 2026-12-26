@@ -2,14 +2,16 @@
 r"""Every command on a long list: which ones make a person wait (docs/random-testing.md).
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\command_speed.py [--rows 300000] [--shape list|table] [--limit 3]
-        [--only Sort,Subtotal] [--tab Home] [--shard 0/4] [--exe path] [--list]
+        [--memory 300] [--only Sort,Subtotal] [--tab Home] [--shard 0/4] [--exe path] [--list]
 
 A command that goes through its cells or its groups one at a time is quick on the forty rows it was written on and
 takes half a minute on the list a person has. Every command YCGrid has (one of each family: the first chart type, the
 first paper size) is run as its button runs it, on a list of --rows rows: with a cell of it selected, then a column of
 it, then the whole list. A dialog or a menu it opens is closed with Escape, and what it changed is taken back with Undo.
 The command, or its Undo, fails when it takes more than --limit seconds, when YCGrid ends, or when it doesn't answer.
-A command that can't be taken back (a new sheet, a view) gets a new YCGrid and a new list after it.
+A command that can't be taken back (a new sheet, a view) gets a new YCGrid and a new list after it. A command after
+which YCGrid holds --memory MB more than before it, Undo done, is named too (not a failure: what holds it is looked at
+by hand).
 
 It says how long, not whether the result is right: basics.py --commands checks that on small sheets.
 """
@@ -78,6 +80,9 @@ class Run:
     def made(self) -> int:
         return int(self.c.request("ui.state", {})["undo"]["made"])
 
+    def memory(self) -> float:
+        return float(self.c.request("perf.stats", {}).get("private_mb", 0))
+
     def mark(self):
         """What must be there again after the Undo: a few cells of the list's two ends, its size and its sheet."""
         from yc import excel as X
@@ -90,6 +95,7 @@ class Run:
         name = f"{cid} on {where}"
         try:
             self.inp(f"g:{sel}|w:2")
+            held = self.memory()
             before, t = self.made(), time.time()
             self.inp(f"x:{cid}|w:6|k:Escape|w:2|k:Escape|w:2")
             self.settle()
@@ -101,6 +107,9 @@ class Run:
                 self.settle()
                 back = time.time() - t
             same = self.mark() == self.first
+            more = self.memory() - held
+            if more > self.a.memory:
+                print(f"  more {name:55s} {more:6.0f} MB held after it ({held + more:.0f} MB in all)", flush=True)
         except Exception as e:  # noqa: BLE001
             ended = self.p.poll() is not None
             self.bad.append(name)
@@ -152,6 +161,7 @@ def main() -> int:
     ap.add_argument("--rows", type=int, default=300000)
     ap.add_argument("--shape", choices=["list", "table"], default="list")
     ap.add_argument("--limit", type=float, default=3, help="seconds a command or its Undo may take")
+    ap.add_argument("--memory", type=float, default=300, help="MB more held after a command and its Undo that are worth a line")
     ap.add_argument("--only", default="", help="commands whose id holds one of these, comma separated")
     ap.add_argument("--tab", default="", help="the commands of one ribbon tab (its English name)")
     ap.add_argument("--shard", default="", help="k/n: every n-th command from the k-th")
