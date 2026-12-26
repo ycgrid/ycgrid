@@ -154,7 +154,9 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
     after = [("feature:coverage", py + [os.path.join(ROOT, "scripts", "feature_check.py"), "--exe", EXE, "--coverage-from",
                                         ",".join(f"{cov}{k}.txt" for k in range(FEATURE_SHARDS))], ROOT),
              ("trader_session", py + [os.path.join(ROOT, "scripts", "trader_session.py"), "--exe", EXE], ROOT),
-             ("frame_cost", py + [os.path.join(ROOT, "scripts", "frame_cost.py"), "--exe", EXE], ROOT)]
+             ("frame_cost", py + [os.path.join(ROOT, "scripts", "frame_cost.py"), "--exe", EXE], ROOT),
+             # the object model's calls on the rows a filter shows of a long list (the other states by hand: 5 minutes more)
+             ("macro_speed", py + [os.path.join(ROOT, "scripts", "macro_speed.py"), "--exe", EXE, "--state", "filtered"], ROOT)]
     return par, after
 
 

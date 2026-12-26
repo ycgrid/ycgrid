@@ -2,13 +2,16 @@
 r"""Every command on a long list: which ones make a person wait (docs/random-testing.md).
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\command_speed.py [--rows 300000] [--shape list|table] [--limit 3]
-        [--memory 300] [--only Sort,Subtotal] [--where list,block] [--tab Home] [--shard 0/4] [--exe path] [--list]
+        [--memory 300] [--only Sort,Subtotal] [--where list,block] [--accept] [--filtered] [--kept] [--tab Home]
+        [--shard 0/4] [--exe path] [--list]
 
 A command that goes through its cells or its groups one at a time is quick on the forty rows it was written on and
 takes half a minute on the list a person has. Every command YCGrid has (one of each family: the first chart type, the
 first paper size) is run as its button runs it, on a list of --rows rows: with a cell of it selected, a column of it,
 the whole list, 200 rows of it, 200 whole rows and two whole columns (--where). A dialog or a menu it opens is closed
-with Escape, and what it changed is taken back with Undo.
+with Escape, and what it changed is taken back with Undo. --accept presses Enter in what it opens instead (a dialog's
+OK with what it proposes: the work behind Sort, Subtotal or Remove Duplicates), --filtered runs it all on the rows a
+filter shows (a run of shown rows for every two or three rows: what goes a run at a time shows here).
 The command, or its Undo, fails when it takes more than --limit seconds, when YCGrid ends, or when it doesn't answer.
 A command that can't be taken back (a new sheet, a view) gets a new YCGrid and a new list after it. A command after
 which YCGrid holds --memory MB more than before it, Undo done, is named too (not a failure: what holds it is looked at
@@ -56,6 +59,8 @@ class Run:
             w.ListObjects.Add(1, w.Range(f"A1:G{n + 1}"), XlListObjectHasHeaders=1)
         w.Range(f"F2:F{n + 1}").Formula = "=[@Qty]*[@Price]" if self.a.shape == "table" else "=D2*E2"
         w.Range("I1").Formula = f"=SUM(F2:F{n + 1})"
+        if self.a.filtered:
+            w.Range(f"A1:G{n + 1}").AutoFilter(3, "Buy")
         self.w = w
         self.settle()
         self.first = self.mark()
@@ -92,7 +97,8 @@ class Run:
         table = self.w.ListObjects(1).Range.Address if self.a.shape == "table" and self.w.ListObjects.Count else ""
         return {"sheets": X.Worksheets.Count, "sheet": X.ActiveSheet.Name, "used range": self.w.UsedRange.Address, "first rows": repr(self.w.Range("A1:G3").Value),
                 "last rows": repr(self.w.Range(f"A{n}:G{n + 1}").Value), "hidden rows": bool(self.w.Rows(5).Hidden), "view": int(X.ActiveWindow.View),
-                "table": table, "tables": self.w.ListObjects.Count, "charts": self.w.ChartObjects().Count}
+                "table": table, "tables": self.w.ListObjects.Count, "charts": self.w.ChartObjects().Count,
+                "protected": bool(self.w.ProtectContents), "filter": bool(self.w.AutoFilterMode)}
 
     def one(self, cid: str, where: str, sel: str):
         name = f"{cid} on {where}"
@@ -100,7 +106,7 @@ class Run:
             self.inp(f"g:{sel}|w:2")
             held = self.memory()
             before, t = self.made(), time.time()
-            self.inp(f"x:{cid}|w:6|k:Escape|w:2|k:Escape|w:2")
+            self.inp(f"x:{cid}|w:6|{'k:Enter|w:6|' if self.a.accept else ''}k:Escape|w:2|k:Escape|w:2")
             self.settle()
             took = time.time() - t
             steps, back = self.made() - before, 0.0
@@ -150,7 +156,8 @@ class Run:
         places = {"cell": ("a cell", "D5"), "column": ("a column of the list", f"D2:D{last}"), "list": ("the list", f"A1:G{last}"),
                   "block": ("200 rows of the list", "A50:G249"), "rows": ("200 whole rows", "50:249"), "columns": ("two whole columns", "D:E")}
         places = [places[k] for k in self.a.where]
-        print(f"command_speed: {len(ids)} commands on a {self.a.shape} of {self.a.rows} rows, {len(places)} selections each", flush=True)
+        print(f"command_speed: {len(ids)} commands on a {'filtered ' if self.a.filtered else ''}{self.a.shape} of {self.a.rows} rows, {len(places)} selections each"
+              f"{', Enter in what each opens' if self.a.accept else ''}", flush=True)
         t0 = time.time()
         try:
             for where, sel in places:
@@ -172,6 +179,8 @@ def main() -> int:
     ap.add_argument("--memory", type=float, default=300, help="MB more held after a command and its Undo that are worth a line")
     ap.add_argument("--only", default="", help="commands whose id holds one of these, comma separated")
     ap.add_argument("--kept", action="store_true", help="name what each command leaves changed after its Undo (a new list follows it)")
+    ap.add_argument("--accept", action="store_true", help="Enter in the dialog or menu a command opens, before the Escapes")
+    ap.add_argument("--filtered", action="store_true", help="the list filtered on its Side column: a run of shown rows every few rows")
     ap.add_argument("--where", default="cell,column,list,block,rows,columns",
                     help="the selections each command is run with: cell, column, list, block (200 rows of the list), rows, columns")
     ap.add_argument("--tab", default="", help="the commands of one ribbon tab (its English name)")
