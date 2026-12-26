@@ -31,7 +31,8 @@ Jobs:
                                    resized, its display device taken away
 - trader_session                   timed (frozen screens, lost clicks): runs alone at the end, after the others
 - frame_cost                       what a frame costs in the states people keep a 300,000-row list in (filtered, rows
-                                   hidden, frozen, grouped, the page views, a selection of 100,000 areas...): timed too
+                                   hidden, frozen, grouped, the page views, a selection of 100,000 areas, a dialog
+                                   open over it...): timed too
 - chaos:<seed>                     --chaos: every seed of scripts\chaos_seeds.txt on the debug build (dist_debug)
 Each job gets its own TEMP folder (hidden instances put their unsaved projects there), and its own log:
 %TEMP%\yc_check_<job>.txt. Exit code 1 when a job failed; the summary names the failed jobs and their logs.

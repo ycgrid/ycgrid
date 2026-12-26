@@ -2,7 +2,7 @@
 r"""What a frame costs in the states people keep their sheets in (docs/random-testing.md).
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\frame_cost.py [--rows 300000] [--only filtered,frozen] [--limit 8]
-        [--hitch 150] [--exe path] [--against older\ycgrid.exe] [--list]
+        [--hitch 150] [--exe path] [--against older\ycgrid.exe] [--shots folder] [--list]
 
 A freeze is one long wait, and every other tool looks for it. This one looks for the other kind of slow: a sheet in a
 state where every frame does work that grows with the sheet (a walk over its hidden rows, its rules, its merged cells),
@@ -251,6 +251,59 @@ def st_pivot(w, n, X):
     return "J6", False
 
 
+# With a dialog, a menu or a pane open over the list. The third item says how it is opened, after the list is made: keys,
+# or ("click", a button's label). The window then stands still, and the mouse and the wheel go over what is open.
+
+
+def st_open_find_all(w, n, X):  # Find All's list of 6,000 cells found
+    _list(w, n)
+    return "A1", True, ["x:Find|w:6|t:S3|w:3", ("click", "Find All"), "w:10"]
+
+
+def st_open_filter_menu(w, n, X):  # the filter's menu on a column where every entry is another
+    _list(w, n)
+    w.Range(f"G2:G{n + 1}").Value = [[f"note {i}"] for i in range(n)]
+    w.Range(f"A1:G{n + 1}").AutoFilter()
+    return "G1", True, ["g:G1|w:2|k:a-Down|w:10"]
+
+
+def st_open_names(w, n, X):  # the Name Manager with 1,500 names
+    _list(w, n)
+    for k in range(1500):
+        X.ActiveWorkbook.Names.Add(f"Name_{k:04d}", f"='{w.Name}'!$D${k + 2}:$E${k + 40}")
+    return "B4", True, ["x:NameManager|w:10"]
+
+
+def st_open_rules(w, n, X):  # the rules manager with 150 conditional formats
+    _list(w, n)
+    for k in range(150):
+        w.Range(f"D{2 + k * 1000}:D{1001 + k * 1000}").FormatConditions.Add(X.xlCellValue, X.xlGreater, f"={k}").Font.Bold = True
+    return "D4", True, ["x:CfManageRules|w:10"]
+
+
+def st_open_sort(w, n, X):
+    _list(w, n)
+    return "B4", True, ["g:B4|w:2|x:CustomSort|w:10"]
+
+
+def st_open_selection_pane(w, n, X):  # the Selection Pane beside 300 shapes
+    _list(w, n)
+    for k in range(300):
+        w.Shapes.AddShape(1, 600 + 60 * (k % 10), 20 + 40 * (k // 10), 50, 30)
+    return "B4", True, ["x:SelectionPane|w:10"]
+
+
+def st_open_list_choices(w, n, X):  # the choices of a list validation that reads the whole column
+    _list(w, n)
+    w.Range("I2").Validation.Add(X.xlValidateList, X.xlValidAlertStop, X.xlBetween, f"=$B$2:$B${n + 1}")
+    return "I2", True, ["g:I2|w:2|k:a-Down|w:10"]
+
+
+def st_open_functions(w, n, X):  # a formula being typed: the list of functions, then pointing at the whole column
+    _list(w, n)
+    return "I2", True, [f"g:I2|w:2|t:=S|w:6|t:UM(D2:D{n + 1}|w:6"]
+
+
 STATES = {
     "empty": st_empty, "list": st_list, "filtered_few": st_filtered_few, "filtered_runs": st_filtered_runs,
     "hidden_to_end": st_hidden_to_end, "hidden_runs": st_hidden_runs, "frozen": st_frozen, "split": st_split,
@@ -259,7 +312,10 @@ STATES = {
     "areas_shown": st_areas_shown, "chart_long": st_chart_long, "charts_many": st_charts_many, "validation": st_validation,
     "show_formulas": st_show_formulas, "page_breaks": st_page_breaks, "page_layout": st_page_layout,
     "sheets_many": st_sheets_many, "spill": st_spill, "wide": st_wide, "overflow": st_overflow, "links": st_links,
-    "shapes": st_shapes, "pivot": st_pivot,
+    "shapes": st_shapes, "pivot": st_pivot, "open_find_all": st_open_find_all, "open_filter_menu": st_open_filter_menu,
+    "open_names": st_open_names, "open_rules": st_open_rules, "open_sort": st_open_sort,
+    "open_selection_pane": st_open_selection_pane, "open_list_choices": st_open_list_choices,
+    "open_functions": st_open_functions,
 }
 
 # ---------------------------------------------------------------------------
@@ -290,7 +346,7 @@ class Problem(Exception):
     pass
 
 
-def measure(exe, name, rows, only_motions):
+def measure(exe, name, rows, only_motions, shots=""):
     """One state in a YCGrid of its own: {motion: (average ms, longest ms, frames)}, and how long the state took to make."""
     import yc
     from yc import excel as X
@@ -305,15 +361,27 @@ def measure(exe, name, rows, only_motions):
             if not done.get("done", True):
                 raise Problem(f"the keys didn't finish in {seconds} s: {script[:60]}")
 
+        def click(label):
+            for _ in range(4):
+                for it in ui.items():
+                    if it.get("label") == label and it.get("rect") and not it.get("disabled"):
+                        q = it["rect"]
+                        inp(f"c:{int((q[0] + q[2]) / 2)},{int((q[1] + q[3]) / 2)}|w:6")
+                        return
+                inp("w:3")
+            raise Problem(f"no button {label!r} on the screen")
+
         w = X.Worksheets(1)
         t0 = time.monotonic()
-        at, keep = STATES[name](w, rows, X)
+        at, keep, *more = STATES[name](w, rows, X)
         w.Range("A1").Value2  # answered once the engine has done it all
         made = time.monotonic() - t0
         if not keep:
             inp(f"g:{at or 'A5'}|w:4")
+        for step in more[0] if more else []:
+            click(step[1]) if isinstance(step, tuple) else inp(step)
         inp("w:6")  # what a state draws once (a chart's first frame, a layout) isn't what every frame costs
-        r = ui.cell_rect(at or "A5") if not keep else ui.cell_rect("C12")
+        r = ui.cell_rect("C12") if keep and not more else ui.cell_rect(at or "A5") if not keep else [700, 420, 760, 460]
         x, y = int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)
         out = {}
         for motion, selects, script in MOTIONS:
@@ -326,6 +394,8 @@ def measure(exe, name, rows, only_motions):
             each = c.request("perf.stats", {"last": max(1, frames), "each": True})["frame_cpu_each_ms"]
             each = sorted(each)[:max(1, len(each) - OWN_FRAMES)]
             out[motion] = (sum(each) / len(each), each[-1], frames)
+        if shots:
+            ui.screenshot(os.path.join(shots, name + ".png"))
         return out, made
     finally:
         p.terminate()
@@ -344,6 +414,7 @@ def main() -> int:
     ap.add_argument("--hitch", type=float, default=150, help="ms one frame may take")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     ap.add_argument("--against", default="", help="another ycgrid.exe, measured beside it")
+    ap.add_argument("--shots", default="", help="a folder for a picture of each state as it was measured")
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
     if a.list:
@@ -364,7 +435,7 @@ def main() -> int:
         runs = []
         for exe in [a.exe] + ([os.path.abspath(a.against)] if a.against else []):
             try:
-                runs.append(measure(exe, name, a.rows, motions))
+                runs.append(measure(exe, name, a.rows, motions, os.path.abspath(a.shots) if a.shots and exe == a.exe else ""))
             except Exception as e:  # noqa: BLE001
                 runs.append(None)
                 bad.append(f"{name}: stopped")

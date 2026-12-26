@@ -35,8 +35,15 @@ namespace yc::app {
 using engine::Document;
 
 namespace {
+// the cells every merged cell of the sheet lies in (nothing when it has none): an area outside them touches none
+Rect MergesBounds(const model::Sheet& sh) {
+  Rect all{UINT32_MAX, UINT32_MAX, 0, 0};
+  for (const Rect& m : *sh.merges) all = Rect{std::min(all.r0, m.r0), std::min(all.c0, m.c0), std::max(all.r1, m.r1), std::max(all.c1, m.c1)};
+  return all;
+}
+
 // one area of the selection as the commands take it
-Rect AreaAsTaken(const model::Sheet& sh, const render::Selection& sel, Rect a) {
+Rect AreaAsTaken(const model::Sheet& sh, const render::Selection& sel, Rect a, const Rect& merged) {
   if (sel.mode == render::SelectMode::Rows || sel.mode == render::SelectMode::All) {
     a.c0 = 0;
     a.c1 = sh.col_limit - 1;
@@ -49,7 +56,7 @@ Rect AreaAsTaken(const model::Sheet& sh, const render::Selection& sel, Rect a) {
   // clicks 2026-12-01: Delete over row 4 that cuts B3:C4 merged is refused, Ctrl+B formats row 4 alone; grown to rows
   // 3:4, Delete cleared rows nobody selected)
   const bool lines = (a.c0 == 0 && a.c1 >= sh.col_limit - 1) || (a.r0 == 0 && a.r1 >= sh.row_limit - 1);
-  const bool grows = !lines && !sh.merges->empty() && !sel.AsIs(a);
+  const bool grows = !lines && a.Intersects(merged) && !sel.AsIs(a);
   for (bool changed = grows; changed;) {
     changed = false;
     for (const Rect& m : *sh.merges) {
@@ -69,7 +76,8 @@ std::vector<Rect> SelAreas(AppState& s) {
   if (!sh) return out;
   const auto& sel = s.FocusView().sel;
   out.reserve(sel.areas.size());
-  for (const Rect& a : sel.areas) out.push_back(AreaAsTaken(*sh, sel, a));
+  const Rect merged = MergesBounds(*sh);
+  for (const Rect& a : sel.areas) out.push_back(AreaAsTaken(*sh, sel, a, merged));
   return out;
 }
 
@@ -77,7 +85,7 @@ std::vector<Rect> SelAreas(AppState& s) {
 Rect SelRect(AppState& s) {
   const model::Sheet* sh = s.FocusSheet();
   const auto& sel = s.FocusView().sel;
-  return !sh || sel.areas.empty() ? Rect{} : AreaAsTaken(*sh, sel, sel.areas.back());
+  return !sh || sel.areas.empty() ? Rect{} : AreaAsTaken(*sh, sel, sel.areas.back(), MergesBounds(*sh));
 }
 
 Rect SelRectOrCell(AppState& s) {

@@ -1202,13 +1202,15 @@ void DrawStatusBar(const ImRect& r, double last_frame_ms) {
     static struct {
       uint32_t sheet = 0, win = 0;
       render::SelectMode mode = render::SelectMode::Cells;
-      const void* merges = nullptr;
+      uint64_t merges = 0;
       std::vector<Rect> raw, as_is, areas;
     } held;
     const render::Selection& fsel = g_app.FocusView().sel;
-    if (held.sheet != g_app.focus_sheet || held.win != g_app.focus_win || held.mode != fsel.mode || held.merges != &*sh->merges ||
+    // (a sheet with merged cells: with every snapshot, the areas take the merged cells they touch)
+    const uint64_t merges = sh->merges->empty() ? 0 : g_app.snap->version;
+    if (held.sheet != g_app.focus_sheet || held.win != g_app.focus_win || held.mode != fsel.mode || held.merges != merges ||
         held.raw != fsel.areas || held.as_is != fsel.as_is) {
-      held.sheet = g_app.focus_sheet, held.win = g_app.focus_win, held.mode = fsel.mode, held.merges = &*sh->merges;
+      held.sheet = g_app.focus_sheet, held.win = g_app.focus_win, held.mode = fsel.mode, held.merges = merges;
       held.raw = fsel.areas, held.as_is = fsel.as_is;
       held.areas = app::SelAreas(g_app);
     }

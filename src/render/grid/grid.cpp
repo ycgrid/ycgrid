@@ -1752,9 +1752,21 @@ void SetAreasActiveFirst(Selection& sel, std::vector<Rect> areas) {
   sel.mode = SelectMode::Cells;
 }
 
+namespace {
+// the cells every merged cell of the sheet lies in: an area outside them touches none (asked before the merged cells
+// are gone through for each of a selection's areas, 100,000 of them when a filter's shown cells are selected)
+Rect MergesBounds(const model::Sheet& sheet) {
+  Rect all{UINT32_MAX, UINT32_MAX, 0, 0};
+  for (const Rect& m : *sheet.merges) all = Rect{std::min(all.r0, m.r0), std::min(all.c0, m.c0), std::max(all.r1, m.r1), std::max(all.c1, m.c1)};
+  return all;
+}
+}  // namespace
+
 void GrowSelectionOverMerges(Selection& sel, const model::Sheet& sheet) {
   if (sel.mode != SelectMode::Cells || sheet.merges->empty()) return;
+  const Rect bounds = MergesBounds(sheet);
   auto grow = [&](Rect& a) {
+    if (!a.Intersects(bounds)) return;
     if ((a.r0 == 0 && a.r1 >= sheet.row_limit - 1) || (a.c0 == 0 && a.c1 >= sheet.col_limit - 1)) return;  // (whole lines stay as they are)
     if (sel.AsIs(a)) return;
     for (bool changed = true; changed;) {
@@ -2566,7 +2578,9 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   }
 
   // ---- Selection (expanded to fully contain intersecting merged areas) ----
+  const Rect merges_bounds = sheet.merges->empty() ? Rect{UINT32_MAX, UINT32_MAX, 0, 0} : MergesBounds(sheet);
   auto expand_merges = [&](Rect s) {
+    if (sheet.merges->empty() || !s.Intersects(merges_bounds)) return s;
     for (bool changed = true; changed;) {
       changed = false;
       for (const Rect& m : *sheet.merges) {

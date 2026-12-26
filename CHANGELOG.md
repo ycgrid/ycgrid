@@ -66,6 +66,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   window: every frame the chart was on screen took 40 s or more. The 3-D charts, the funnel and the surface of more
   than 2,000 rows are drawn from the largest values of each group of rows, where they took every so-manieth row: a
   list that comes back to zero at regular rows (every 50th of 300,000) was drawn as a flat line.
+- The Name Manager of a workbook with many names works out the rows its list shows, not all of them in every frame
+  (1,500 names: 10 ms a frame, 1 ms now).
 - The cells a filter shows on a long list, selected with Alt+; (Go To Special > Visible cells only), no longer slow the
   window down: every frame copied the selection's areas several times and looked through them for each row and column
   on screen, 10 to 16 ms a frame with 120,000 areas, 3 ms now. Page Break Preview of a long list draws the page breaks
