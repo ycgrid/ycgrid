@@ -1663,9 +1663,16 @@ void BuildFrame(double last_frame_ms) {
   if (!g_pending_open.empty()) {
     const std::wstring f = g_pending_open;
     g_pending_open.clear();
-    // a file sent by Explorer or dropped: its own window when this one holds a workbook (like Excel)
-    if (app::WorkbookInUse(g_app)) app::OpenInNewWindow(f);
-    else if (app::ConfirmDiscard(g_app)) app::OpenWorkbook(g_app, f);
+    // a file sent by Explorer or dropped: its own window when this one holds a workbook (like Excel). The workbook this
+    // window holds is here already and the window has come to the front: a double-click on it opened a second window on
+    // the same file, and the one saved last silently took the other's work
+    std::error_code ec;
+    if (!g_app.file_path.empty() && std::filesystem::equivalent(g_app.file_path, f, ec)) {
+    } else if (app::WorkbookInUse(g_app)) {
+      app::OpenInNewWindow(f);
+    } else if (app::ConfirmDiscard(g_app)) {
+      app::OpenWorkbook(g_app, f);
+    }
   }
   if (g_app.python) g_app.python->ProcessUiQueue();
   if (auto cur = g_app.engine->Current(); cur != g_app.snap) {
@@ -3207,6 +3214,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   }
   g_app.file_path = file;
   g_app.app_dir = file.empty() ? app::shell::ExeDir() : app::shell::ParentDir(file);
+  // a person opens a workbook that another window holds (opened there from File > Open, so the folder's own YCGrid, asked
+  // next, doesn't know of it): that window comes to the front, as OpenInNewWindow has it for a window's own File > Open
+  if (g_args.frames == 0 && !g_args.new_window && !g_args.hidden && !file.empty() && app::ActivateWindowWithFile(file)) return 0;
   if (g_args.frames == 0 && !g_args.new_window && !g_args.hidden && app::shell::ForwardToRunningInstance(g_app.app_dir, file)) return 0;
 
   ImGui_ImplWin32_EnableDpiAwareness();
