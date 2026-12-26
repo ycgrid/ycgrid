@@ -1020,6 +1020,8 @@ class Document : public formula::SheetResolver {
   uint64_t CopyCellCount(uint32_t sheet, const Rect& rect) const;
   // a copy of the rows a filter shows (FilterShownRuns), one under the other: pasted as one block, as in Excel
   ClipData CopyShown(uint32_t sheet, const Rect& rect) const;
+  // a person's cut: as Copy, whole rows and columns cut to the cells they hold now (CutToUsed), as CopyShown's are
+  ClipData CopyCut(uint32_t sheet, const Rect& rect) const;
   // rows of the same columns copied as one block, closed up (Range.Copy of several areas): formulas as their values
   ClipData CopyRuns(uint32_t sheet, const std::vector<Rect>& runs) const;
   // Fill Down over a filtered list: the first row it shows goes into the other rows it shows, the hidden ones keep
@@ -1479,12 +1481,6 @@ class Document : public formula::SheetResolver {
 
   // ---- Change tracking (for OnChange, snapshots, charts) ----
   std::vector<CellChange> TakeChanges();
-  // The used range worked out again where a change left its last row or column without a cell (asked before each
-  // snapshot, of the changes it holds). Sheet::used only grows as cells are written: a cell typed far to the right by
-  // mistake and cleared left every whole row 16,384 cells wide for what copies, charts or fills them. The corner it
-  // had stays the sheet's last cell (Sheet::emptied_last_row), as Excel's does until its used range is worked out
-  // again: Ctrl+End goes where it went.
-  void SettleUsedRanges(const std::vector<CellChange>& changes);
   // sheets whose formulas were calculated, and sheets added (AddSheet), since the last call: Worksheet_Calculate and
   // Workbook_NewSheet. Copies and loaded workbooks don't count as added, as in Excel.
   void TakeSheetEvents(std::vector<uint32_t>* calculated, std::vector<uint32_t>* added) {
@@ -1739,6 +1735,8 @@ class Document : public formula::SheetResolver {
   // Excel refuses an insertion that would push nonblank cells off the sheet ("To prevent possible loss of data...")
   bool RefuseOffSheet(uint32_t sheet, bool rows, uint32_t count, const Rect* band);
   bool block_off_sheet_ = false;
+  // a person's copy (CopyShown, CopyCut): the cells its whole rows and columns hold now, which CopyFrom cuts them to
+  mutable const Rect* copy_bound_ = nullptr;
   bool block_too_large_ = false;
   bool merges_cleared_ = false;  // PasteRepeated took the merged areas under all its tiles out already
   bool table_column_insert_ = false;  // TableInsertColumn: the table's own filter doesn't refuse its column

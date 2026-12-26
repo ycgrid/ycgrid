@@ -158,11 +158,6 @@ class Sheet {
   // xlCellTypeLastCell and UsedRange, macro_diff seed 607). Not saved: Excel drops it on a save too
   core::Rect fill_record{};
   bool has_fill_record = false;
-  // the last row and column the used range reached before the cells at its edge were emptied, -1 for none: Ctrl+End and
-  // the last cell still go as far, as Excel's do until its used range is worked out again, while `used`, which commands
-  // cut whole rows and columns to, is the cells' own again (Document::SettleUsedRanges). Dropped where `used` is worked
-  // out for other reasons; not saved
-  int64_t emptied_last_row = -1, emptied_last_col = -1;
 
   TileDir<ValueTile> values;
   TileDir<MetaTile> meta;

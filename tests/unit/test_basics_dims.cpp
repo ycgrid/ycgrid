@@ -3000,21 +3000,23 @@ TEST_CASE("Subtotal over a list nobody sorted, a total under every row, takes a 
   CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(6));
 }
 
-TEST_CASE("A cell typed far away and cleared leaves whole rows and columns as large as the data") {
-  // the used range only grew: a cell typed in XFD3 by mistake and cleared left every whole row 16,384 cells wide for
-  // what copies, charts or fills them. 200 rows copied held 500 MB, 5,000 were refused as too large
+TEST_CASE("A cell typed far away and cleared leaves whole rows and columns as large as the data for what copies them") {
+  // the used range only grows, and keeps what Excel's last cell keeps: a cell typed in XFD3 by mistake and cleared left
+  // every whole row 16,384 cells wide for what copies, charts or fills it. 200 rows copied held 500 MB, 5,000 were
+  // refused as too large
   using yc::core::CellPos;
   for (const int how : {0, 1, 2}) {  // cleared, taken back with Undo, typed far down
     yctest::Doc t;
     const uint32_t sh = t.sheet();
-    for (const char* a : {"A1", "B2", "C5"}) REQUIRE(t.Set(a, "7"));
-    t.d.TakeChanges();
+    std::vector<yc::core::Value> v;
+    for (uint32_t r = 0; r < 300; ++r) {
+      for (uint32_t c = 0; c < 3; ++c) v.push_back(yc::core::Value::Number(r * 3 + c));
+    }
+    t.d.SetValues(sh, Rect{0, 0, 299, 2}, v);
     const uint32_t far_r = how == 2 ? 1048575 : 2, far_c = how == 2 ? 1 : yc::core::kMaxCols - 1;
     t.d.Begin("Typing");
     REQUIRE(t.d.SetInput(sh, far_r, far_c, "x"));
     t.d.Commit();
-    t.d.TakeChanges();
-    CHECK(t.d.S(sh)->used == Rect{0, 0, std::max<uint32_t>(4, far_r), std::max<uint32_t>(2, far_c)});
     if (how == 1) {
       REQUIRE(t.d.Undo());
     } else {
@@ -3022,22 +3024,26 @@ TEST_CASE("A cell typed far away and cleared leaves whole rows and columns as la
       t.d.ClearContents(sh, Rect::Cell(far_r, far_c));
       t.d.Commit();
     }
-    t.d.TakeChanges();  // (as before each snapshot)
     INFO("case " << how);
-    CHECK(t.d.S(sh)->used == Rect{0, 0, 4, 2});
-    const auto rows = t.d.Copy(sh, Rect{1, 0, 3, yc::core::kMaxCols - 1});
+    const Rect used{0, 0, std::max<uint32_t>(299, far_r), std::max<uint32_t>(2, far_c)};
+    CHECK(t.d.S(sh)->used == used);  // as Excel's last cell: Ctrl+End goes as far, and a filter's list reads it
+    CHECK(yc::engine::LastCell(*t.d.S(sh)) == CellPos{used.r1, used.c1});
+    const Rect whole_rows{49, 0, 248, yc::core::kMaxCols - 1}, whole_cols{0, 0, t.d.S(sh)->row_limit - 1, 1};
+    const auto rows = t.d.CopyShown(sh, whole_rows);  // a person's copy of 200 whole rows
+    CHECK(rows.rows == 200);
     CHECK(rows.cols == 3);
-    const auto cols = t.d.Copy(sh, Rect{0, 0, t.d.S(sh)->row_limit - 1, 1});
-    CHECK(cols.rows == 5);
-    // Ctrl+End still goes as far as that cell, as Excel's does until the used range is read
-    CHECK(yc::engine::LastCell(*t.d.S(sh)) == CellPos{std::max<uint32_t>(4, far_r), std::max<uint32_t>(2, far_c)});
-    // a cell at the edge that still holds something keeps it, and typing there again grows it
-    REQUIRE(t.Set("E9", "1"));
-    t.d.Begin("Clear");
-    t.d.ClearContents(sh, Rect::Cell(8, 3));  // D9: empty, in the last row
-    t.d.Commit();
-    t.d.TakeChanges();
-    CHECK(t.d.S(sh)->used == Rect{0, 0, 8, 4});
+    CHECK(rows.cut_down);  // still whole rows for a paste
+    const auto cols = t.d.CopyCut(sh, whole_cols);  // and a cut of two whole columns
+    CHECK(cols.rows == 300);
+    CHECK(cols.cols == 2);
+    CHECK(t.d.CopyCellCount(sh, whole_rows) == 600);
+    // the engine's own copies (a sort, a fill) are cut as they were: what calls them counts on it
+    CHECK(t.d.Copy(sh, whole_rows).cols == used.c1 + 1);
+    CHECK(yc::engine::CutToUsed(*t.d.S(sh), Rect{0, 0, t.d.S(sh)->row_limit - 1, yc::core::kMaxCols - 1}) == Rect{0, 0, 299, 2});
+    // a few rows stay as the used range has them (nothing to gain), and a cell that holds something is always inside
+    CHECK(yc::engine::CutToUsed(*t.d.S(sh), Rect{1, 0, 3, yc::core::kMaxCols - 1}) == Rect{1, 0, 3, used.c1});
+    REQUIRE(t.Set("XFD250", "end"));
+    CHECK(t.d.CopyShown(sh, Rect{49, 0, 249, yc::core::kMaxCols - 1}).cols == yc::core::kMaxCols);
   }
 }
 

@@ -406,6 +406,12 @@ class LongListTest(unittest.TestCase):
             # Ctrl+End still goes as far as that cell, as in Excel until the used range is read
             inp("g:A1|k:c-End|w:2")
             self.assertTrue(self.conn.request("ui.state", {})["active_cell"].startswith("XFD"), wrong)
+        # and a chart of whole rows has the columns their cells have (200 rows were 16,384 points wide, 2 GB as a surface)
+        held = self.conn.request("perf.stats", {})["private_mb"]
+        inp("g:50:249|x:InsertChartSurface|w:6")
+        series = self.ws.ChartObjects(1).Chart.SeriesCollection()
+        self.assertEqual([f for f in (series(k).Formula for k in range(1, series.Count + 1)) if "$C$" not in f or "$D$" in f or "$XFD$" in f], [])
+        self.assertLess(self.conn.request("perf.stats", {})["private_mb"] - held, 200)
 
 
 if __name__ == "__main__":

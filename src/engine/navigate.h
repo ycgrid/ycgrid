@@ -67,6 +67,12 @@ bool Has3DRef(std::string_view formula_text, const formula::SheetResolver* sheet
 bool UsedArea(const model::Sheet& s, core::Rect* out, bool records = true);
 // Ctrl+End: bottom-right corner of the used range (the keys' doesn't shrink until the workbook is saved, as Excel's)
 core::CellPos LastCell(const model::Sheet& s);
+// A range cut to the used range for work on its cells (whole rows and columns copied, charted, filled). Sheet::used
+// only grows and keeps what Excel's last cell keeps, so a cell typed in XFD3 by mistake and cleared leaves every whole
+// row 16,384 cells wide: where the cut leaves more than 100,000 cells and the tiles in it could hold a quarter of them
+// at most, it is cut again to the last row and column that hold a value, a formula, a format of their own, a merged
+// cell or a formatted row (200 such rows copied held 500 MB, 5,000 were refused as too large)
+core::Rect CutToUsed(const model::Sheet& s, core::Rect r);
 // what Ctrl+End goes to: the last cell, or the last row and column shown before it when it is hidden (Excel 16, measured by
 // keys 2026-12-02: column D hidden by Ctrl+0, Ctrl+End went to C6)
 core::CellPos LastShownCell(const model::Sheet& s);

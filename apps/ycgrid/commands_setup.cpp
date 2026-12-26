@@ -767,7 +767,7 @@ void RegisterCommands(AppState& s) {
         st.ShowError("YCGrid", TR("The selection is too large to copy the formats of (at most 4,000,000 cells)."));
         return;
       }
-      st.painter = st.engine->Call([&](Document& d) { return d.Copy(sheet, r); });
+      st.painter = st.engine->Call([&](Document& d) { return d.CopyCut(sheet, r); });  // (as it was counted)
       st.format_painter = true;
       st.format_painter_sticky = dbl;
       st.painter_rect = r;

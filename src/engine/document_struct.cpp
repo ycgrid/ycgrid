@@ -1780,7 +1780,6 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     }
   }
   s->ComputeUsedRange();
-  s->emptied_last_row = s->emptied_last_col = -1;  // (the last cell from before cells were emptied goes with it, as it did)
   s = M(sheet);
   if (keep_last && s && last_before.r1 < s->row_limit) {
     const core::Rect corner = core::Rect::Cell(last_before.r1, last_before.c1);

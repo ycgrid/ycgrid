@@ -643,6 +643,35 @@ bool SearchCorner(const model::Sheet& s, core::CellPos* out) {
   return any;
 }
 
+core::Rect CutToUsed(const model::Sheet& s, core::Rect r) {
+  if (!s.has_used) return core::Rect{r.r0, r.c0, r.r0, r.c0};
+  r.r1 = std::max(r.r0, std::min(r.r1, s.used.r1));
+  r.c1 = std::max(r.c0, std::min(r.c1, s.used.c1));
+  if (r.Count() <= 100'000) return r;
+  uint64_t room = 0;  // the cells its tiles that hold something have
+  ForEachTileInRect(s.values, r, [&](uint32_t, uint32_t, const model::ValueTile& t) { room += t.count ? model::kTileCells : 0; });
+  ForEachTileInRect(s.meta, r, [&](uint32_t, uint32_t, const model::MetaTile& t) { room += t.formula_count || t.style_count ? model::kTileCells : 0; });
+  if (room * 4 >= r.Count()) return r;
+  uint32_t r1 = r.r0, c1 = r.c0;
+  ForEachCellInTiles(s.values, r, [](const model::ValueTile& t) { return t.count != 0; }, [&](uint32_t row, uint32_t col, const model::ValueTile& t, uint32_t idx) {
+    if (t.Occupied(idx)) r1 = std::max(r1, row), c1 = std::max(c1, col);
+  });
+  ForEachCellInTiles(s.meta, r, [](const model::MetaTile& t) { return t.formula_count != 0 || t.style_count != 0; },
+                     [&](uint32_t row, uint32_t col, const model::MetaTile& t, uint32_t idx) {
+                       if (t.formula[idx] || t.style[idx]) r1 = std::max(r1, row), c1 = std::max(c1, col);
+                     });
+  for (const core::Rect& m : *s.merges) {
+    if (m.Intersects(r)) r1 = std::max(r1, std::min(m.r1, r.r1)), c1 = std::max(c1, std::min(m.c1, r.c1));
+  }
+  // formatted rows are used as far as the data goes across, as the used range has them (Sheet::ComputeUsedRange)
+  if (const int64_t last = model::Sheet::LastStyledLine(*s.row_styles, s.row_limit, true); last >= static_cast<int64_t>(r.r0)) {
+    r1 = std::max(r1, static_cast<uint32_t>(std::min<int64_t>(last, r.r1)));
+  }
+  r.r1 = r1;
+  r.c1 = c1;
+  return r;
+}
+
 core::CellPos LastCell(const model::Sheet& s) {
   core::CellPos p{0, 0};
   if (s.has_used) p = core::CellPos{s.used.r1, s.used.c1};
@@ -668,9 +697,6 @@ core::CellPos LastCell(const model::Sheet& s) {
     p.row = std::max(p.row, s.fill_record.r1);
     p.col = std::max(p.col, s.fill_record.c1);
   }
-  // and as far as the used range reached before its last cells were emptied (Sheet::emptied_last_row)
-  if (s.emptied_last_row > static_cast<int64_t>(p.row)) p.row = static_cast<uint32_t>(s.emptied_last_row);
-  if (s.emptied_last_col > static_cast<int64_t>(p.col)) p.col = static_cast<uint32_t>(s.emptied_last_col);
   // and as far as the lines a group made records of (rows 5:6 grouped under A1:E6 take it to E7, measured)
   if (s.outline_last_row > static_cast<int64_t>(p.row)) p.row = static_cast<uint32_t>(s.outline_last_row);
   if (s.outline_last_col > static_cast<int64_t>(p.col)) p.col = static_cast<uint32_t>(s.outline_last_col);

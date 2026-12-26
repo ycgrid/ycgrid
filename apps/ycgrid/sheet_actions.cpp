@@ -2234,7 +2234,7 @@ void CopySelection(AppState& s, bool cut, bool wait) {
     const Rect a = areas[0];
     // a filtered list: the rows it shows (Excel); a cut moves all of them
     make = [a, sheet, cut](Document& d) {
-      engine::ClipData out = cut ? d.Copy(sheet, a) : d.CopyShown(sheet, a);
+      engine::ClipData out = cut ? d.CopyCut(sheet, a) : d.CopyShown(sheet, a);
       out.carry_notes = true;
       return out;
     };

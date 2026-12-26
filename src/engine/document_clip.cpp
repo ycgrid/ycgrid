@@ -174,7 +174,7 @@ uint64_t Document::CopyCellCount(uint32_t sheet, const Rect& rect_in) const {
   const Sheet* s = S(sheet);
   if (!s) return 0;
   const bool to_end = rect_in.r1 >= s->row_limit - 1 || rect_in.c1 >= core::kMaxCols - 1 || rect_in.Count() > 4'000'000;
-  return (to_end ? ClampToUsed(*s, rect_in) : rect_in).Count();
+  return (to_end ? CutToUsed(*s, rect_in) : rect_in).Count();  // (a person's copy is asked: as CopyShown cuts it)
 }
 
 std::vector<Rect> CopyParts(const model::Sheet& s, const Rect& r) {
@@ -209,7 +209,11 @@ ClipData Document::CopyFrom(const Sheet& from, uint32_t sheet, const Rect& rect_
   // whole rows / columns (or a huge block) are cut down to the used range; any other block is copied as selected, so
   // its empty cells clear the destination's (Excel: A1:D10 copied pastes 10 x 4 cells wherever the data ends)
   const bool to_end = rect_in.r1 >= s->row_limit - 1 || rect_in.c1 >= core::kMaxCols - 1 || rect_in.Count() > 4'000'000;
-  const Rect rect = to_end ? ClampToUsed(*s, rect_in) : rect_in;
+  Rect rect = to_end ? ClampToUsed(*s, rect_in) : rect_in;
+  if (to_end && copy_bound_) {  // a person's copy: no further than the cells the selection holds now (CopyShown)
+    rect.r1 = std::max(rect.r0, std::min(rect.r1, copy_bound_->r1));
+    rect.c1 = std::max(rect.c0, std::min(rect.c1, copy_bound_->c1));
+  }
   clip.src_sheet = sheet;
   clip.src = rect;
   clip.area = CopyAreaOf(*s, rect_in);
@@ -1417,9 +1421,29 @@ ClipData Document::CopyRuns(uint32_t sheet, const std::vector<Rect>& runs) const
   return out;
 }
 
+ClipData Document::CopyCut(uint32_t sheet, const Rect& rect) const {
+  const Sheet* s = S(sheet);
+  if (!s) return {};
+  const Rect bound = CutToUsed(*s, rect);
+  struct Bound {
+    const Rect*& slot;
+    ~Bound() { slot = nullptr; }
+  } scope{copy_bound_};
+  copy_bound_ = &bound;
+  return Copy(sheet, rect);
+}
+
 ClipData Document::CopyShown(uint32_t sheet, const Rect& rect) const {
   const Sheet* s = S(sheet);
   if (!s) return {};
+  // whole rows and columns go as far as the cells they hold now, the same for every run of shown rows: the used
+  // range's estimate keeps a cell typed far to the right and cleared, and left every row 16,384 cells wide
+  const Rect bound = CutToUsed(*s, rect);
+  struct Bound {
+    const Rect*& slot;
+    ~Bound() { slot = nullptr; }
+  } scope{copy_bound_};
+  copy_bound_ = &bound;
   // a person's copy of a protected sheet's hidden formula takes its value (Excel 16, measured 2026-12-12, finder f26-16:
   // a copy to another sheet gave the pricing formula away); the engine's own copies (a sort, a fill) keep formulas
   auto copy = [&](const Rect& r) {
@@ -3135,8 +3159,8 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
   // whole rows (columns) filled down (right): only the columns (rows) that hold something anywhere have lanes; Copy
   // cut whole rows down to the used range and the lanes past it read outside the copy (a crash, dragging rows 3:4)
   Rect lanes_src = src;
-  if (vertical && src.c1 >= core::kMaxCols - 1) lanes_src.c1 = s0->has_used ? std::min(src.c1, s0->used.c1) : src.c0;
-  if (!vertical && src.r1 >= s0->row_limit - 1) lanes_src.r1 = s0->has_used ? std::min(src.r1, s0->used.r1) : src.r0;
+  if (vertical && src.c1 >= core::kMaxCols - 1) lanes_src.c1 = s0->has_used ? std::min(src.c1, CutToUsed(*s0, src).c1) : src.c0;
+  if (!vertical && src.r1 >= s0->row_limit - 1) lanes_src.r1 = s0->has_used ? std::min(src.r1, CutToUsed(*s0, src).r1) : src.r0;
   if (lanes_src.c1 < lanes_src.c0 || lanes_src.r1 < lanes_src.r0) return;
   const uint32_t lanes = vertical ? static_cast<uint32_t>(lanes_src.Cols()) : static_cast<uint32_t>(lanes_src.Rows());
   const uint32_t n = vertical ? static_cast<uint32_t>(src.Rows()) : static_cast<uint32_t>(src.Cols());
@@ -3710,7 +3734,6 @@ void Document::DropFillRecord(uint32_t sheet) {
   Sheet* ms = M(sheet);
   ms->has_fill_record = false;
   ms->fill_record = Rect{};
-  ms->emptied_last_row = ms->emptied_last_col = -1;
   ms->ComputeUsedRange();  // (the estimate had grown to the record)
 }
 
