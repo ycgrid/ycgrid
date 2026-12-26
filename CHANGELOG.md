@@ -55,6 +55,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - A sheet whose rows are hidden to its end (the rows under a report, hidden so that it ends there) draws and moves as
   fast as any other. Every frame went through the hidden rows one by one: 50 ms a frame for a million of them, where a
   frame takes 1 ms.
+- The outline's level buttons and `Outline.ShowLevels` answer at once on a long list with subtotals. The button that
+  shows the subtotals alone looked through the whole outline once for each of them: 24 s for 300,000 rows under 3,000
+  subtotals, 0.2 s now.
 
 ## 0.18.3 (2026-12-26)
 

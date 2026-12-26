@@ -3000,6 +3000,57 @@ TEST_CASE("Subtotal over a list nobody sorted, a total under every row, takes a 
   CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(6));
 }
 
+TEST_CASE("The outline's level buttons take a long list's subtotals in a moment") {
+  // the button for level 2 after Data > Subtotal: for each subtotal's group, the group around it was looked for again
+  // through the whole outline (24 s for 300,000 rows under 3,000 subtotals)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet(), n = 120000, per = 60, groups = n / per;
+  std::vector<yc::core::Value> v;
+  for (uint32_t r = 0; r <= n; ++r) {
+    v.push_back(r ? yc::core::Value::String("S" + std::to_string((r - 1) / per)) : yc::core::Value::String("Name"));
+    v.push_back(r ? yc::core::Value::Number(r) : yc::core::Value::String("Qty"));
+  }
+  t.d.SetValues(sh, Rect{0, 0, n, 1}, v);
+  std::string err;
+  t.d.Begin("Subtotal");
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, n, 1}, 0, 9, {1}, true, false, true, &err));
+  t.d.Commit();
+  const uint32_t total1 = per + 1, grand = n + groups + 1;  // the first group's total under its 60 rows, the grand total last
+  REQUIRE(t.F(("B" + std::to_string(total1 + 1)).c_str()) == "=SUBTOTAL(9,B2:B61)");
+  auto hidden = [&](uint32_t r) { return t.d.S(sh)->rows->IsHidden(r); };
+  const auto start = std::chrono::steady_clock::now();
+  t.d.Begin("Show Levels");
+  t.d.ShowOutlineLevel(sh, true, 2);
+  t.d.Commit();
+  CHECK(hidden(1));
+  CHECK(hidden(per));
+  CHECK_FALSE(hidden(total1));
+  CHECK(hidden(grand - 2));
+  CHECK_FALSE(hidden(grand - 1));  // the last group's total
+  CHECK_FALSE(hidden(grand));
+  CHECK(t.d.S(sh)->rows->IsCollapsed(total1));
+  t.d.Begin("Show Levels");
+  t.d.ShowOutlineLevel(sh, true, 1);
+  t.d.Commit();
+  CHECK(hidden(total1));
+  CHECK(hidden(grand - 1));
+  CHECK_FALSE(hidden(grand));
+  t.d.Begin("Show Levels");
+  t.d.ShowOutlineLevel(sh, true, 2);
+  t.d.Commit();
+  CHECK(hidden(per));
+  CHECK_FALSE(hidden(total1));
+  t.d.Begin("Show Levels");
+  t.d.ShowOutlineLevel(sh, true, 3);
+  t.d.Commit();
+  CHECK_FALSE(hidden(1));
+  CHECK_FALSE(hidden(total1));
+  CHECK_FALSE(t.d.S(sh)->rows->IsCollapsed(total1));
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(1));  // 3 s before
+  REQUIRE(t.d.Undo());
+  CHECK(hidden(per));
+}
+
 TEST_CASE("A long line keeps every pixel column's first, lowest, highest and last point (feature walk f37-40)") {
   std::mt19937 rng(40);
   std::vector<double> x, y;

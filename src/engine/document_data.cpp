@@ -926,9 +926,16 @@ void Document::ShowOutlineLevel(uint32_t sheet, bool rows, int level) {
   if (!s) return;
   // a group at that level already hidden whole, and ending at the edge of the one around it, keeps what it was
   std::set<uint32_t> shut_before;
+  // (the group around it, found once for all the groups in it: looked for again for each, a long list's 3,000 subtotals
+  // went through its whole outline 3,000 times)
+  uint32_t oa = 1, ob = 0;
   ForEachOutlineGroup(sheet, rows, level, 0, UINT32_MAX - 1, [&](uint32_t a, uint32_t b, int64_t) {
-    uint32_t oa, ob;
-    if (level < 2 || !OutlineBlock(sheet, rows, a, level - 1, &oa, &ob) || ((rows ? s->outline_below : s->outline_right) ? oa != a : ob != b)) return;
+    if (level < 2) return;
+    if ((a < oa || a > ob) && !OutlineBlock(sheet, rows, a, level - 1, &oa, &ob)) {
+      oa = 1, ob = 0;
+      return;
+    }
+    if ((rows ? s->outline_below : s->outline_right) ? oa != a : ob != b) return;
     const auto& d = rows ? *s->rows : *s->cols;
     for (uint64_t i = a; i <= b; ++i) {
       if (!d.IsHidden(static_cast<int64_t>(i))) return;
