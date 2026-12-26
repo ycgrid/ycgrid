@@ -957,6 +957,10 @@ bool SheetRenaming(uint32_t* sheet, char** buf, size_t* cap, bool* focus);
 void SheetRenameResult(AppState& s, bool drawn, bool commit, bool cancel);  // a note is being typed beside its cell (the sheet leaves the keyboard to it)
 void UpdateAutoRecover(AppState& s);  // every frame
 void AutoRecoverOnExit();             // a clean exit removes this session's AutoRecover copy
+// Windows ends the session (a shutdown, a restart for an update, a sign-out) or goes to sleep: unsaved work goes into
+// its AutoRecover copy at once, on this thread. Windows ends the program seconds after asking, and what was typed since
+// the last copy (up to its interval, ten minutes) went with it
+void AutoRecoverNow(AppState& s);
 void DrawRecoveryPane(AppState& s);
 bool HandleImeMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRESULT* result);
 void UpdateIme(AppState& s);

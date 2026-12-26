@@ -36,6 +36,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   compose the window at all (a session without a display): each frame waited a second for the display.
 - YCGrid draws again after Windows takes the display device away (the graphics driver is updated or reset, the adapter
   goes). The window stayed as it was, or black, until YCGrid was closed, with the workbook still in it.
+- Unsaved work is in its AutoRecover copy when Windows shuts down, restarts for an update, signs out or goes to sleep.
+  Windows ends a program seconds after it asks, and what was typed since the last copy (up to ten minutes) went with it.
+- A recovered workbook's AutoRecover copy stays until the workbook is saved or closed. It was deleted as the workbook
+  opened, so recovered work that was lost again before the next copy (the same steps, the same end) was gone for good.
+- Unsaved work is offered at the next start though another program has taken the process number of the YCGrid that
+  ended: the copy was taken for one still being edited and left out, until that program ended too.
 
 ## 0.18.3 (2026-12-26)
 

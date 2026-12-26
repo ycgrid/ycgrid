@@ -273,6 +273,7 @@ bool g_save_enabled = true;
 
 void EnableSettingsSave(bool on) { g_save_enabled = on; }
 bool UserStateSaved() { return g_save_enabled; }
+bool OwnSettingsFile() { return !SettingsOverride().empty(); }
 
 namespace {
 std::wstring g_last_desktop_open;

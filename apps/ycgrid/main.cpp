@@ -2899,6 +2899,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       ::SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
       return 0;
     }
+    case WM_QUERYENDSESSION:  // (the answer stays yes: the copy is what keeps the work, and the next start offers it)
+      app::AutoRecoverNow(g_app);
+      return TRUE;
+    case WM_POWERBROADCAST:
+      if (wparam == PBT_APMSUSPEND) app::AutoRecoverNow(g_app);  // a battery that runs out asleep ends YCGrid as a power cut does
+      return TRUE;
     case WM_ENTERSIZEMOVE:
       g_in_sizemove = true;
       ::SetTimer(hwnd, 1, 16, nullptr);
