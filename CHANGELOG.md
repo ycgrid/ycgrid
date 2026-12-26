@@ -23,6 +23,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - A copy made while another program holds the clipboard (a clipboard manager, Remote Desktop) waits for it, for up to a
   quarter of a second. When it stays held, the Error Log says that the cells aren't on the clipboard; they silently
   weren't, and a paste in another program gave what had been copied before.
+- A workbook that is already open comes to the front when it is opened again from Explorer. A double-click on the
+  workbook a YCGrid window holds opened a second window on the same file, and so did one on a workbook that had been
+  opened from File > Open: two windows on one file, and the one saved last silently took the other's work.
 - A code written `="0050"` in a `.csv`, as exchanges and brokers write it to keep its zeros, opens as the text `0050`,
   as in Excel. It showed as `="0050"`. Any other formula in a `.csv` stays the text it is written as.
 - A text file in UTF-16 without a byte order mark opens as its text. Each cell held its characters with zeros between
