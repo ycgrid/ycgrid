@@ -584,6 +584,9 @@ void UpdateAutoRecover(AppState& s) {
 
 void AutoRecoverNow(AppState& s) {
   if (RecoveryOff(s) || !s.engine || !Config().autorecover) return;
+  // what was typed or written a moment ago may still be on its way through the engine: waited for, but not for a long
+  // calculation (Windows gives a few seconds; the copy then holds what was there before it)
+  s.engine->SyncFor(std::chrono::milliseconds(2000));
   const auto snap = s.engine->Current();
   if (!snap || !snap->wb.dirty) return;
   for (int i = 0; i < 300 && g_saving; ++i) ::Sleep(10);  // a copy on its way is finished first
