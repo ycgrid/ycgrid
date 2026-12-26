@@ -17,6 +17,7 @@
 #include "test_helpers.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <random>
 #include <set>
@@ -3045,6 +3046,185 @@ TEST_CASE("A cell typed far away and cleared leaves whole rows and columns as la
     REQUIRE(t.Set("XFD250", "end"));
     CHECK(t.d.CopyShown(sh, Rect{49, 0, 249, yc::core::kMaxCols - 1}).cols == yc::core::kMaxCols);
   }
+}
+
+namespace {
+// a list A1:C<n + 1> (Side, Qty and Amount = Qty * 2) whose filter shows the rows of `side`, with what reads it beside it
+void FilteredList(yctest::Doc& t, uint32_t n, const char* side) {
+  const uint32_t sh = t.sheet();
+  std::vector<yc::core::Value> v;
+  for (uint32_t r = 0; r <= n; ++r) {
+    v.push_back(yc::core::Value::String(r == 0 ? "Side" : (r * 7 + r / 3) % 3 == 0 ? "Buy" : (r * 7 + r / 3) % 3 == 1 ? "Sell" : "Hold"));
+    v.push_back(r ? yc::core::Value::Number(r) : yc::core::Value::String("Qty"));
+  }
+  t.d.SetValues(sh, Rect{0, 0, n, 1}, v);
+  t.Set("C1", "Amount");
+  std::string err;
+  REQUIRE(t.d.SetFormula(sh, 1, 2, "B2*2", &err));
+  t.d.FillDown(sh, Rect{1, 2, n, 2});
+  REQUIRE(t.d.SetFormula(sh, 0, 4, "SUM(B2:B" + std::to_string(n + 1) + ")", &err));  // E1 reads the column's cells
+  REQUIRE(t.d.SetFormula(sh, 1, 4, "B5+B9", &err));                                    // and two of them
+  REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, n, 2}));
+  yc::model::FilterColumn fc;
+  fc.kind = 1;
+  fc.values = {side};
+  fc.blanks = false;
+  t.d.SetFilterColumn(sh, fc);
+  t.d.Recalc();
+}
+}  // namespace
+
+TEST_CASE("Sizes set over runs of lines are what a line at a time gives") {
+  std::mt19937 rng(11);
+  for (int round = 0; round < 60; ++round) {
+    DimIndex one(20), all(20);
+    for (int k = 0; k < 40; ++k) {  // what the lines hold already: sizes of their own, hidden lines, lines set back
+      const int64_t at = rng() % 300;
+      const int kind = static_cast<int>(rng() % 4);
+      for (DimIndex* d : {&one, &all}) {
+        if (kind == 0) d->Set(at, 35);
+        else if (kind == 1) d->Hide(at, true);
+        else if (kind == 2) d->Set(at, 35), d->Hide(at, true);
+        else d->Set(at, 35), d->Set(at, 20);
+      }
+    }
+    std::vector<std::pair<int64_t, int64_t>> runs;
+    for (int64_t at = static_cast<int64_t>(rng() % 6); at < 290; at += 2 + static_cast<int64_t>(rng() % 9)) {
+      const int64_t last = at + static_cast<int64_t>(rng() % 5);
+      runs.emplace_back(at, last);
+      at = last;
+    }
+    const int32_t size = std::array<int32_t, 4>{20, 27, 0, 35}[round % 4];  // the default size, another, none, the old one
+    for (const auto& [a, b] : runs) {
+      for (int64_t i = a; i <= b; ++i) one.Set(i, size);
+    }
+    all.SetRuns(runs, size);
+    if (round % 3 != 0) {  // and hidden or shown over other runs, long ones too
+      std::vector<std::pair<int64_t, int64_t>> lines;
+      for (int64_t at = static_cast<int64_t>(rng() % 20); at < 280; at += 3 + static_cast<int64_t>(rng() % 40)) {
+        const int64_t last = std::min<int64_t>(299, at + static_cast<int64_t>(rng() % 90));
+        lines.emplace_back(at, last);
+        at = last;
+      }
+      for (const bool hide : {round % 3 == 1, round % 2 == 0}) {
+        for (const auto& [a, b] : lines) {
+          for (int64_t i = a; i <= b; ++i) one.Hide(i, hide);
+        }
+        all.HideRuns(lines, hide);
+      }
+    }
+    INFO("round " << round << ", size " << size);
+    bool same = one.custom_count() == all.custom_count();
+    for (int64_t i = 0; i < 310 && same; ++i) {
+      same = one.Size(i) == all.Size(i) && one.IsCustom(i) == all.IsCustom(i) && one.Offset(i) == all.Offset(i);
+      if (same) {  // shown again, a line has the size it had before it was hidden
+        DimIndex x = one, y = all;
+        x.Hide(i, false);
+        y.Hide(i, false);
+        same = x.Size(i) == y.Size(i);
+      }
+    }
+    CHECK(same);
+  }
+  // the rows a filter shows of a long list, among the rows it hides
+  DimIndex d(20);
+  std::vector<std::pair<int64_t, int64_t>> runs;
+  for (int64_t r = 1; r < 300000; ++r) {
+    if (r % 5 == 0 || r % 5 == 3) d.Hide(r, true);
+    else if (!runs.empty() && runs.back().second + 1 == r) runs.back().second = r;
+    else runs.emplace_back(r, r);
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  d.SetRuns(runs, 24);
+  CHECK(Seconds(t0) < Limit(0.5));  // a line at a time: 5 s
+  CHECK(d.Size(1) == 24);
+  CHECK(d.Size(3) == 0);
+  CHECK(d.Size(299999) == 24);
+  CHECK(d.custom_count() == 299999);
+}
+
+TEST_CASE("The rows a filter shows take a height, values and a formula, and are deleted, as a run at a time") {
+  // from Python each run of shown rows was a request, or a shift of every row under it: on a list of 300,000 rows a
+  // value took 10 s, a height 10 s, 200 rows deleted 20 s
+  for (const char* side : {"Buy", "Hold"}) {
+    yctest::Doc one, all;
+    const uint32_t n = 60, sa = one.sheet(), sb = all.sheet();
+    FilteredList(one, n, side);
+    FilteredList(all, n, side);
+    const std::vector<Rect> shown = yc::engine::FilterShownRuns(*one.d.S(sa), {Rect{4, 0, 40, 2}});
+    REQUIRE(shown.size() > 5);
+    INFO(side);
+    // heights
+    std::vector<std::pair<uint32_t, uint32_t>> lines;
+    for (const Rect& r : shown) {
+      one.d.SetRowHeight(sa, r.r0, r.r1, 31);
+      lines.emplace_back(r.r0, r.r1);
+    }
+    all.d.SetRowHeights(sb, lines, 31);
+    CHECK(yc::io::ContentDump(all.d.wb()) == yc::io::ContentDump(one.d.wb()));
+    CHECK(all.d.S(sb)->rows->Size(shown[1].r0) == 31);
+    CHECK(all.d.S(sb)->rows->IsHidden(shown[0].r1 + 1));  // the rows between stay hidden
+    // rows fitted together (a bigger font's): each as one at a time, hidden rows left hidden, the last height of a row
+    std::vector<std::pair<uint32_t, int32_t>> fit;
+    for (uint32_t r = 2; r <= 58; ++r) fit.emplace_back(r, r % 4 == 0 ? 40 : 26);
+    fit.emplace_back(7, 33);
+    one.d.Begin("Font Size");
+    for (const auto& [row, px] : fit) one.d.FitRowHeight(sa, row, px);
+    one.d.Commit();
+    all.d.Begin("Font Size");
+    all.d.FitRowHeights(sb, fit);
+    all.d.Commit();
+    CHECK(yc::io::ContentDump(all.d.wb()) == yc::io::ContentDump(one.d.wb()));
+    CHECK(all.d.S(sb)->rows->Size(7) == (all.d.S(sb)->rows->IsHidden(7) ? 0 : 33));
+    REQUIRE(all.d.Undo());
+    REQUIRE(one.d.Undo());
+    CHECK(yc::io::ContentDump(all.d.wb()) == yc::io::ContentDump(one.d.wb()));
+    CHECK(all.d.S(sb)->rows->Size(shown[1].r0) == 31);
+    // whole rows deleted by their cells: every run in one shift
+    one.d.Begin("Delete");
+    for (size_t i = shown.size(); i-- > 0;) one.d.DeleteRows(sa, shown[i].r0, static_cast<uint32_t>(shown[i].Rows()));
+    one.d.Commit();
+    one.d.Recalc();
+    all.d.Begin("Delete");
+    all.d.DeleteCellsShown(sb, Rect{4, 0, 40, 2}, true);
+    all.d.Commit();
+    all.d.Recalc();
+    CHECK(yc::io::ContentDump(all.d.wb()) == yc::io::ContentDump(one.d.wb()));
+    CHECK(all.d.S(sb)->autofilter->range == one.d.S(sa)->autofilter->range);
+    REQUIRE(all.d.Undo());
+    yctest::Doc fresh;
+    FilteredList(fresh, n, side);
+    for (const auto& [a, b] : lines) fresh.d.SetRowHeight(fresh.sheet(), a, b, 31);
+    CHECK(yc::io::ContentDump(all.d.wb()) == yc::io::ContentDump(fresh.d.wb()));
+  }
+  // and a long list in a moment: 200 rows of 120,000, a third of them shown
+  yctest::Doc t;
+  const uint32_t n = 120000, sh = t.sheet();
+  FilteredList(t, n, "Buy");
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("Delete");
+  t.d.DeleteCellsShown(sh, Rect{49, 0, 248, 2}, true);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t0) < Limit(2.0));  // a run at a time: 8 s
+  std::vector<std::pair<uint32_t, uint32_t>> lines;
+  for (const Rect& r : yc::engine::FilterShownRuns(*t.d.S(sh), {Rect{1, 0, n, 0}})) lines.emplace_back(r.r0, r.r1);
+  REQUIRE(lines.size() > 30000);
+  const auto t1 = std::chrono::steady_clock::now();
+  t.d.SetRowHeights(sh, lines, 31);
+  CHECK(Seconds(t1) < Limit(1.0));
+  CHECK(t.d.S(sh)->rows->Size(lines[5].first) == 31);
+  std::vector<std::pair<uint32_t, int32_t>> fit;
+  for (const auto& [a, b] : lines) {
+    for (uint32_t r = a; r <= b; ++r) fit.emplace_back(r, 26);
+  }
+  const auto t2 = std::chrono::steady_clock::now();
+  t.d.Begin("Font Size");
+  t.d.FitRowHeights(sh, fit);
+  t.d.Commit();
+  CHECK(Seconds(t2) < Limit(1.0));  // a row at a time: 20 s
+  CHECK(t.d.S(sh)->rows->Size(lines[5].first) == 26);
+  CHECK(t.d.S(sh)->rows->IsHidden(lines[5].second + 1));
 }
 
 namespace {

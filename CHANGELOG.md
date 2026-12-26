@@ -75,6 +75,15 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   formula of the sheet again: 50 rows of a 300,000-row table took 25 s, where 200 take 0.6 s now.
 - AutoSum (and Average, Count, Max, Min) over a whole table writes its total for each row in two seconds for 300,000
   rows. Each total looked through the whole column it was written into, and YCGrid didn't answer for minutes.
+- Python works on the rows a filter shows of a long list in one move. Each run of shown rows was a step of its own,
+  and a list of 300,000 rows has 100,000 of them: `Rows.Delete` and `EntireRow.Delete` took 37 s for the shown rows
+  of 20,000 and never ended for those of 300,000 (half a second now), `Range.Delete` shifting up took 20 s for 200
+  rows, one value or formula written over a column (`Range.Value`, `Range.Formula`) 10 s, `Range.RowHeight` 10 s and
+  `Rows.Hidden` 3 s; each takes under a second.
+- Increase Font Size, Decrease Font Size and a font size chosen over a column of a filtered list answer in a second.
+  The rows a bigger font grows were sized one at a time: on a list of 300,000 rows it took more than two minutes, during
+  which the sheet took no other change. `Range.Font.Size` from Python did the same. Hide Rows and Unhide Rows over such
+  a column take a tenth of a second (2.5 s and 4 s).
 - The Name Manager of a workbook with many names works out the rows its list shows, not all of them in every frame
   (1,500 names: 10 ms a frame, 1 ms now).
 - The cells a filter shows on a long list, selected with Alt+; (Go To Special > Visible cells only), no longer slow the

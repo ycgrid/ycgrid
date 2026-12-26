@@ -698,7 +698,12 @@ class Document : public formula::SheetResolver {
   void FitRowHeight(uint32_t sheet, uint32_t row, int32_t px) {
     if (const model::Sheet* s = S(sheet); s && !s->rows->IsHidden(row)) SetRowHeight(sheet, row, row, px);
   }
-  void SetRowHeight(uint32_t sheet, uint32_t r0, uint32_t r1, int32_t px);
+  // many rows fitted at once, (row, height) each: every run of rows of one height in one pass over the sizes. A row at
+  // a time moved the sizes after it: Increase Font Size over the 180,000 rows a filter shows took two minutes
+  void FitRowHeights(uint32_t sheet, std::vector<std::pair<uint32_t, int32_t>> rows);
+  void SetRowHeight(uint32_t sheet, uint32_t r0, uint32_t r1, int32_t px) { SetRowHeights(sheet, {{r0, r1}}, px); }
+  // several runs of rows (first, last) at once: the rows a filter shows, as Range.RowHeight sets them
+  void SetRowHeights(uint32_t sheet, std::vector<std::pair<uint32_t, uint32_t>> runs, int32_t px);
   void SetColWidth(uint32_t sheet, uint32_t c0, uint32_t c1, int32_t px);
   // a change of widths (heights) the sheet's protection refuses (counted as a refusal, as SetColWidth's)
   bool RefuseFormatDims(uint32_t sheet, bool cols) { return Refuse(sheet, nullptr, cols ? Allow::FormatColumns : Allow::FormatRows); }

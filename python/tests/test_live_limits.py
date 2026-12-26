@@ -444,6 +444,88 @@ class LongListTest(unittest.TestCase):
         self.assertEqual([f for f in (series(k).Formula for k in range(1, series.Count + 1)) if "$C$" not in f or "$D$" in f or "$XFD$" in f], [])
         self.assertLess(self.conn.request("perf.stats", {})["private_mb"] - held, 200)
 
+    def test_python_deletes_the_rows_a_filter_shows_of_a_long_list_at_once(self):
+        # a run of rows at a time, each moving every row under it: 20,000 rows took 37 s, 300,000 hours
+        n = 20000
+        side = lambda i: ("Buy", "Sell", "Hold")[(i * 7 + i // 3) % 3]  # noqa: E731
+        self.ws.Range(f"A1:C{n + 1}").Value = [["Id", "Side", "Qty"]] + [[i, side(i), i % 100] for i in range(1, n + 1)]
+        self.ws.Range("E1").Formula = f"=SUM(C2:C{n + 1})"
+        self.ws.Range(f"A1:C{n + 1}").AutoFilter(2, "Buy")
+        t = time.perf_counter()
+        self.ws.Rows(f"2:{n + 1}").Delete()
+        left = [i for i in range(1, n + 1) if side(i) != "Buy"]
+        self.assertEqual(self.ws.UsedRange.Address, f"$A$1:$E${len(left) + 1}")
+        self.assertLess(time.perf_counter() - t, 5.0)
+        self.assertEqual([r[0] for r in self.ws.Range(f"A2:A{len(left) + 1}").Value2], left)
+        self.assertEqual(self.ws.Range("E1").Value2, sum(i % 100 for i in left))
+        self.assertEqual(self.ws.Range("E1").Formula, f"=SUM(C2:C{len(left) + 1})")
+        self.ws.AutoFilterMode = False
+        self.assertEqual(self.ws.Range(f"B{len(left) + 1}").Value2, side(left[-1]))
+
+    def test_python_writes_to_the_rows_a_filter_shows_of_a_long_list_at_once(self):
+        # a request, or a shift of every row under it, for each run of shown rows: on a list of 300,000 rows one value
+        # over a column took 10 s, a row height 10 s, 200 rows deleted by their cells 20 s
+        from yc import excel
+
+        n, ws = 100000, self.ws
+        side = lambda i: ("Buy", "Sell")[i * 7 % 5 < 2]  # noqa: E731
+        ws.Range(f"A1:C{n + 1}").Value = [["Id", "Side", "Qty"]] + [[i, side(i), i % 100] for i in range(n)]
+        ws.Range(f"A1:C{n + 1}").AutoFilter(2, "Buy")
+        t = time.perf_counter()
+        ws.Range(f"C2:C{n + 1}").Value = 5
+        ws.Range(f"D2:D{n + 1}").Formula = "=C2*2"
+        ws.Rows(f"2:{n + 1}").RowHeight = 18
+        ws.Range("A50:D249").Delete(excel.xlShiftUp)
+        ws.Range("A1").Value2
+        self.assertLess(time.perf_counter() - t, 6.0)  # 14 s
+        ws.AutoFilterMode = False
+        left = [i for i in range(n) if not (48 <= i <= 247 and side(i) == "Buy")]  # (row r holds Id r - 2)
+        last = len(left) + 1
+        self.assertEqual(ws.UsedRange.Address, f"$A$1:$D${last}")
+        self.assertEqual([r[0] for r in ws.Range(f"A2:A{last}").Value2], left)
+        self.assertEqual([r[0] for r in ws.Range(f"C2:C{last}").Value2], [5 if side(i) == "Buy" else i % 100 for i in left])
+        self.assertEqual([r[0] for r in ws.Range(f"D2:D{last}").Value2], [10 if side(i) == "Buy" else None for i in left])
+        at = next(k for k, i in enumerate(left) if i > 300 and side(i) == "Buy") + 2
+        self.assertEqual(ws.Range(f"D{at}").Formula, f"=C{at}*2")
+        self.assertEqual(ws.Rows(at).RowHeight, 18)
+        other = next(k for k, i in enumerate(left) if i > 300 and side(i) != "Buy") + 2
+        self.assertEqual(ws.Rows(other).RowHeight, ws.Rows(1).RowHeight)
+
+    def test_a_bigger_font_and_hidden_rows_over_the_rows_a_filter_shows_of_a_long_list(self):
+        # the rows a bigger font grows were sized one at a time, each moving the sizes kept after it: Increase Font Size
+        # over a column of a filtered list of 300,000 rows took 135 s; Unhide Rows asked what reads hidden rows for
+        # each run of them (4 s), and Hide Rows hid a row at a time (2.5 s)
+        n, ws = 100000, self.ws
+        side = lambda i: ("Buy", "Sell")[i * 7 % 5 < 2]  # noqa: E731
+        ws.Range(f"A1:C{n + 1}").Value = [["Id", "Side", "Qty"]] + [[i, side(i), i % 100] for i in range(n)]
+        ws.Range(f"A1:C{n + 1}").AutoFilter(2, "Buy")
+        ws.Range("E1").Formula = f"=SUBTOTAL(103,A2:A{n + 1})"
+        shown = sum(side(i) == "Buy" for i in range(n))
+        self.assertEqual(ws.Range("E1").Value2, shown)
+        buy = next(i for i in range(500, n) if side(i) == "Buy") + 2
+        sell = next(i for i in range(500, n) if side(i) != "Buy") + 2
+        standard = ws.Rows(1).RowHeight
+        t = time.perf_counter()
+        self.keys(f"g:C3:C{n + 1}|w:2|x:FontSizeIncrease|w:4")  # (from a row the filter shows: the active cell's size is stepped)
+        self.assertEqual(ws.Range(f"C{buy}").Font.Size, 12)
+        self.keys("x:FontSizeIncrease|w:4")
+        ws.Range("A1").Value2
+        self.assertLess(time.perf_counter() - t, 6.0)  # 45 s each for these 100,000 rows
+        self.assertEqual((ws.Range(f"C{buy}").Font.Size, ws.Range(f"C{sell}").Font.Size), (14, 11))
+        self.assertGreater(ws.Rows(buy).RowHeight, standard)
+        self.assertTrue(ws.Rows(sell).Hidden)
+        self.keys("k:c-Z|w:4|k:c-Z|w:4")
+        self.assertEqual((ws.Range(f"C{buy}").Font.Size, ws.Rows(buy).RowHeight), (11, standard))
+        t = time.perf_counter()
+        self.keys(f"g:A2:A{n + 1}|w:2|x:UnhideRows|w:4")  # (the rows the filter hides stay hidden: nothing to show)
+        self.assertEqual(ws.Range("E1").Value2, shown)
+        self.keys(f"g:A300:A{n - 300}|w:2|x:HideRows|w:4")
+        self.assertEqual(ws.Range("E1").Value2, sum(side(i) == "Buy" for i in range(n) if not 300 <= i + 2 <= n - 300))
+        self.assertLess(time.perf_counter() - t, 5.0)
+        self.assertEqual((ws.Rows(buy).Hidden, ws.Rows(sell).Hidden), (True, True))
+        self.keys("k:c-Z|w:4")
+        self.assertEqual((ws.Rows(buy).Hidden, ws.Rows(sell).Hidden, ws.Range("E1").Value2), (False, True, shown))
+
 
 if __name__ == "__main__":
     unittest.main()

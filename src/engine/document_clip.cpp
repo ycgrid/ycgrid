@@ -1338,6 +1338,12 @@ void Document::DeleteCellsShown(uint32_t sheet, const Rect& rect, bool shift_up)
     return;
   }
   const std::vector<Rect> runs = fs && rect.r1 < fs->row_limit ? FilterShownRuns(*fs, {rect}) : std::vector<Rect>{rect};
+  // (the rows in one shift: a run at a time, each moved every row under it, and 200 rows of a filtered list of 300,000
+  // took 20 s)
+  if (rows && runs.size() > 1) {
+    DeleteRowRuns(sheet, runs);
+    return;
+  }
   for (size_t i = runs.size(); i-- > 0;) {
     if (rows) DeleteRows(sheet, runs[i].r0, static_cast<uint32_t>(runs[i].Rows()));
     else DeleteCells(sheet, runs[i], shift_up);

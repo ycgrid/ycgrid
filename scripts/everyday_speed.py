@@ -227,6 +227,11 @@ class Run:
             w.Range(f"M2:O{last}").ClearContents()
             print(" made from the list", flush=True)
             self.whole(w)
+            # a macro's way to drop what a filter shows: the rows go in one shift, not a run of them at a time
+            from yc import excel as X
+
+            w = X.Worksheets(1)
+            self.step("filter, then Rows.Delete from Python", lambda: (w.Range(f"A1:G{last}").AutoFilter(3, "Buy"), w.Rows(f"2:{last}").Delete()), undo=False)
         except Exception as e:  # noqa: BLE001
             self.bad.append("stopped")
             print(f"  FAIL stopped: {'YCGrid ended' if self.p.poll() is not None else str(e)[:300]}", flush=True)

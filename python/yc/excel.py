@@ -9080,7 +9080,14 @@ class Range:
         areas = self._shown_areas()
         # a filtered list: the rows it shows, the ones it hides staying hidden (Excel 16, measured 2026-11-28:
         # RowHeight = 30 over B2:C3 with row 2 filtered out reads back Null); they were shown at 30 points
-        if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
+        shown = bool(self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects))
+        try:  # (one request: a filter's runs of a long list are tens of thousands)
+            _rq("dims.row_heights", sheet=self._sheet, areas=[[a[0], 0, min(a[2], 0x7FFFFFFE), 0] for a in areas], shown=shown, points=float(v))
+            return
+        except YcError as e:
+            if e.Code != "E_UNSUPPORTED":  # an older YCGrid: a request for each run
+                raise
+        if shown:
             areas = [tuple(x) for a in areas for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))] or areas
         for a in areas:
             _rq("dims.set", sheet=self._sheet, kind="row", first=a[0], last=min(a[2], 0x7FFFFFFE), points=float(v))

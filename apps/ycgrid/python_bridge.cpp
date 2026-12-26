@@ -3026,14 +3026,16 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     return {};
   }
   if (m == "range.set") {
-    const Rect req = RectOf(Need(p, "rect"));
+    const Rect asked = RectOf(Need(p, "rect"));
     // one value written over rows of a filtered list goes into the rows the filter shows, as Excel 16's Range.Value
     // does (measured: "z" into E2:E9 under Side = Buy left E3, E6, E7); an array of values, or a formula, as it is
     // (a formula too: each run of rows gets it as the cells there would, its relative references moved to them:
     // =C2*2 over E2:E9 gives E4 =C4*2, measured)
     // whole columns too (Excel 16, measured 2026-11-20: Range("B:B").Value = 5 leaves the hidden B2): the runs are as
     // many as the filter's gaps, not the column's rows
-    if (!p.GetBool("all_rows") && req.r1 > req.r0) {
+    std::vector<Rect> many;      // the runs of rows a filter shows, written in one call of the engine
+    std::vector<MV> many_texts;  // a formula: its text for each run
+    if (!p.GetBool("all_rows") && asked.r1 > asked.r0) {
       const MV* v0 = p.Get("values");
       const bool formula = v0 && v0->t == MV::T::Str && !v0->s.empty() && v0->s[0] == '=';
       const bool one = !v0 || v0->t != MV::T::Array;
@@ -3043,49 +3045,57 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         eng.Call([&](Document& d) {
           const model::Sheet* s = d.S(sheet);
           if (!s) return;
-          runs = engine::FilterShownRuns(*s, {req});
-          if (!formula || (runs.size() == 1 && runs[0] == req)) return;
-          formula::ParseResult pr = formula::Parse(std::string_view(v0->s).substr(1), core::CellPos{req.r0, req.c0}, &d);
+          runs = engine::FilterShownRuns(*s, {asked});
+          if (!formula || (runs.size() == 1 && runs[0] == asked)) return;
+          formula::ParseResult pr = formula::Parse(std::string_view(v0->s).substr(1), core::CellPos{asked.r0, asked.c0}, &d);
           if (!pr.ok) {
-            runs = {req};  // the write itself reports the error
+            runs = {asked};  // the write itself reports the error
             return;
           }
           for (const Rect& run : runs) texts.push_back("=" + formula::ToA1(pr.root, core::CellPos{run.r0, run.c0}, &d));
         });
       }
-      if (one && !(runs.size() == 1 && runs[0] == req)) {
-        for (size_t i = 0; i < runs.size(); ++i) {
-          MV q = p;
-          q.Set("rect", rect4(runs[i]));
-          q.Set("all_rows", MV::Bool(true));
-          if (formula) q.Set("values", MV::Str(texts[i]));
-          Dispatch(c, m, q, ec, em);
-          if (ec && !ec->empty()) return MV();
+      if (one && !(runs.size() == 1 && runs[0] == asked)) {
+        // a small range: a request a run, each fitting its rows' heights as a write does (below). A larger one, which
+        // fits none: every run in one call of the engine. A request a run, each waiting for the engine and its
+        // snapshot, took 10 s for the 120,000 runs a filter shows of a 300,000-row list
+        if (asked.Rows() <= 2000 && asked.Count() <= 20000) {
+          for (size_t i = 0; i < runs.size(); ++i) {
+            MV q = p;
+            q.Set("rect", rect4(runs[i]));
+            q.Set("all_rows", MV::Bool(true));
+            if (formula) q.Set("values", MV::Str(texts[i]));
+            Dispatch(c, m, q, ec, em);
+            if (ec && !ec->empty()) return MV();
+          }
+          return {};
         }
-        return {};
+        if (runs.empty()) return {};
+        many = std::move(runs);
+        for (std::string& text : texts) many_texts.push_back(MV::Str(std::move(text)));
       }
     }
     const std::string kind = p.GetStr("kind", "input");
     const bool events = p.GetBool("events", true);
-    const MV* vals = p.Get("values");
+    const MV* asked_vals = p.Get("values");
     std::string err_code, err;
     // rows that size themselves fit what is written, as Excel 16's Range.Value does (measured 2026-11-28: two lines
     // replaced by "c" put the row back at the standard height). Asked of the UI only when the write may change a
     // height: a text with a line break, or a row of the range that isn't at the standard height; a script streaming
     // numbers into standard rows waits for nothing
     std::vector<std::pair<uint32_t, int32_t>> fit;
-    if (kind != "formula" && req.r1 != kRowEnd && req.r1 >= req.r0 && req.c1 >= req.c0 && req.Rows() <= 2000 && req.Count() <= 20000) {
-      const bool scalar0 = !vals || vals->t != MV::T::Array;
+    if (kind != "formula" && asked.r1 != kRowEnd && asked.r1 >= asked.r0 && asked.c1 >= asked.c0 && asked.Rows() <= 2000 && asked.Count() <= 20000) {
+      const bool scalar0 = !asked_vals || asked_vals->t != MV::T::Array;
       auto at = [&](uint32_t i, uint32_t j) -> const MV* {
-        if (scalar0) return vals;
-        if (i >= vals->a.size()) return nullptr;
-        const MV& row = vals->a[i];
+        if (scalar0) return asked_vals;
+        if (i >= asked_vals->a.size()) return nullptr;
+        const MV& row = asked_vals->a[i];
         if (row.t != MV::T::Array) return j == 0 ? &row : nullptr;
         return j < row.a.size() ? &row.a[j] : nullptr;
       };
       bool may = false;
-      for (uint32_t i = 0; i < req.Rows() && !may; ++i) {
-        for (uint32_t j = 0; j < req.Cols() && !may; ++j) {
+      for (uint32_t i = 0; i < asked.Rows() && !may; ++i) {
+        for (uint32_t j = 0; j < asked.Cols() && !may; ++j) {
           const MV* v = at(i, j);
           may = v && v->t == MV::T::Str && v->s.find('\n') != std::string::npos;
         }
@@ -3095,9 +3105,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         eng.Sync();
         const auto snap = eng.Current();
         if (const model::Sheet* s0 = snap ? snap->Sheet(sheet) : nullptr) {
-          for (uint32_t r = req.r0; r <= req.r1 && !may; ++r) {
+          for (uint32_t r = asked.r0; r <= asked.r1 && !may; ++r) {
             if (s0->rows->Size(r) == s0->rows->default_size()) continue;
-            for (uint32_t cc = req.c0; cc <= req.c1 && !may; ++cc) {
+            for (uint32_t cc = asked.c0; cc <= asked.c1 && !may; ++cc) {
               const core::Value& old = s0->GetValue(r, cc);
               may = (old.IsString() && old.str().find('\n') != std::string_view::npos) || snap->wb.styles->Get(s0->GetStyle(r, cc)).wrap;
             }
@@ -3106,20 +3116,20 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       }
       if (may) {
         std::map<uint64_t, std::string> texts;
-        for (uint32_t i = 0; i < req.Rows(); ++i) {
-          for (uint32_t j = 0; j < req.Cols(); ++j) {
+        for (uint32_t i = 0; i < asked.Rows(); ++i) {
+          for (uint32_t j = 0; j < asked.Cols(); ++j) {
             const MV* v = at(i, j);
-            texts[(uint64_t{req.r0 + i} << 16) | (req.c0 + j)] = v && v->t == MV::T::Str ? v->s : (v && v->t != MV::T::Nil ? std::string("0") : std::string());
+            texts[(uint64_t{asked.r0 + i} << 16) | (asked.c0 + j)] = v && v->t == MV::T::Str ? v->s : (v && v->t != MV::T::Nil ? std::string("0") : std::string());
           }
         }
         OnUi([&](AppState& s) {
-          fit = FitRowsForWrite(s, sheet, req, texts);
+          fit = FitRowsForWrite(s, sheet, asked, texts);
           return MV();
         });
       }
     }
-    eng.Call([&](Document& d) {
-      d.ForeignWrite();
+    bool written = false;
+    const auto write = [&](Document& d, const Rect& req, const MV* vals) {
       const model::Sheet* s = d.S(sheet);
       if (!s) {
         err_code = "E_APP";
@@ -3419,9 +3429,15 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       if (err_code.empty()) {
         for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
       }
+      written = true;
+    };
+    eng.Call([&](Document& d) {
+      d.ForeignWrite();
+      if (many.empty()) write(d, asked, asked_vals);
+      for (size_t i = 0; i < many.size() && err_code.empty(); ++i) write(d, many[i], many_texts.empty() ? asked_vals : &many_texts[i]);
       // Application.EnableEvents = False: the recalculation this write causes fires no Calculate either (Excel
       // calculates during the write, while events are off)
-      if (!events && err_code.empty()) d.RecalcWithoutEvents();
+      if (!events && written && err_code.empty()) d.RecalcWithoutEvents();
       d.extra_src_bits = 0;
     });
     if (!err_code.empty()) return Err(ec, em, err_code.c_str(), err), MV();
@@ -3850,16 +3866,20 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       const model::Sheet* sh = d.S(sheet);
       if (!pr.Has("font_size") || !sh) return;
       const int32_t h = grow_h;
+      std::vector<uint32_t> fitted;
+      for (const auto& f : fit) fitted.push_back(f.first);
+      std::sort(fitted.begin(), fitted.end());
+      std::vector<std::pair<uint32_t, int32_t>> grown;  // (set together, as SetFontSize's: a filter's rows by the thousand)
       for (const Rect& a0 : areas) {
         const Rect a = Clamp(*sh, a0);
         if (a.Rows() > 100000) continue;
         for (uint32_t r = a.r0; r <= a.r1; ++r) {
-          if (std::any_of(fit.begin(), fit.end(), [&](const auto& f) { return f.first == r; })) continue;
-          const model::Sheet* cur = d.S(sheet);  // SetRowHeight may give the document a sheet of its own
-          if (!RowHasUnmergedCell(*cur, a, r)) continue;  // a merged cell grows no row (Excel)
-          if (!cur->rows->IsCustom(r) && h > cur->rows->default_size() && cur->rows->Size(r) < h) d.FitRowHeight(sheet, r, h);
+          if (std::binary_search(fitted.begin(), fitted.end(), r)) continue;
+          if (!RowHasUnmergedCell(*sh, a, r)) continue;  // a merged cell grows no row (Excel)
+          if (!sh->rows->IsCustom(r) && h > sh->rows->default_size() && sh->rows->Size(r) < h) grown.emplace_back(r, h);
         }
       }
+      d.FitRowHeights(sheet, std::move(grown));
     });
     return {};
   }
@@ -4112,9 +4132,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           for (int64_t i = r.r0; i <= r.r1; ++i) shown += !s->rows->IsHidden(i);
           if (shown > 0) count = static_cast<uint32_t>(shown);
         }
+        // (the runs in one shift: a run at a time, each moved every row under it, and the rows a filter shows of a list
+        // of 20,000 rows took 37 s to delete, of 300,000 hours)
         if (ins) d.InsertRows(sheet, r.r0, count, origin);
-        else
-          for (size_t i = runs.size(); i-- > 0;) d.DeleteRows(sheet, runs[i].r0, static_cast<uint32_t>(runs[i].Rows()));
+        else if (runs.size() == 1) d.DeleteRows(sheet, runs[0].r0, static_cast<uint32_t>(runs[0].Rows()));
+        else d.DeleteRowRuns(sheet, runs);
       } else if (mode == "cols") {
         if (ins) d.InsertCols(sheet, r.c0, static_cast<uint32_t>(r.Cols()), origin);
         else d.DeleteCols(sheet, r.c0, static_cast<uint32_t>(r.Cols()));
@@ -5067,7 +5089,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           // every row asked for is hidden (Excel 16, measured 2026-12-10: Cells.EntireRow.Hidden = False keeps the
           // filtered rows hidden, Rows(3).Hidden = False shows the one; feature walks f2-9, f1-15)
           const uint32_t end = std::min<uint32_t>(last, s->row_limit - 1);
-          for (const Rect& run : engine::FilterShownRuns(*s, {Rect{first, 0, std::max(first, end), 0}}, true)) d.HideRows(sheet, run.r0, run.r1, false);
+          std::vector<std::pair<int64_t, bool>> show;  // (in one call: what reads hidden rows is asked once)
+          for (const Rect& run : engine::FilterShownRuns(*s, {Rect{first, 0, std::max(first, end), 0}}, true)) {
+            for (uint32_t row = run.r0; row <= run.r1; ++row) show.emplace_back(row, false);
+          }
+          d.HideLineRuns(sheet, true, show);
         } else {
           d.HideRows(sheet, first, last, p.GetBool("hidden"));
         }
@@ -5076,6 +5102,30 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       } else {
         d.SetRowHeight(sheet, first, std::min<uint32_t>(last, d.S(sheet) ? d.S(sheet)->row_limit - 1 : last), static_cast<int32_t>(std::lround(p.GetDouble("points") / 0.75)));
       }
+    });
+    return {};
+  }
+  if (m == "dims.row_heights") {
+    // Range.RowHeight: the rows of its areas, and with `shown` those a filtered list shows of them, or all of them
+    // when it shows none. One request: the client asked for the runs and sent dims.set for each, 120,000 requests for a
+    // list of 300,000 rows (10 s)
+    const std::vector<Rect> areas = AreasOf(p);
+    const int32_t px = static_cast<int32_t>(std::lround(p.GetDouble("points") / 0.75));
+    eng.Call([&](Document& d) {
+      d.ForeignWrite();
+      const model::Sheet* s = d.S(sheet);
+      if (!s) return;
+      std::vector<Rect> rows;
+      for (const Rect& a : areas) {
+        if (a.r0 < s->row_limit) rows.push_back(Rect{a.r0, 0, std::min(a.r1, s->row_limit - 1), 0});
+      }
+      if (p.GetBool("shown")) {
+        if (std::vector<Rect> shown = engine::FilterShownRuns(*s, rows); !shown.empty()) rows = std::move(shown);
+      }
+      std::vector<std::pair<uint32_t, uint32_t>> runs;
+      runs.reserve(rows.size());
+      for (const Rect& x : rows) runs.emplace_back(x.r0, x.r1);
+      d.SetRowHeights(sheet, std::move(runs), px);
     });
     return {};
   }

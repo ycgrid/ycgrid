@@ -203,16 +203,23 @@ void SetFontSize(AppState& s, float pt) {
     for (const auto& [row, rh] : fit) d.FitRowHeight(sheet, row, rh);
     const model::Sheet* sh = d.S(sheet);
     if (!sh) return;
+    std::vector<uint32_t> fitted;
+    for (const auto& f : fit) fitted.push_back(f.first);
+    std::sort(fitted.begin(), fitted.end());
+    // (set together: the rows a filter shows of a long list are 180,000 rows in 120,000 areas, and a height a row took
+    // two minutes)
+    std::vector<std::pair<uint32_t, int32_t>> grown;
     for (const Rect& a : areas) {
       if (a.Rows() > 100000) continue;
       for (uint32_t r = a.r0; r <= a.r1; ++r) {
         if (!RowHasUnmergedCell(*sh, a, r)) continue;  // a merged cell grows no row (Excel)
         // (a row the fitting measured has its height: set again from one line, a pixel apart, it read as sized by hand)
-        if (std::any_of(fit.begin(), fit.end(), [&](const auto& f) { return f.first == r; })) continue;
-        if (!sh->rows->IsCustom(r) && h > sh->rows->default_size()) d.FitRowHeight(sheet, r, h);  // (a hidden row stays hidden)
-        else if (sh->rows->IsCustom(r) && h <= sh->rows->default_size() && pt <= 11.5f) d.FitRowHeight(sheet, r, sh->rows->default_size());
+        if (std::binary_search(fitted.begin(), fitted.end(), r)) continue;
+        if (!sh->rows->IsCustom(r) && h > sh->rows->default_size()) grown.emplace_back(r, h);  // (a hidden row stays hidden)
+        else if (sh->rows->IsCustom(r) && h <= sh->rows->default_size() && pt <= 11.5f) grown.emplace_back(r, sh->rows->default_size());
       }
     }
+    d.FitRowHeights(sheet, std::move(grown));
   });
 }
 
@@ -1299,6 +1306,12 @@ void RegisterCommands(AppState& s) {
           return;
         }
       }
+      // (shown together, what reads hidden rows asked once: a call for each run between the rows a filter hides was
+      // 120,000 of them on a list of 300,000 rows)
+      std::vector<std::pair<int64_t, bool>> show;
+      const auto shown = [&](uint32_t a, uint32_t b) {
+        for (uint32_t row = a; row <= b; ++row) show.emplace_back(row, false);
+      };
       for (const Rect& r : areas) {
         // the rows a filter hides stay hidden (Excel 16, measured by keys 2026-12-01: Ctrl+Shift+9 over a filtered list)
         const model::Sheet* sh = d.S(sheet);
@@ -1330,11 +1343,12 @@ void RegisterCommands(AppState& s) {
         keep.erase(std::unique(keep.begin(), keep.end()), keep.end());
         uint32_t from = r.r0;
         for (const uint32_t k : keep) {
-          if (k > from) d.HideRows(sheet, from, k - 1, false);
+          if (k > from) shown(from, k - 1);
           if (k >= from) from = k + 1;
         }
-        if (from <= last) d.HideRows(sheet, from, last, false);
+        if (from <= last) shown(from, last);
       }
+      d.HideLineRuns(sheet, true, show);
     });
   };
   add(Make("HideColumns", TR("Hide Columns"), nullptr, "Ctrl+0")).execute = [&s, collapse_if_all](Command&) {

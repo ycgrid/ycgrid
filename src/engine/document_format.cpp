@@ -894,26 +894,59 @@ void Document::Unmerge(uint32_t sheet, const Rect& rect) {
   wb_.dirty = true;
 }
 
-void Document::SetRowHeight(uint32_t sheet, uint32_t r0, uint32_t r1, int32_t px) {
+void Document::FitRowHeights(uint32_t sheet, std::vector<std::pair<uint32_t, int32_t>> rows) {
+  if (rows.size() <= 16) {  // a few rows: each as FitRowHeight takes it
+    for (const auto& [row, px] : rows) FitRowHeight(sheet, row, px);
+    return;
+  }
+  const Sheet* s = S(sheet);
+  if (!s) return;
+  // by height, the rows of each in runs; a row given twice takes the last height, a hidden row stays hidden
+  std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::map<int32_t, std::vector<std::pair<uint32_t, uint32_t>>> by_height;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const auto [row, px] = rows[i];
+    if ((i + 1 < rows.size() && rows[i + 1].first == row) || row >= s->row_limit || s->rows->IsHidden(row)) continue;
+    auto& runs = by_height[px];
+    if (!runs.empty() && runs.back().second + 1 == row) runs.back().second = row;
+    else runs.emplace_back(row, row);
+  }
+  for (auto& [px, runs] : by_height) SetRowHeights(sheet, std::move(runs), px);
+}
+
+void Document::SetRowHeights(uint32_t sheet, std::vector<std::pair<uint32_t, uint32_t>> runs, int32_t px) {
   if (Refuse(sheet, nullptr, Allow::FormatRows)) return;
   Sheet* s = M(sheet);
   if (!s) return;
-  r1 = std::min(r1, s->row_limit - 1);  // rows past the sheet's last one aren't there (see HideRows)
-  if (r0 > r1) return;
+  std::sort(runs.begin(), runs.end());
+  std::vector<std::pair<int64_t, int64_t>> lines;  // ascending and apart, inside the sheet
+  for (const auto& [a, b0] : runs) {
+    const uint32_t b = std::min(b0, s->row_limit - 1);  // rows past the sheet's last one aren't there (see HideRows)
+    if (a > b) continue;
+    if (!lines.empty() && int64_t{a} <= lines.back().second + 1) lines.back().second = std::max<int64_t>(lines.back().second, b);
+    else lines.emplace_back(a, b);
+  }
+  if (lines.empty()) return;
+  const uint32_t r0 = static_cast<uint32_t>(lines.front().first), r1 = static_cast<uint32_t>(lines.back().second);
   // the same height again (a click on a row border without a drag) changes nothing and leaves no Undo step: a
   // double-click to AutoFit made two, "Row Height" and "AutoFit Row Height" (Excel: one)
   bool same = true, hides = false;  // hides: a row goes from shown to hidden (height 0) or back
-  for (uint32_t r = r0; r <= r1; ++r) {
-    const int32_t was = s->rows->Size(r);
-    same = same && was == std::max(0, px);
-    hides = hides || ((was == 0) != (px <= 0));
-    if (!same && hides) break;
+  for (const auto& [a, b] : lines) {
+    for (int64_t r = a; r <= b && (same || !hides); ++r) {
+      const int32_t was = s->rows->Size(r);
+      same = same && was == std::max(0, px);
+      hides = hides || ((was == 0) != (px <= 0));
+    }
   }
   if (same) return;
-  auto& d = s->rows.mut();
-  for (uint32_t r = r0; r <= r1; ++r) d.Set(r, std::max(0, px));
+  // (all the runs in one pass over the sizes kept: a row at a time moved the entries after it, and the rows a filter
+  // shows of a 300,000-row list took 10 s)
+  s->rows.mut().SetRuns(lines, std::max(0, px));
   NoteDims(sheet, true, r0, r1);
-  if (px != s->rows->default_size()) TouchSizedRows(s, r0, r1);
+  if (px != s->rows->default_size()) {  // (as a run at a time: the last run alone may reach the sheet's edge)
+    if (lines.size() > 1) TouchSizedRows(s, r0, static_cast<uint32_t>(lines[lines.size() - 2].second));
+    TouchSizedRows(s, static_cast<uint32_t>(lines.back().first), r1);
+  }
   const Rect band{r0, 0, r1, core::kMaxCols - 1};
   // a height of 0 hides the row as Hide does: SUBTOTAL 101-111 and AGGREGATE read it (Excel 16, measured: =SUBTOTAL(
   // 103,B3) is 0 once row 3's RowHeight is 0); a row that stays shown changes nothing a formula reads
@@ -959,8 +992,9 @@ void Document::HideRows(uint32_t sheet, uint32_t r0, uint32_t r1, bool hidden) {
   // marker 0xFFFFFFFF, where r <= r1 never ended
   r1 = std::min(r1, s->row_limit - 1);
   if (r0 > r1) return;
-  auto& d = s->rows.mut();
-  for (uint32_t r = r0; r <= r1; ++r) d.Hide(r, hidden);
+  // (in one pass over the sizes kept: a row at a time moved the entries after it, 2.5 s for the rows of a filtered list
+  // of 300,000)
+  s->rows.mut().HideRuns({{r0, r1}}, hidden);
   NoteDims(sheet, true, r0, r1);
   if (hidden) TouchSizedRows(s, r0, r1);  // (a hidden row is used, as one of its own height)
   NoteOutlineHidden(sheet, true, r0, r1, hidden);

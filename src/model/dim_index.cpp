@@ -57,6 +57,86 @@ void DimIndex::Set(int64_t index, int32_t size) {
   dirty_ = true;
 }
 
+void DimIndex::SetRuns(const std::vector<std::pair<int64_t, int64_t>>& runs, int32_t size) {
+  if (runs.empty()) return;
+  size_t lines = 0;
+  for (const auto& [a, b] : runs) lines += static_cast<size_t>(b - a + 1);
+  if (lines <= 64) {  // (a row or two: no pass over every entry for them)
+    for (const auto& [a, b] : runs) {
+      for (int64_t i = a; i <= b; ++i) Set(i, size);
+    }
+    return;
+  }
+  if (stale_) Compact();
+  const size_t more = size != default_ ? lines : 0;
+  std::vector<int64_t> idx;
+  std::vector<int32_t> sizes, saved;
+  idx.reserve(idx_.size() + more);
+  sizes.reserve(idx_.size() + more);
+  saved.reserve(idx_.size() + more);
+  size_t j = 0;
+  const auto keep_until = [&](int64_t line) {  // the entries before `line` stay
+    for (; j < idx_.size() && idx_[j] < line; ++j) idx.push_back(idx_[j]), sizes.push_back(size_[j]), saved.push_back(saved_[j]);
+  };
+  for (const auto& [a, b] : runs) {
+    keep_until(a);
+    while (j < idx_.size() && idx_[j] <= b) ++j;  // (replaced, or back at the default)
+    if (size == default_) continue;
+    for (int64_t i = a; i <= b; ++i) idx.push_back(i), sizes.push_back(size), saved.push_back(0);
+  }
+  keep_until(INT64_MAX);
+  idx_.swap(idx);
+  size_.swap(sizes);
+  saved_.swap(saved);
+  dirty_ = true;
+}
+
+void DimIndex::HideRuns(const std::vector<std::pair<int64_t, int64_t>>& runs, bool hidden) {
+  size_t lines = 0;
+  for (const auto& [a, b] : runs) lines += static_cast<size_t>(b - a + 1);
+  if (lines <= 64) {
+    for (const auto& [a, b] : runs) {
+      for (int64_t i = a; i <= b; ++i) Hide(i, hidden);
+    }
+    return;
+  }
+  if (stale_) Compact();
+  const size_t more = hidden ? lines : 0;
+  std::vector<int64_t> idx;
+  std::vector<int32_t> sizes, saved;
+  idx.reserve(idx_.size() + more);
+  sizes.reserve(idx_.size() + more);
+  saved.reserve(idx_.size() + more);
+  const auto put = [&](int64_t line, int32_t size, int32_t was) { idx.push_back(line), sizes.push_back(size), saved.push_back(was); };
+  size_t j = 0;
+  const auto keep_until = [&](int64_t line) {
+    for (; j < idx_.size() && idx_[j] < line; ++j) put(idx_[j], size_[j], saved_[j]);
+  };
+  for (const auto& [a, b] : runs) {
+    keep_until(a);
+    if (hidden) {  // every line hidden, with the size it had; one hidden already as it is
+      for (int64_t i = a; i <= b; ++i) {
+        if (j < idx_.size() && idx_[j] == i) {
+          put(i, 0, size_[j] == 0 ? saved_[j] : size_[j]);
+          ++j;
+        } else {
+          put(i, 0, default_);
+        }
+      }
+    } else {  // the hidden lines back at the size they had (at the default: no entry)
+      for (; j < idx_.size() && idx_[j] <= b; ++j) {
+        if (size_[j] != 0) put(idx_[j], size_[j], saved_[j]);
+        else if (saved_[j] && saved_[j] != default_) put(idx_[j], saved_[j], 0);
+      }
+    }
+  }
+  keep_until(INT64_MAX);
+  idx_.swap(idx);
+  size_.swap(sizes);
+  saved_.swap(saved);
+  dirty_ = true;
+}
+
 void DimIndex::Hide(int64_t index, bool hidden) {
   const size_t j = Find(index);
   const bool exists = j < idx_.size() && idx_[j] == index;
