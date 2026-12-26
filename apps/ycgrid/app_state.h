@@ -650,10 +650,17 @@ bool UiWaitsForEngine(const AppState& s);   // a scripted input waits for what w
 void SetClipboardTextUtf8(HWND hwnd, const std::string& text);
 std::string ClipboardTextUtf8(HWND hwnd);
 bool ClipboardHasText(HWND hwnd);  // without writing out the text of copied cells
-// the window's clipboard messages: copied cells promise their text and write it when a program asks for it
-// (WM_RENDERFORMAT of CF_UNICODETEXT; all_formats: WM_RENDERALLFORMATS, the window closes), as Excel does
-void RenderClipboardText(AppState& s, bool all_formats);
+// whether this instance uses Windows' clipboard: a window a person sees, or a hidden one in a window station of its own
+bool SystemClipboard();
+// OpenClipboard, asked again for a quarter of a second while another program holds it
+bool OpenClipboardPatiently(HWND hwnd);
+// the window's clipboard messages: copied cells promise their text (a large copy) and the cells as another YCGrid window
+// reads them, and write each when a program asks for it (WM_RENDERFORMAT: the format; WM_RENDERALLFORMATS, the window
+// closes: 0), as Excel does
+void RenderClipboard(AppState& s, unsigned format);
 void ClipboardReleased();  // WM_DESTROYCLIPBOARD: another copy replaced this window's
+// cells another YCGrid window copied are on the clipboard: a paste takes them as it takes this window's own copy
+bool ForeignCellsOnClipboard();
 // whether a paste of that kind writes what cells hold (a table beside them grows over it), not only formats, widths or notes
 inline bool PastesContents(engine::PasteMode m) {
   using M = engine::PasteMode;

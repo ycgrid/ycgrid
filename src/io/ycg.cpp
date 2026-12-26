@@ -5293,5 +5293,9 @@ void WriteCellValue(MsgWriter& w, const core::Value& v) { WriteMsgValue(w, v); }
 bool ReadCellValue(MsgReader& r, core::Value* v) { return ReadMsgValue(r, v); }
 void WriteCellStyle(MsgWriter& w, const model::Style& s, const model::StyleTable& t) { WriteStyle(w, s, t); }
 bool ReadCellStyle(MsgReader& r, model::Style* s, model::StyleTable& t) { return ReadStyle(r, s, t); }
+void WriteCfRule(MsgWriter& w, const model::CfRule& c) { WriteCf(w, c); }
+bool ReadCfRule(MsgReader& r, model::CfRule* c) { return ReadCf(r, c); }
+void WriteDvRule(MsgWriter& w, const model::DvRule& d) { WriteDv(w, d); }
+bool ReadDvRule(MsgReader& r, model::DvRule* d) { return ReadDv(r, d); }
 
 }  // namespace yc::io

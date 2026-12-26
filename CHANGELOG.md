@@ -7,7 +7,22 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Changed
+- `yc.launch(hidden=True)` from a process that works on a window station of its own starts the YCGrid there, where it
+  uses that station's clipboard instead of one of its own: tests can check what crosses Windows' clipboard without
+  touching the person's.
+
 ### Fixed
+- Cells copied in one YCGrid window and pasted in another are what the copied cells hold, with their formulas and
+  formats. Every workbook has a window of its own, and a copy crossed Windows' clipboard as the text the cells showed,
+  typed again: 1,234.5678 shown with two decimals arrived as 1,234.57, the code `0050` as the number 50, a date shown as
+  `5-Mar` as this year's, a formula as its value, and no format came along. A formula that reads another sheet or a name
+  of its workbook arrives as the value it showed (Excel links such a formula to the first workbook). Paste Special and
+  the Paste menu work on such a copy as on the window's own, also after the first window has closed. `Range.Copy` to a
+  range of another workbook does the same from Python: it took formulas across without their formats.
+- A copy made while another program holds the clipboard (a clipboard manager, Remote Desktop) waits for it, for up to a
+  quarter of a second. When it stays held, the Error Log says that the cells aren't on the clipboard; they silently
+  weren't, and a paste in another program gave what had been copied before.
 - A code written `="0050"` in a `.csv`, as exchanges and brokers write it to keep its zeros, opens as the text `0050`,
   as in Excel. It showed as `="0050"`. Any other formula in a `.csv` stays the text it is written as.
 - A text file in UTF-16 without a byte order mark opens as its text. Each cell held its characters with zeros between

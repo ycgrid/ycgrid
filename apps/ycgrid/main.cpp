@@ -380,7 +380,7 @@ bool ReadBackbuffer(RECT crop, std::vector<uint8_t>* rgba, int* out_w, int* out_
 // Copy as Picture: put a region of the back buffer on the clipboard (CF_DIB, 32-bit)
 HWND ClipboardOwner();
 bool CopyBackbufferToClipboard(RECT crop, int* out_w, int* out_h) {
-  if (!app::UserStateSaved()) {  // a hidden instance leaves the user's clipboard alone
+  if (!app::SystemClipboard()) {  // a hidden instance leaves the user's clipboard alone
     if (out_w) *out_w = static_cast<int>(crop.right - crop.left);
     if (out_h) *out_h = static_cast<int>(crop.bottom - crop.top);
     return true;
@@ -436,7 +436,7 @@ bool CopyBackbufferToClipboard(RECT crop, int* out_w, int* out_h) {
   }
   staging->Release();
   if (!h) return false;
-  ok = ::OpenClipboard(ClipboardOwner()) != 0;
+  ok = app::OpenClipboardPatiently(ClipboardOwner());
   if (ok) {
     ::EmptyClipboard();
     ok = ::SetClipboardData(CF_DIB, h) != nullptr;
@@ -2881,11 +2881,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       ::DestroyWindow(hwnd);
       return 0;
-    case WM_RENDERFORMAT:  // a program pastes the cells this window copied: write their text now
-      if (wparam == CF_UNICODETEXT) app::RenderClipboardText(g_app, false);
+    case WM_RENDERFORMAT:  // a program pastes the cells this window copied: write what it asks for now
+      if (wparam != 0) app::RenderClipboard(g_app, static_cast<unsigned>(wparam));
       return 0;
     case WM_RENDERALLFORMATS:
-      app::RenderClipboardText(g_app, true);
+      app::RenderClipboard(g_app, 0);
       return 0;
     case WM_DESTROYCLIPBOARD:
       app::ClipboardReleased();

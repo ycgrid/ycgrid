@@ -1185,10 +1185,10 @@ Toggle and enabled state is kept in the `Command` itself (`pressed`, `enabled`, 
 - P2: draw the composition string directly in the cell (Excel's behavior); P3: evaluate switching to TSF.
 - Test list: Microsoft Bopomofo, New ChangJie, Quick, third-party IMEs (e.g. Boshiamy), Chinese / English switching (Shift).
 
-### 12.6 Clipboard (interoperating with real Excel)
+### 12.6 Clipboard
 
-- **Copy** puts: `CF_UNICODETEXT` (TSV; cells containing line breaks or tabs are quoted as in Excel), `HTML Format` (with inline styles, so formatting survives pasting into Excel / Word), and the private format `ycgrid.Cells` (full data: values, formulas, styles, merges). **Delayed rendering** is used (`SetClipboardData(fmt, NULL)` + `WM_RENDERFORMAT`), so copying 1 million cells is instant too.
-- **Paste** priority: private format → Excel's `XML Spreadsheet` format (with styles and R1C1 formulas, highest fidelity) → HTML → plain text (TSV, numbers and dates parsed according to the locale). Copying from Excel and pasting into YCGrid is how existing worksheets are brought in (§15.3).
+- **Copy** puts `CF_UNICODETEXT` (TSV of what the cells show; cells containing line breaks, tabs or quotes are quoted as in Excel) and the private format `YCGrid.Cells` (`io/clip_bytes.h`: values with every digit, the formulas that read only their own sheet, formats, merges, notes, rules). The cells are written when another YCGrid window pastes (`SetClipboardData(fmt, NULL)` + `WM_RENDERFORMAT`), and so is the text of a copy of more than 250,000 cells, so copying a million cells is instant.
+- **Paste** takes this window's own copy, else another YCGrid window's `YCGrid.Cells` (every workbook is a process, so a copy between two workbooks crosses the clipboard), else plain text, each field typed into its cell. Excel's `XML Spreadsheet` and HTML formats are not read or written: a paste from Excel brings what its cells show.
 - After copying, the moving marquee is shown until Esc or editing starts.
 - Paste Special: All, Formulas, Values, Formats, Comments and Notes, Validation, All except borders, Column widths, Formulas and number formats, Values and number formats; operations (Add, Subtract, Multiply, Divide); Skip blanks; Transpose; Paste Link.
 - Cut then paste = move (reference adjustment in §6.6).
@@ -2113,8 +2113,8 @@ As with traditional Excel, one workbook is one file that can be copied, mailed a
 ### 15.3 Exchanging data with Excel
 
 - YCGrid opens `.xlsx` / `.xlsm` and saves a copy as `.xlsx` (values, formulas, formatting; ADR 0004); it doesn't read the binary `.xls`.
-- Bringing data in from Excel: select a range (or a whole sheet) in Excel, copy, and paste into YCGrid. YCGrid reads Excel's `XML Spreadsheet` clipboard format, keeping values, formulas and most formatting (§12.6).
-- Moving data from YCGrid to Excel: copy and paste (HTML and TSV formats), or save as CSV (§15.2).
+- Bringing data in from Excel: open the workbook, or select a range in Excel, copy, and paste into YCGrid: the text of the cells, typed into YCGrid's (§12.6).
+- Moving data from YCGrid to Excel: copy and paste (the text of the cells), save a copy as `.xlsx`, or save as CSV (§15.2).
 - Existing macro projects: extract the code with `yc_extract_macros` and let AI port it to Python (§13.12). This tool only reads macro code and control lists, not workbook data.
 
 ### 15.4 AutoRecover (done)

@@ -443,6 +443,7 @@
  "Angle Clockwise": "順時針角度",
  "Angle Counterclockwise": "逆時針角度",
  "Angle of first slice": "第一扇區起始角度",
+ "Another program is using the clipboard, so the copied cells aren't on it. They can be pasted in this window; to paste them elsewhere, copy them again.": "另一個程式正在使用剪貼簿，所以複製的儲存格沒有放上去。在這個視窗內仍可貼上；要貼到別處，請再複製一次。",
  "Anova: Single Factor": "單因子變異數分析",
  "Anova: Two-Factor With Replication": "雙因子變異數分析：重複試驗",
  "Anova: Two-Factor Without Replication": "雙因子變異數分析：無重複試驗",

@@ -840,6 +840,34 @@ class Scenario:
         self.undo.clear()
         return "copied the list to a new sheet"
 
+    def task_copy_to_workbook(self):
+        """The list copied to another workbook, which is another YCGrid: what its cells hold, and their formats."""
+        import yc
+        from yc import excel as X
+
+        if self.big:
+            return None
+        ws, width = self.ws(), letter(len(self.st.cols))
+        want = self.expected()[self.st.sheet]
+        formats = [ws.Range(f"{letter(j + 1)}2").NumberFormat for j in range(len(self.st.cols))] if self.st.rows else []
+        wb = X.Workbooks.Add()
+        try:
+            there = wb.Worksheets(1)
+            ws.Range(f"A1:{width}{self.last}").Copy(there.Range("B2"))
+            got = there.Range("B2").Resize(len(want) + 1, len(want[0])).Value2
+            for i, line in enumerate(want):
+                if not all(self.same(a, b) for a, b in zip(line, got[i])):
+                    raise Failed(f"the list copied to another workbook: row {i + 2} is {list(got[i])}, expected {line}")
+            if any(v is not None for v in got[len(want)]):
+                raise Failed(f"the list copied to another workbook: more rows than the list has: {list(got[len(want)])}")
+            there_formats = [there.Range(f"{letter(j + 2)}3").NumberFormat for j in range(len(formats))]
+            if there_formats != formats:
+                raise Failed(f"the list copied to another workbook: the number formats are {there_formats}, the list's {formats}")
+        finally:
+            wb.Close(False)
+            self.conn = yc.connect(target=self.p.pid)
+        return "copied the list to another workbook"
+
     def task_pivot(self):
         """A PivotTable of Qty by Symbol and Side, its values and totals, refreshed after a change."""
         from yc import excel as X
@@ -1423,7 +1451,7 @@ class Scenario:
 
     COMMON = [("type_trade", 12), ("edit", 14), ("price", 8), ("delete_cells", 3), ("sort", 9), ("sort_two", 3), ("insert_row", 5), ("delete_rows", 6),
               ("fee_column", 4), ("insert_column", 2), ("move_column", 2), ("replace", 4), ("filter", 14), ("undo", 10), ("autosum", 3),
-              ("total_row", 2), ("copy_sheet", 3), ("pivot", 4), ("chart", 2), ("rename", 1), ("format", 4), ("remove_duplicates", 2),
+              ("total_row", 2), ("copy_sheet", 3), ("copy_to_workbook", 3), ("pivot", 4), ("chart", 2), ("rename", 1), ("format", 4), ("remove_duplicates", 2),
               ("paste_block", 5), ("save", 3), ("xlsx", 2), ("csv", 1), ("fill_series", 3),
               ("paste_special", 2), ("move_cells", 3), ("copy_whole_sheet", 2), ("subtotal", 2), ("text_to_columns", 1), ("validation", 2),
               ("cond_format", 2), ("formulas", 5), ("live_prices", 4), ("hide_columns", 2), ("pdf", 1),
