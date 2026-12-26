@@ -7,6 +7,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Fixed
+- A code written `="0050"` in a `.csv`, as exchanges and brokers write it to keep its zeros, opens as the text `0050`,
+  as in Excel. It showed as `="0050"`. Any other formula in a `.csv` stays the text it is written as.
+- A text file in UTF-16 without a byte order mark opens as its text. Each cell held its characters with zeros between
+  them, and the lines broke apart.
+
 ## 0.18.3 (2026-12-26)
 
 Workbooks go between YCGrid and Excel as they are. An Excel workbook opens with the values Excel shows, where formulas

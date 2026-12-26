@@ -26,8 +26,9 @@ Where YCGrid differs because its way is better for the people who use it.
 - `Range.RemoveDuplicates` on one cell takes the list around that cell; Excel takes the list around the active cell.
 - Values written or pasted over a whole table keep the table; Excel deletes it.
 - Delete Sheet can be undone, and Undo of Insert Sheet redone.
-- A CSV's fields are never formulas (`=1+1` opens as text): a file from outside must not run one. A number of more than
-  15 significant digits is kept exact (Decimal).
+- A CSV's fields are never formulas (`=1+1` opens as text): a file from outside must not run one. A text between quotes
+  alone (`="0050"`, an exchange's way to keep a code's zeros) is that text. A number of more than 15 significant digits
+  is kept exact (Decimal).
 - Python's write to a range partly locked, or a copy to several areas of which one can't take it, changes nothing and
   raises; Excel writes part of it first.
 - Rows inserted or an array spilled past row 1,048,576 grow the sheet; Excel refuses or shows #SPILL!. So
