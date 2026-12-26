@@ -1275,7 +1275,7 @@ class Scenario:
         "running sum": ("=SUMIFS(C$2:C2,A$2:A2,A2)", lambda t: t.running(lambda i: t.q[i], by=True), False),
         "highest": ("=MAXIFS(D$2:D${e},A$2:A${e},A2)", lambda t: t.each(lambda g: max(t.p[i] for i in g)), False),
         "average": ("=AVERAGEIFS(D$2:D${e},A$2:A${e},A2)", lambda t: t.each(lambda g: math.fsum(t.p[i] for i in g) / len(g)), False),
-        "share": ("=C2/SUM(C$2:C${e})", lambda t: [v / sum(t.q) for v in t.q], False),
+        "share": ("=C2/SUM(C$2:C${e})", lambda t: (lambda total: [v / total for v in t.q])(sum(t.q)), False),
         "share of its symbol": ("=C2/SUMIFS(C$2:C${e},A$2:A${e},A2)", lambda t: [v / w for v, w in zip(t.q, t.each(lambda g: sum(t.q[i] for i in g)))], False),
         "rank": ("=RANK.EQ(D2,D$2:D${e})", lambda t: t.ranks(), False),
         "rank in its symbol": ('=COUNTIFS(A$2:A${e},A2,D$2:D${e},">"&D2)+1', lambda t: t.ranks(by=True), False),
