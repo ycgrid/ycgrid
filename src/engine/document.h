@@ -1722,6 +1722,9 @@ class Document : public formula::SheetResolver {
   std::vector<std::pair<uint32_t, core::CellPos>> deferred_calc_;  // and its formulas that may fill a table column
   std::vector<std::pair<uint32_t, core::CellPos>> deferred_calc_whole_;  // the first rows of table columns it wrote whole
   const std::vector<Rect>* growth_written_ = nullptr;  // GrowDeferredTables: every cell its write wrote, on that sheet
+  // GrowTables: for a table (id), whether the write's cells beside it are several runs of rows (asked once a table:
+  // the runs a filter leaves of an entry are thousands)
+  std::vector<std::pair<uint32_t, bool>>* growth_split_ = nullptr;
   // header cells a table grew over to the right and the style its header row shares, which each takes once
   // SyncTableHeaders made it text: {sheet, r, c, style}
   std::vector<std::array<uint32_t, 4>> grown_header_styles_;

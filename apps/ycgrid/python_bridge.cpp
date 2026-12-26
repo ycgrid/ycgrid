@@ -3056,20 +3056,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         });
       }
       if (one && !(runs.size() == 1 && runs[0] == asked)) {
-        // a small range: a request a run, each fitting its rows' heights as a write does (below). A larger one, which
-        // fits none: every run in one call of the engine. A request a run, each waiting for the engine and its
-        // snapshot, took 10 s for the 120,000 runs a filter shows of a 300,000-row list
-        if (asked.Rows() <= 2000 && asked.Count() <= 20000) {
-          for (size_t i = 0; i < runs.size(); ++i) {
-            MV q = p;
-            q.Set("rect", rect4(runs[i]));
-            q.Set("all_rows", MV::Bool(true));
-            if (formula) q.Set("values", MV::Str(texts[i]));
-            Dispatch(c, m, q, ec, em);
-            if (ec && !ec->empty()) return MV();
-          }
-          return {};
-        }
+        // every run in one call of the engine (below): a request a run, each waiting for the engine and its snapshot,
+        // took 10 s for the 120,000 runs a filter shows of a 300,000-row list, and each run alone grew a table beside
+        // it, which the runs together don't (Document::GrowTables)
         if (runs.empty()) return {};
         many = std::move(runs);
         for (std::string& text : texts) many_texts.push_back(MV::Str(std::move(text)));
@@ -3426,15 +3415,25 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           d.GrowDeferredTables();
         }
       }
-      if (err_code.empty()) {
-        for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
-      }
       written = true;
     };
     eng.Call([&](Document& d) {
       d.ForeignWrite();
       if (many.empty()) write(d, asked, asked_vals);
+      // the runs a filter shows: a table beside them is asked to grow once, for all of them (several runs grow nothing)
+      const bool grow_once = !many.empty() && !d.defer_table_growth;
+      if (grow_once) d.defer_table_growth = true;
       for (size_t i = 0; i < many.size() && err_code.empty(); ++i) write(d, many[i], many_texts.empty() ? asked_vals : &many_texts[i]);
+      if (grow_once) {
+        d.no_calc_fill = p.GetBool("one_of_areas");
+        d.DropDeferredGrowth();
+        d.NoteDeferredWrite(sheet, many);
+        d.GrowDeferredTables();
+        d.no_calc_fill = false;
+      }
+      if (written && err_code.empty()) {
+        for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
+      }
       // Application.EnableEvents = False: the recalculation this write causes fires no Calculate either (Excel
       // calculates during the write, while events are off)
       if (!events && written && err_code.empty()) d.RecalcWithoutEvents();

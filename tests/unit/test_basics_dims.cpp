@@ -3227,6 +3227,52 @@ TEST_CASE("The rows a filter shows take a height, values and a formula, and are 
   CHECK(t.d.S(sh)->rows->IsHidden(lines[5].second + 1));
 }
 
+TEST_CASE("Several runs of rows written beside a table at once grow nothing, one run grows it") {
+  // Excel 16 (measured through Range.Value 2026-12-27): D2:D9 = 5 beside A1:C9 grows the table, also where its filter
+  // shows one run of rows; D2,D5 and D2:D3,D6:D7 don't, nor D2:D4 where the filter hides row 3. YCGrid asked each
+  // run on its own: Ctrl+Enter over a column beside a filtered table of 300,000 rows took 27 s
+  const auto written = [](yctest::Doc& t, const std::vector<Rect>& runs) {
+    t.d.defer_table_growth = true;  // as an entry over several areas writes them
+    for (const Rect& r : runs) t.d.SetValues(t.sheet(), r, std::vector<yc::core::Value>(r.Count(), yc::core::Value::Number(5)));
+    t.d.DropDeferredGrowth();
+    t.d.NoteDeferredWrite(t.sheet(), runs);
+    t.d.GrowDeferredTables();
+    return t.d.S(t.sheet())->tables->front().range;
+  };
+  struct Case {
+    std::vector<Rect> runs;
+    uint32_t last_col;
+  };
+  for (const Case& c : {Case{{Rect{1, 3, 8, 3}}, 3}, Case{{Rect{3, 3, 4, 3}}, 3}, Case{{Rect{1, 3, 1, 3}, Rect{1, 3, 8, 3}}, 3},  // one run (the active cell noted apart)
+                        Case{{Rect{1, 3, 1, 3}, Rect{4, 3, 4, 3}}, 2}, Case{{Rect{1, 3, 2, 3}, Rect{5, 3, 6, 3}}, 2},
+                        Case{{Rect{1, 3, 1, 3}, Rect{3, 3, 4, 3}, Rect{6, 3, 7, 3}}, 2}}) {
+    yctest::Doc t;
+    std::vector<yc::core::Value> v;
+    for (uint32_t r = 0; r < 9; ++r) {
+      for (uint32_t k = 0; k < 3; ++k) v.push_back(r ? yc::core::Value::Number(r * 10 + k) : yc::core::Value::String(std::string(1, static_cast<char>('a' + k))));
+    }
+    t.d.SetValues(t.sheet(), Rect{0, 0, 8, 2}, v);
+    REQUIRE(t.d.AddTable(t.sheet(), Rect{0, 0, 8, 2}, true, "") != 0);
+    INFO(c.runs.size() << " runs from row " << c.runs.front().r0 + 1);
+    CHECK(written(t, c.runs) == Rect{0, 0, 8, c.last_col});
+  }
+  // the runs a filter leaves of a column beside a long table: asked once, not once a run
+  yctest::Doc t;
+  const uint32_t n = 60000;
+  std::vector<yc::core::Value> v;
+  for (uint32_t r = 0; r <= n; ++r) {
+    v.push_back(r ? yc::core::Value::Number(r) : yc::core::Value::String("a"));
+    v.push_back(r ? yc::core::Value::Number(r % 7) : yc::core::Value::String("b"));
+  }
+  t.d.SetValues(t.sheet(), Rect{0, 0, n, 1}, v);
+  REQUIRE(t.d.AddTable(t.sheet(), Rect{0, 0, n, 1}, true, "") != 0);
+  std::vector<Rect> runs;
+  for (uint32_t r = 1; r + 1 <= n; r += 5) runs.push_back(Rect{r, 2, r + 1, 2});
+  const auto t0 = std::chrono::steady_clock::now();
+  CHECK(written(t, runs) == Rect{0, 0, n, 1});
+  CHECK(Seconds(t0) < Limit(1.0));  // 4 s
+}
+
 TEST_CASE("Cells cleared one run at a time under a running total ask for its formulas once") {
   // Delete over the rows a filter shows: the readers of the first 64 runs were looked for run by run, and under a
   // running total each cell has the whole column's: 64 times 300,000 of them, 5 s

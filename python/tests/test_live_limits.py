@@ -565,6 +565,47 @@ class LongListTest(unittest.TestCase):
         table.Range.AutoFilter()
         self.assertEqual([r[0] for r in long.Range(f"A2:A{len(left) + 1}").Value2], left)
 
+    def test_runs_of_rows_written_beside_a_table_grow_it_as_in_excel(self):
+        # Excel 16 (measured through Range.Value 2026-12-27, an Excel of the probe's own): one run of rows written beside
+        # A1:C9 grows the table, the several runs a filter leaves of the entry don't. YCGrid grew it at the first run
+        # from Python, and by the keys asked each run on its own: Ctrl+Enter over a column beside a filtered table of
+        # 300,000 rows took 27 s
+        from yc import excel
+
+        alt = lambda i: "Buy" if i % 3 else "Sell"  # noqa: E731
+        top = lambda i: "Buy" if i <= 5 else "Sell"  # noqa: E731
+        for case, side, crit, addr, what, columns, col_d in (
+                ("no filter", alt, None, "D2:D9", 5, 4, [5] * 8),
+                ("a filter's runs", alt, "Buy", "D2:D9", 5, 3, [5, None, 5, 5, None, 5, 5, None]),
+                ("a formula over a filter's runs", alt, "Buy", "D2:D9", "=C2*2", 3, [4, None, 8, 10, None, 14, 16, None]),
+                ("one cell", alt, "Buy", "D2", 5, 4, [5] + [None] * 7),
+                ("a filter that shows one run", top, "Buy", "D2:D9", 5, 4, [5, 5, 5, 5, None, None, None, None]),
+                ("a filter that hides nothing", alt, "*", "D2:D9", 5, 4, [5] * 8),
+                ("one run of a filter's", alt, "Buy", "D4:D5", 5, 4, [None, None, 5, 5, None, None, None, None]),
+                ("two runs of a filter's", alt, "Buy", "D2:D4", 5, 3, [5, None, 5, None, None, None, None, None])):
+            ws = excel.Worksheets.Add()
+            ws.Range("A1:C9").Value = [["Name", "Side", "Qty"]] + [[f"n{i}", side(i), i] for i in range(2, 10)]
+            lo = ws.ListObjects.Add(excel.xlSrcRange, ws.Range("A1:C9"), None, excel.xlYes)
+            if crit:
+                lo.Range.AutoFilter(2, crit)
+            if isinstance(what, str):
+                ws.Range(addr).Formula = what
+            else:
+                ws.Range(addr).Value = what
+            self.assertEqual((lo.Range.Columns.Count, [r[0] for r in ws.Range("D2:D9").Value2]), (columns, col_d), case)
+        # by the keys, beside a long table
+        n, ws = 60000, excel.Worksheets.Add()
+        ws.Activate()
+        side = lambda i: ("Buy", "Sell")[i * 7 % 5 < 2]  # noqa: E731
+        ws.Range(f"A1:C{n + 1}").Value = [["Id", "Side", "Qty"]] + [[i, side(i), i % 100] for i in range(n)]
+        table = ws.ListObjects.Add(excel.xlSrcRange, ws.Range(f"A1:C{n + 1}"), None, excel.xlYes)
+        table.Range.AutoFilter(2, "Buy")
+        t = time.perf_counter()
+        self.keys(f"g:D3:D{n + 1}|t:=C3*2|k:c-Enter|w:4")
+        ws.Range("A1").Value2
+        self.assertLess(time.perf_counter() - t, 4.0)  # 6 s for these 60,000 rows, 27 for 300,000
+        self.assertEqual((table.Range.Columns.Count, ws.Range("D3").Formula, ws.Range("D4").Formula, ws.Range("D5").Formula), (3, "=C3*2", "=C4*2", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

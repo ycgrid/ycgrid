@@ -1405,17 +1405,23 @@ void Document::GrowTables(const std::vector<std::pair<uint32_t, Rect>>& list_in)
   }
   list = std::move(merged);
   Begin(TR("Table AutoExpansion"));
-  for (const auto& [sheet, w] : list) {
-    // the cells the write wrote are its own, whichever of its parts noted them (Ctrl+Enter: the active cell, then the
-    // fill over the others)
-    std::vector<Rect> written;
-    for (const auto& [sh2, w2] : list) {
-      if (sh2 == sheet) written.push_back(w2);
+  // the cells the write wrote are its own, whichever of its parts noted them (Ctrl+Enter: the active cell, then the
+  // fill over the others): listed once a sheet (the list is sorted by sheet), not once for each of them
+  std::vector<Rect> written;
+  std::vector<std::pair<uint32_t, bool>> split;
+  growth_split_ = &split;
+  for (size_t i = 0; i < list.size(); ++i) {
+    const uint32_t sheet = list[i].first;
+    if (i == 0 || list[i - 1].first != sheet) {
+      written.clear();
+      split.clear();
+      for (size_t k = i; k < list.size() && list[k].first == sheet; ++k) written.push_back(list[k].second);
     }
     growth_written_ = &written;
-    AutoExpandTable(sheet, w);
+    AutoExpandTable(sheet, list[i].second);
     growth_written_ = nullptr;
   }
+  growth_split_ = nullptr;
   Commit();
 }
 
@@ -1561,6 +1567,30 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
           return x.c1 > t.range.c1 && x.c0 <= w.c1 && (x.r0 < t.range.r0 || x.r1 > t.range.r1);
         })) {
       continue;
+    }
+    // nor for several runs of rows written beside it at once: the areas of a selection, the rows a filter leaves of an
+    // entry (Excel 16, measured through Range.Value 2026-12-27: D2:D9 = 5 beside A1:C9 grows it, also where its filter
+    // shows one run of rows; D2,D5 and D2:D3,D6:D7 don't, nor D2:D4 where the filter hides row 3). Each run was asked
+    // on its own with every other run's cells looked for among what was written: Ctrl+Enter over a column beside a
+    // filtered table of 300,000 rows took 27 s
+    if (right && growth_written_ && growth_split_) {
+      auto known = std::find_if(growth_split_->begin(), growth_split_->end(), [&](const auto& x) { return x.first == t.id; });
+      if (known == growth_split_->end()) {
+        std::vector<std::pair<uint32_t, uint32_t>> rows;
+        for (const Rect& x : *growth_written_) {
+          if (x.c1 > t.range.c1 && x.r1 >= t.range.r0 && x.r0 <= t.range.r1) rows.emplace_back(x.r0, x.r1);
+        }
+        std::sort(rows.begin(), rows.end());
+        bool several = false;
+        uint32_t last = rows.empty() ? 0 : rows.front().second;
+        for (size_t k = 1; k < rows.size() && !several; ++k) {
+          several = rows[k].first > uint64_t{last} + 1;
+          last = std::max(last, rows[k].second);
+        }
+        growth_split_->emplace_back(t.id, several);
+        known = growth_split_->end() - 1;
+      }
+      if (known->second) continue;
     }
     Rect nr = t.range;
     if (below) nr.r1 = w.r1;
