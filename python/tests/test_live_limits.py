@@ -321,7 +321,7 @@ class LongListTest(unittest.TestCase):
                     t = time.time()
                     st = self.conn.request("ui.state", {})
                     longest = max(longest, time.time() - t)
-                    if "Saved" in st["status"]:
+                    if "Saved" in st["status"] and os.path.exists(path):  # (the status still says so of the copy before)
                         break
                     if st.get("dialog_text"):
                         self.keys("k:Enter|w:2")  # what the copy leaves out: go on
@@ -564,6 +564,29 @@ class LongListTest(unittest.TestCase):
         long.AutoFilterMode = False
         table.Range.AutoFilter()
         self.assertEqual([r[0] for r in long.Range(f"A2:A{len(left) + 1}").Value2], left)
+
+    def test_a_cell_pasted_down_its_lists_column_under_a_conditional_format(self):
+        # each pasted cell made way in the rule and was taken in again, which cut the rule's range around it: a cell
+        # copied and pasted over a column of 30,000 rows took 36 s, of 300,000 an hour
+        from yc import excel
+
+        n, ws = 100000, self.ws
+        ws.Range(f"A1:C{n + 1}").Value = [["Id", "Qty", "Px"]] + [[i, i % 50, 1.5 + i % 9] for i in range(n)]
+        ws.Range(f"A2:C{n + 1}").FormatConditions.Add(excel.xlExpression, Formula1="=$B2>40").Interior.Color = 255
+        t = time.perf_counter()
+        self.keys(f"g:B2|k:c-C|g:B2:B{n + 1}|k:c-V|w:3|k:Escape|w:2")
+        self.assertEqual(ws.Range(f"B{n + 1}").Value2, 0)
+        self.assertLess(time.perf_counter() - t, 5.0)
+        rules = ws.Range(f"A2:C{n + 1}").FormatConditions
+        self.assertEqual((rules.Count, rules(1).AppliesTo.Address, rules(1).Formula1), (1, f"$A$2:$C${n + 1}", "=$B2>40"))
+        self.keys("k:c-Z|w:3")
+        self.assertEqual((ws.Range(f"B{n + 1}").Value2, rules(1).AppliesTo.Address), ((n - 1) % 50, f"$A$2:$C${n + 1}"))
+        # and where the rule doesn't hold the cells yet, it takes them in as a range
+        t = time.perf_counter()
+        self.keys(f"g:B2|k:c-C|g:F2:F{n + 1}|k:c-V|w:3|k:Escape|w:2")
+        self.assertEqual(ws.Range(f"F{n + 1}").Value2, 0)
+        self.assertLess(time.perf_counter() - t, 8.0)
+        self.assertLessEqual(sum(ws.Cells.FormatConditions(k).AppliesTo.Areas.Count for k in range(1, ws.Cells.FormatConditions.Count + 1)), 4)
 
     def test_runs_of_rows_written_beside_a_table_grow_it_as_in_excel(self):
         # Excel 16 (measured through Range.Value 2026-12-27, an Excel of the probe's own): one run of rows written beside

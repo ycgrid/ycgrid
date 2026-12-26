@@ -84,6 +84,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Ctrl+- in the table): what stands beside those rows goes with them, and a range over them shrinks. YCGrid took the
   table's cells only, a run of shown rows at a time: 200 rows of a 300,000-row table took 39 s, and a whole column's
   shown rows never ended.
+- A cell copied and pasted over a column of a list with a conditional format is pasted in half a second for 300,000
+  rows. Each pasted cell made way in the rule and was taken in again, which cut the rule's range around it: 20,000
+  rows took 14 s, 30,000 took 36 s, and a long list didn't answer for an hour. The rule is one range afterwards, as it
+  was; pasted where the rule doesn't reach, the cells are one more range of it.
 - Delete over a column of a filtered list beside running totals takes a second on 300,000 rows (6 s, with a frame of
   more than a second): the formulas that read each run of cleared rows were looked for run by run.
 - Several runs of rows written beside a table at once grow nothing, as in Excel: an entry confirmed with Ctrl+Enter

@@ -1750,6 +1750,12 @@ class Document : public formula::SheetResolver {
   mutable const Rect* copy_bound_ = nullptr;
   bool block_too_large_ = false;
   bool merges_cleared_ = false;  // PasteRepeated took the merged areas under all its tiles out already
+  bool keep_rules_ = false;      // ... and found the conditional formats under them the copy's own: each tile leaves them
+  // a rule's formula written for one first cell, written for another (relative references move with it)
+  std::string MovedRuleFormula(const std::string& f, core::CellPos from, core::CellPos to) const;
+  // one copied cell's conditional formats hold every cell of its tiles from (r, c) already, each as the copy would
+  // have it, and no other rule does: pasted there, the rules stay as they are
+  bool RulesHoldAlready(uint32_t sheet, const ClipData& clip, uint32_t r, uint32_t c, uint32_t tile_r, uint32_t tile_c) const;
   bool table_column_insert_ = false;  // TableInsertColumn: the table's own filter doesn't refuse its column
   // the rules a copy repeated over several tiles made, by the rule copied: the tiles after the first join them (one rule over
   // the destination, as Excel 16 makes, measured 2026-12-02)

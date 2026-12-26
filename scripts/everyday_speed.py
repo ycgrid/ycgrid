@@ -111,6 +111,9 @@ class Run:
         self.step("copy, paste values", lambda: self.inp(f"g:D2:D{last}|k:c-C|g:G2|x:PasteValues|w:3|k:Escape"))
         self.step("fill down", lambda: self.inp(f"g:G2:G{last}|k:c-D"))
         self.step("fill a formula", lambda: self.inp(f"g:G2:G{last}|t:=D2+1|k:c-Enter"))
+        self.step("paste a cell over a column", lambda: self.inp(f"g:D2|k:c-C|g:D2:D{last}|k:c-V|w:2|k:Escape"))
+        if filtered:  # (beside it: a table is asked whether it grows, once for all the runs the filter leaves)
+            self.step("a formula beside it with Ctrl+Enter", lambda: self.inp(f"g:H2:H{last}|t:=D2*2|k:c-Enter"))
         self.step("sort", lambda: self.inp("g:E3|x:SortAscending"), limit=max(5, self.a.limit))
         self.step("insert a row", lambda: self.inp("g:20:20|k:c-S-Equal"))
         self.step("insert a column", lambda: self.inp("g:C:C|k:c-S-Equal"))
@@ -225,14 +228,18 @@ class Run:
             self.edits(w, True)
             w.Range(f"A1:G{last}").AutoFilter(3)
             w.Range(f"M2:O{last}").ClearContents()
-            print(" made from the list", flush=True)
-            name = w.Name
-            self.whole(w)
-            # a macro's way to drop what a filter shows: the rows go in one shift, not a run of them at a time
+            # a macro's way to drop what a filter shows: the rows go in one shift, not a run of them at a time (on a copy of
+            # the sheet: the list stays whole for what is made from it)
             from yc import excel as X
 
-            w = X.Worksheets(name)  # (in the workbook opened last: its first sheet is the PivotTable's)
-            self.step("filter, then Rows.Delete from Python", lambda: (w.Range(f"A1:G{last}").AutoFilter(3, "Buy"), w.Rows(f"2:{last}").Delete()), undo=False)
+            w.Copy(After=w)
+            twin = X.Worksheets(w.Index + 1)
+            self.step("filter, then Rows.Delete from Python", lambda: (twin.Range(f"A1:G{last}").AutoFilter(3, "Buy"), twin.Rows(f"2:{last}").Delete()), undo=False)
+            X.Application.DisplayAlerts = False
+            twin.Delete()
+            w.Activate()
+            print(" made from the list", flush=True)
+            self.whole(w)
         except Exception as e:  # noqa: BLE001
             self.bad.append("stopped")
             print(f"  FAIL stopped: {'YCGrid ended' if self.p.poll() is not None else str(e)[:300]}", flush=True)

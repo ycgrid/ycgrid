@@ -1439,6 +1439,92 @@ TEST_CASE("Paste: one cell with data validation pasted over 50,000 cells keeps t
   CHECK(covered == 50001);
 }
 
+TEST_CASE("Paste: a cell of a list with a conditional format pasted down its column leaves the rule whole") {
+  // each pasted cell made way in the rule and was taken in again, which cut the rule's range around it: one cell
+  // copied and pasted over a column of 30,000 rows took 36 s, of 300,000 an hour
+  using yc::core::Rect;
+  const auto covered = [](const yctest::Doc& t) {
+    uint64_t cells = 0;
+    for (const auto& r : *t.d.S(t.sheet())->cond_formats) {
+      for (const Rect& x : r.ranges) cells += x.Count();
+    }
+    return cells;
+  };
+  for (const uint32_t n : {40u, 60000u}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    std::vector<yc::core::Value> v;
+    for (uint32_t r = 0; r < n; ++r) {
+      for (uint32_t c = 0; c < 3; ++c) v.push_back(yc::core::Value::Number(r % 50 + c));
+    }
+    t.d.SetValues(sh, Rect{1, 0, n, 2}, v);
+    yc::model::CfRule e;
+    e.type = yc::model::CfType::Expression;
+    e.ranges = {Rect{1, 0, n, 2}};
+    e.formula1 = "$B2>40";
+    t.d.SetCondFormats(sh, {e});
+    yc::engine::ClipData clip = t.d.Copy(sh, Rect{1, 1, 1, 1});  // B2, as Ctrl+C takes it
+    clip.carry_notes = true;
+    REQUIRE(clip.rules.size() == 1);
+    INFO(n << " rows");
+    auto t0 = std::chrono::steady_clock::now();
+    t.d.Begin("paste");
+    t.d.PasteRepeated(sh, 1, 1, n, 1, clip);  // down its own column: the rule is as it was
+    t.d.Commit();
+    CHECK(Seconds(t0) < Limit(2.0));
+    REQUIRE(t.d.S(sh)->cond_formats->size() == 1);
+    CHECK(t.d.S(sh)->cond_formats->front().ranges == e.ranges);
+    CHECK(t.d.S(sh)->cond_formats->front().formula1 == "$B2>40");
+    CHECK(t.d.S(sh)->GetValue(n, 1).AsDouble() == 1);
+    t0 = std::chrono::steady_clock::now();
+    t.d.Begin("paste");
+    t.d.PasteRepeated(sh, 1, 2, n, 1, clip);  // down the column beside it, under the same rule: C reads $B as before
+    t.d.Commit();
+    CHECK(Seconds(t0) < Limit(2.0));
+    CHECK(covered(t) == 3ull * n);
+    CHECK(t.d.S(sh)->cond_formats->size() == 1);
+    t0 = std::chrono::steady_clock::now();
+    t.d.Begin("paste");
+    t.d.PasteRepeated(sh, 1, 5, n, 1, clip);  // and down a column the rule doesn't hold: it takes it in, a range of it
+    t.d.Commit();
+    CHECK(Seconds(t0) < Limit(2.0));
+    CHECK(covered(t) == 4ull * n);
+    uint64_t ranges = 0;
+    for (const auto& r : *t.d.S(sh)->cond_formats) ranges += r.ranges.size();
+    CHECK(ranges <= 4);
+    REQUIRE(t.d.Undo());
+    REQUIRE(t.d.Undo());
+    REQUIRE(t.d.Undo());
+    REQUIRE(t.d.S(sh)->cond_formats->size() == 1);
+    CHECK(t.d.S(sh)->cond_formats->front().ranges == e.ranges);
+    CHECK(t.d.S(sh)->GetValue(n, 1).AsDouble() == (n - 1) % 50 + 1);
+  }
+  // a cell pasted where another rule holds the cells makes way for the copy, as before
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  t.Set("D1", "2");
+  yc::model::CfRule a, b;
+  a.type = b.type = yc::model::CfType::Expression;
+  a.ranges = {Rect{0, 0, 9, 0}};
+  a.formula1 = "$A1>0";
+  b.ranges = {Rect{0, 3, 9, 3}};
+  b.formula1 = "$D1>1";
+  t.d.SetCondFormats(sh, {a, b});
+  yc::engine::ClipData clip = t.d.Copy(sh, Rect{0, 0, 0, 0});
+  clip.carry_notes = true;
+  t.d.Begin("paste");
+  t.d.PasteRepeated(sh, 2, 3, 3, 1, clip);  // A1 over D3:D5
+  t.d.Commit();
+  uint64_t on_d = 0;
+  for (const auto& r : *t.d.S(sh)->cond_formats) {
+    for (const Rect& x : r.ranges) {
+      if (x.c0 == 3 && r.formula1.find("$D") != std::string::npos) on_d += x.Count();
+    }
+  }
+  CHECK(on_d == 7);  // D1:D2 and D6:D10 keep the rule that reads $D; D3:D5 have the copy's
+}
+
 TEST_CASE("Paste: a merged cell pasted over 100,000 cells is done in a moment") {
   // each tile's paste removed the merged areas under it by walking every merged area, and added its own: the list
   // grew a tile at a time (the same shape as the rules' ranges)

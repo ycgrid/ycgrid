@@ -329,10 +329,66 @@ ClipData Document::CopyFrom(const Sheet& from, uint32_t sheet, const Rect& rect_
   return clip;
 }
 
+std::string Document::MovedRuleFormula(const std::string& f, core::CellPos from, core::CellPos to) const {
+  if (f.empty()) return f;
+  std::string_view t = f;
+  const bool eq = t[0] == '=';
+  if (eq) t.remove_prefix(1);
+  formula::ParseResult pr = formula::Parse(t, from, this);
+  if (!pr.ok) return f;
+  return (eq ? "=" : "") + formula::ToA1(pr.root, to, this);
+}
+
+bool Document::RulesHoldAlready(uint32_t sheet, const ClipData& clip, uint32_t r, uint32_t c, uint32_t tile_r, uint32_t tile_c) const {
+  const Sheet* s = S(sheet);
+  if (!s || clip.rows != 1 || clip.cols != 1 || clip.rules.empty() || !clip.carry_notes || clip.src_sheet != sheet) return false;
+  if (uint64_t{r} + tile_r > s->row_limit || uint64_t{c} + tile_c > core::kMaxCols) return false;
+  const Rect all{r, c, r + tile_r - 1, c + tile_c - 1};
+  size_t there = 0;
+  for (const model::CfRule& ex : *s->cond_formats) {
+    there += std::any_of(ex.ranges.begin(), ex.ranges.end(), [&](const Rect& x) { return x.Intersects(all); });
+  }
+  if (there != clip.rules.size()) return false;
+  const auto rebased = [&](model::CfRule x, core::CellPos from, core::CellPos to) {
+    x.formula1 = MovedRuleFormula(x.formula1, from, to);
+    x.formula2 = MovedRuleFormula(x.formula2, from, to);
+    for (auto& th : x.icon_thresholds) th.formula = MovedRuleFormula(th.formula, from, to);
+    return x;
+  };
+  for (const ClipData::Rule& cr : clip.rules) {
+    const auto ex = std::find_if(s->cond_formats->begin(), s->cond_formats->end(), [&](const model::CfRule& x) { return x.id == cr.rule.id; });
+    if (ex == s->cond_formats->end() || cr.rule.ranges.size() != 1 || !(cr.rule.ranges[0] == Rect{0, 0, 0, 0})) return false;
+    if (std::none_of(ex->ranges.begin(), ex->ranges.end(), [&](const Rect& x) { return x.Contains(all); })) return false;
+    const core::CellPos eb{ex->ranges.front().r0, ex->ranges.front().c0};
+    const model::CfRule there_is = rebased(*ex, eb, eb);
+    // (the first tile and the last: between them the rule's formula moves as the cells do)
+    for (const core::CellPos at : {core::CellPos{all.r0, all.c0}, core::CellPos{all.r1, all.c1}}) {
+      if (!model::SameRuleLook(rebased(rebased(cr.rule, cr.base, at), at, eb), there_is)) return false;
+    }
+  }
+  return true;
+}
+
 void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t tile_r, uint32_t tile_c, const ClipData& clip, PasteMode mode,
                              bool transpose, bool skip_blanks, PasteOp op) {
   const Sheet* s = S(sheet);
   if (!clip.rows || !clip.cols || !tile_r || !tile_c || !s) return;
+  // One copied cell under conditional formats, repeated: where a paste changes nothing in the rules (it carries none,
+  // or every cell under the tiles holds the copy's rules already: a cell pasted down its own list's column), its
+  // cells go as a plain cell's, in blocks, and the rules stay. A paste a tile, each asking the rules, took 3 s for a
+  // column of 300,000 rows
+  if (clip.rows == 1 && clip.cols == 1 && uint64_t{tile_r} * tile_c > 256 && !clip.rules.empty() && !keep_rules_ && !transpose) {
+    const bool carries = mode == PasteMode::All || mode == PasteMode::NoBorders || mode == PasteMode::AllSourceTheme || mode == PasteMode::AllMergingCf ||
+                         mode == PasteMode::Formats;
+    if (!carries || (mode != PasteMode::AllMergingCf && RulesHoldAlready(sheet, clip, r, c, tile_r, tile_c))) {
+      ClipData bare = clip;
+      bare.rules.clear();
+      keep_rules_ = true;
+      PasteRepeated(sheet, r, c, tile_r, tile_c, bare, mode, transpose, skip_blanks, op);
+      keep_rules_ = false;
+      return;
+    }
+  }
   uint32_t rows, cols;  // a tile's, as selected: rows 2:3 repeat every two rows whatever the used range holds of them
   PasteSize(clip, *s, transpose, &rows, &cols);
   if (PasteTooLarge(clip, PasteTiles{tile_r, tile_c, false})) {
@@ -537,15 +593,7 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
   if (!s) return Rect::Cell(r, c);
   const Rect dest{r, c, r + rows - 1, c + cols - 1};
   // a rule formula written for one first cell, written for another (relative references move with it)
-  auto moved = [&](const std::string& f, core::CellPos from, core::CellPos to) -> std::string {
-    if (f.empty()) return f;
-    std::string_view t = f;
-    const bool eq = t[0] == '=';
-    if (eq) t.remove_prefix(1);
-    formula::ParseResult pr = formula::Parse(t, from, this);
-    if (!pr.ok) return f;
-    return (eq ? "=" : "") + formula::ToA1(pr.root, to, this);
-  };
+  auto moved = [&](const std::string& f, core::CellPos from, core::CellPos to) { return MovedRuleFormula(f, from, to); };
   // Paste Special > Comments and Notes / Validation, and the notes and validation that come with All
   const bool all_like = mode == PasteMode::All || mode == PasteMode::NoBorders || mode == PasteMode::AllSourceTheme || mode == PasteMode::AllMergingCf;
   auto paste_notes = [&] {
@@ -862,7 +910,8 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
   // conditional formatting comes with the formats (not transposed): the destination's rules make way, each copied
   // rule is placed on the pasted cells, and a rule that is the same as one already there grows that one
   // (a sort leaves them on their cells: each line it moved cut a hole into every rule, 50,000 lines took 13 s)
-  if (want_styles && !sorting_lines_ && mode != PasteMode::ValuesAndFormats && !numfmt_only && !transpose && (!clip.rules.empty() || !s->cond_formats->empty())) {
+  if (want_styles && !sorting_lines_ && !keep_rules_ && mode != PasteMode::ValuesAndFormats && !numfmt_only && !transpose &&
+      (!clip.rules.empty() || !s->cond_formats->empty())) {
     // a copy (the clipboard's, Copy Destination) joins the rule it came from only when the pasted cells make one line
     // with it (B2:B7 pasted on B8, B2:D2 on E2) or land on it; anywhere else it is a rule of its own, first, though an
     // alike rule is there (Excel 16, measured 2026-12-02: 40 copies). A fill grows the alike rule that is there
@@ -875,14 +924,48 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
         }
       }
     }
-    // All merging conditional formats: the destination's rules stay and the copied ones are added
-    if (mode != PasteMode::AllMergingCf) ClearCondFormats(sheet, whole);
     auto rebased = [&](model::CfRule x, core::CellPos from, core::CellPos to) {
       x.formula1 = moved(x.formula1, from, to);
       x.formula2 = moved(x.formula2, from, to);
       for (auto& t : x.icon_thresholds) t.formula = moved(t.formula, from, to);
       return x;
     };
+    // The pasted cells are under the copied rules already, each as the copy would have it, and under no other rule (a
+    // cell copied and pasted down its own list's column): the rules stay as they are. Each pasted cell made way and
+    // was taken in again, which cut the rule's range around it: a cell pasted over a column of 30,000 rows took 36 s,
+    // of 300,000 an hour
+    bool as_it_is = copy && clip.src_sheet == sheet && !clip.rules.empty();
+    if (as_it_is) {
+      size_t there = 0;
+      for (const model::CfRule& ex : *s->cond_formats) {
+        there += std::any_of(ex.ranges.begin(), ex.ranges.end(), [&](const Rect& x) { return x.Intersects(whole); });
+      }
+      as_it_is = there == clip.rules.size();
+    }
+    for (size_t k = 0; as_it_is && k < clip.rules.size(); ++k) {
+      const ClipData::Rule& cr = clip.rules[k];
+      const auto ex = std::find_if(s->cond_formats->begin(), s->cond_formats->end(), [&](const model::CfRule& x) { return x.id == cr.rule.id; });
+      as_it_is = ex != s->cond_formats->end() && !ex->ranges.empty() && !cr.rule.ranges.empty();
+      if (!as_it_is) break;
+      model::CfRule nr = cr.rule;
+      for (Rect& x : nr.ranges) x = Rect{x.r0 + r, x.c0 + c, x.r1 + r, x.c1 + c};
+      const core::CellPos nb{nr.ranges.front().r0, nr.ranges.front().c0}, eb{ex->ranges.front().r0, ex->ranges.front().c0};
+      nr = rebased(nr, cr.base, nb);
+      as_it_is = model::SameRuleLook(rebased(nr, nb, eb), rebased(*ex, eb, eb));
+      uint64_t given = 0, held = 0;  // the cells the copy gives the rule, and those it holds of the pasted ones
+      for (const Rect& x : nr.ranges) {
+        given += x.Count();
+        as_it_is = as_it_is && std::any_of(ex->ranges.begin(), ex->ranges.end(), [&](const Rect& y) { return y.Contains(x); });
+      }
+      for (const Rect& y : ex->ranges) {
+        if (y.Intersects(whole)) {
+          held += (uint64_t{std::min(y.r1, whole.r1)} - std::max(y.r0, whole.r0) + 1) * (uint64_t{std::min(y.c1, whole.c1)} - std::max(y.c0, whole.c0) + 1);
+        }
+      }
+      as_it_is = as_it_is && given == held;
+    }
+    // All merging conditional formats: the destination's rules stay and the copied ones are added
+    if (mode != PasteMode::AllMergingCf && !as_it_is) ClearCondFormats(sheet, whole);
     // a rule's areas as Excel lists them (B2:B10, not B2,B3:B10), its formulas following its first cell
     auto tidy = [&](model::CfRule& y) {
       if (y.ranges.size() < 2 || y.ranges.size() > 64) return;
@@ -902,7 +985,7 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
     };
     // each new rule goes on top: taken from the last up, the copies keep the order the source had them (Excel 16,
     // measured 2026-12-12; finder f18-9 swapped two rules' priority at the destination)
-    for (auto cit = clip.rules.rbegin(); cit != clip.rules.rend(); ++cit) {
+    for (auto cit = clip.rules.rbegin(); cit != clip.rules.rend() && !as_it_is; ++cit) {
       const ClipData::Rule& cr = *cit;
       model::CfRule nr = cr.rule;
       for (Rect& x : nr.ranges) x = Rect{x.r0 + r, x.c0 + c, x.r1 + r, x.c1 + c};
@@ -915,7 +998,14 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
         if (t != tile_rules_->end()) {
           for (auto& y : ws->cond_formats.mut()) {
             if (y.id != t->second) continue;
-            y.ranges.insert(y.ranges.end(), nr.ranges.begin(), nr.ranges.end());
+            // (a tile under or beside the last one makes that range longer: a range a tile, past the 64 that are
+            // tidied, was 300,000 of them down a column, which every later tile's making way walked)
+            for (const Rect& x : nr.ranges) {
+              Rect* last = y.ranges.empty() ? nullptr : &y.ranges.back();
+              if (last && last->r0 == x.r0 && last->r1 == x.r1 && uint64_t{last->c1} + 1 == x.c0) last->c1 = x.c1;
+              else if (last && last->c0 == x.c0 && last->c1 == x.c1 && uint64_t{last->r1} + 1 == x.r0) last->r1 = x.r1;
+              else y.ranges.push_back(x);
+            }
             tidy(y);
             grown = true;
           }
