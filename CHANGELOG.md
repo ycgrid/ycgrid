@@ -9,8 +9,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ### Changed
 - `yc.launch(hidden=True)` from a process that works on a window station of its own starts the YCGrid there, where it
-  uses that station's clipboard instead of one of its own: tests can check what crosses Windows' clipboard without
-  touching the person's.
+  uses that station's clipboard instead of one of its own and makes windows of their own for what floats outside the
+  main one: tests can check what crosses Windows' clipboard, and what a person's windows do, without touching the
+  person's desk.
 
 ### Fixed
 - Cells copied in one YCGrid window and pasted in another are what the copied cells hold, with their formulas and
@@ -23,6 +24,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - A copy made while another program holds the clipboard (a clipboard manager, Remote Desktop) waits for it, for up to a
   quarter of a second. When it stays held, the Error Log says that the cells aren't on the clipboard; they silently
   weren't, and a paste in another program gave what had been copied before.
+- `ui.items`, `ui.ribbon_items` and the windows of `ui.state` give places in window pixels, as `ui.input` takes them. On
+  a YCGrid a person sees they gave the screen's, so a click at them missed by where the window stood on the screen (a
+  hidden YCGrid draws at the screen's corner, where the two are the same).
 - A workbook that is already open comes to the front when it is opened again from Explorer. A double-click on the
   workbook a YCGrid window holds opened a second window on the same file, and so did one on a workbook that had been
   opened from File > Open: two windows on one file, and the one saved last silently took the other's work.

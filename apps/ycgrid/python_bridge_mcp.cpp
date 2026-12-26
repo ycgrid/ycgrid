@@ -335,6 +335,9 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
         ui::RecordUiItems(true);
         return MV();
       }
+      // in window pixels, as ui.input's clicks are: where the window isn't at the screen's corner (every window a person
+      // sees; a hidden one draws at 0, 0) the screen's own were given, and a click at them missed by the window's place
+      const ImVec2 org = ImGui::GetMainViewport()->Pos;
       MV a = MV::Array();
       for (const auto& it : ui::UiItems(!win.empty())) {  // in one window: its unlabelled controls too
         if (!win.empty() && it.window.find(win) == std::string::npos) continue;
@@ -345,7 +348,7 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
         x.Set("disabled", MV::Bool(it.disabled));
         if (it.checked >= 0) x.Set("checked", it.checked == 2 ? MV::Str("mixed") : MV::Bool(it.checked == 1));
         MV r = MV::Array();
-        for (float v : {it.rect.Min.x, it.rect.Min.y, it.rect.Max.x, it.rect.Max.y}) r.Push(MV::Double(v));
+        for (float v : {it.rect.Min.x - org.x, it.rect.Min.y - org.y, it.rect.Max.x - org.x, it.rect.Max.y - org.y}) r.Push(MV::Double(v));
         x.Set("rect", std::move(r));
         a.Push(std::move(x));
       }
@@ -354,6 +357,7 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
   }
   if (m == "ui.ribbon_items") {  // [YC] tests: the ribbon buttons, menu entries, gallery tiles shown now, to click them
     return OnUi([](AppState&) {
+      const ImVec2 org = ImGui::GetMainViewport()->Pos;  // (window pixels, as ui.items)
       MV a = MV::Array();
       for (const auto& it : ui::ribbon::VisibleItems()) {
         MV x = MV::Map();
@@ -361,7 +365,7 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
         x.Set("where", MV::Str(it.where));
         x.Set("label", MV::Str(it.label));
         MV r = MV::Array();
-        for (float v : {it.rect.Min.x, it.rect.Min.y, it.rect.Max.x, it.rect.Max.y}) r.Push(MV::Double(v));
+        for (float v : {it.rect.Min.x - org.x, it.rect.Min.y - org.y, it.rect.Max.x - org.x, it.rect.Max.y - org.y}) r.Push(MV::Double(v));
         x.Set("rect", std::move(r));
         a.Push(std::move(x));
       }
@@ -409,10 +413,9 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
         // the title bar's clickable areas Windows is told about (WM_NCHITTEST: the rest of the bar drags the window),
         // in the coordinates of ui.items: a button missing here can't be clicked with a real mouse
         MV hits = MV::Array();
-        const ImVec2 org = ImGui::GetMainViewport()->Pos;
         for (const RECT& rc : ui::titlebar::St().interactive) {
           MV a = MV::Array();
-          for (double v : {rc.left + org.x, rc.top + org.y, rc.right + org.x, rc.bottom + org.y}) a.Push(MV::Double(v));
+          for (double v : {rc.left, rc.top, rc.right, rc.bottom}) a.Push(MV::Double(v));  // (window pixels already)
           hits.Push(std::move(a));
         }
         o.Set("titlebar_clickable", std::move(hits));
@@ -446,11 +449,12 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
       o.Set("desktop_open", MV::Str(ToUtf8(LastDesktopOpen())));
       o.Set("desktop_opens", MV::Int(DesktopOpens()));
       MV wins = MV::Array();  // the top-level windows of the last frame: name, [x, y, width, height], fits its contents, popup
+      const ImVec2 org = ImGui::GetMainViewport()->Pos;  // (x, y in window pixels, as ui.items)
       for (const auto& w : s.window_rects) {
         MV e = MV::Map();
         e.Set("name", MV::Str(w.name));
         MV r = MV::Array();
-        for (float v : {w.x, w.y, w.w, w.h}) r.Push(MV::Double(v));
+        for (float v : {w.x - org.x, w.y - org.y, w.w, w.h}) r.Push(MV::Double(v));
         e.Set("rect", std::move(r));
         e.Set("auto_size", MV::Bool(w.auto_size));
         e.Set("popup", MV::Bool(w.popup));

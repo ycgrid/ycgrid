@@ -2,7 +2,7 @@
 r"""A hurried user at random, against a hidden YCGrid: seeded random actions the way a person works a spreadsheet, with a
 health check after every step (see docs/random-testing.md).
 
-    <YCGrid>\runtime\python\python.exe -E -s scripts\chaos.py [--seed N] [--minutes M] [--exe path] [--lang en|zh-TW]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\chaos.py [--seed N] [--minutes M] [--exe path] [--lang en|zh-TW] [--station]
 
 Actions: clicks, double-clicks and right-clicks on cells, typing values and formulas (good and bad ones), selections,
 keyboard shortcuts, fill-handle and border drags, column and row resizing, random ribbon tabs and buttons, random
@@ -11,6 +11,10 @@ added, renamed, switched and deleted, Python writing while the user works, figur
 clicked, built-in panes shown and hidden, the Error Log docked and taken out again, example screens, save / reopen.
 After every action: the process is alive, the UI answers within 2 s, nothing new in the Error Log (questions that
 were answered automatically are only logged), no dialog that Escape can't close. At the end: errors in the console.
+
+--station: on a window station of the script's own (scripts\own_station.py), where what floats outside the main window
+is a window of its own, as on a person's desk: menus, drop-downs and dialogs near its edge, figures and panes pulled
+out. A hidden YCGrid elsewhere draws all of it inside its one window, so no other run meets those windows.
 
 The log and a screenshot of each problem go to %TEMP%\ycgrid_chaos<SEED>\ (a seed replays a run). Exit code 1 when a
 problem was found.
@@ -725,7 +729,13 @@ def main() -> int:
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     ap.add_argument("--lang", default="en")
     ap.add_argument("--actions", type=int, default=0, help="stop after this many actions (replaying a seed)")
+    ap.add_argument("--station", action="store_true", help="on a window station of its own: floating windows are real windows")
     a = ap.parse_args()
+    if a.station:  # before anything starts a YCGrid
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import own_station
+
+        own_station.enter()
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(a.exe)), "python"))
     faulthandler.dump_traceback_later(a.minutes * 60 + 900, exit=True)  # never a run that hangs forever
     c = Chaos(a)

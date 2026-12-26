@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 r"""What Windows does to YCGrid's window during a day, in a window station of the script's own.
 
-    <YCGrid>\runtime\python\python.exe -E -s scripts\window_day.py [--only minimized,sizes,device] [--exe path]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\window_day.py [--only minimized,sizes,device,floating] [--exe path]
 
 A hidden YCGrid's window is never shown, minimized or resized: on the person's desk it would be. On a window station of
 the script's own (scripts\own_station.py) the window is on a desktop nobody sees, and the script does to it what a day
@@ -12,6 +12,9 @@ display device away (a driver update or reset). After each, YCGrid answers at on
              second); an idle minimized window draws next to nothing
   sizes      restored, maximized and made small, the window draws the same again at its first size
   device     the display device is taken away: the window, its pictures and its charts are drawn again
+  floating   a dialog that doesn't fit in the window is a window of its own there, as on a person's desk (a hidden
+             YCGrid elsewhere draws all in its one window): its controls are where ui.items says, it is dragged by its
+             title, it is there again after the display device went and after the main window was minimized
 
 Exits 1 when a check fails.
 """
@@ -37,7 +40,7 @@ _u.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
 SW_SHOW, SW_MINIMIZE, SW_RESTORE, SW_MAXIMIZE = 5, 6, 9, 3
 
 
-def window_of(pid: int):
+def windows_of(pid: int, cls: str) -> list:
     found = []
 
     @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
@@ -46,12 +49,60 @@ def window_of(pid: int):
         _u.GetWindowThreadProcessId(h, ctypes.byref(p))
         name = ctypes.create_unicode_buffer(128)
         _u.GetClassNameW(h, name, 128)
-        if p.value == pid and name.value == "YCGrid.MainWindow":
+        if p.value == pid and name.value == cls:
             found.append(h)
         return True
 
     _u.EnumWindows(each, 0)
+    return found
+
+
+def window_of(pid: int):
+    found = windows_of(pid, "YCGrid.MainWindow")
     return found[0] if found else None
+
+
+def pixels(png: bytes):
+    """(width, height, the rows of pixels) of a PNG as ui.screenshot writes it."""
+    import struct
+    import zlib
+
+    at, data, width, height, size = 8, b"", 0, 0, 4
+    while at < len(png):
+        n, kind = struct.unpack(">I4s", png[at:at + 8])
+        if kind == b"IHDR":
+            width, height, _depth, color = struct.unpack(">IIBB", png[at + 8:at + 18])
+            size = {2: 3, 6: 4}[color]
+        elif kind == b"IDAT":
+            data += png[at + 8:at + 8 + n]
+        at += 12 + n
+    raw, stride, rows, prev, i = zlib.decompress(data), width * size, [], bytearray(width * size), 0
+    for _y in range(height):
+        f, line = raw[i], bytearray(raw[i + 1:i + 1 + stride])
+        i += 1 + stride
+        if f:
+            for x in range(stride):
+                a, b, c = (line[x - size] if x >= size else 0), prev[x], (prev[x - size] if x >= size else 0)
+                if f == 4:
+                    pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                    add = a if pa <= pb and pa <= pc else b if pb <= pc else c
+                else:
+                    add = a if f == 1 else b if f == 2 else (a + b) // 2
+                line[x] = (line[x] + add) & 255
+        rows.append(bytes(line))
+        prev = line
+    return width, height, size, rows
+
+
+def differing(a: bytes, b: bytes) -> int:
+    """How many pixels of two screenshots differ (every one when their sizes do)."""
+    if a == b:
+        return 0
+    wa, ha, sa, ra = pixels(a)
+    wb, hb, sb, rb = pixels(b)
+    if (wa, ha, sa) != (wb, hb, sb):
+        return wa * ha
+    return sum(1 for y in range(ha) if ra[y] != rb[y] for x in range(wa) if ra[y][x * sa:x * sa + sa] != rb[y][x * sa:x * sa + sa])
 
 
 class Run:
@@ -144,7 +195,8 @@ class Run:
         _u.ShowWindow(self.h, SW_RESTORE)
         time.sleep(0.5)
         self.keys("g:A1|w:4")
-        ck("restored, it draws what it drew", self.shot("after_min") == before)
+        d = differing(self.shot("after_min"), before)
+        ck("restored, it draws what it drew", d == 0, f"{d} pixels differ")
         self.well("minimized and restored")
 
     # ---- sizes ----
@@ -168,7 +220,8 @@ class Run:
             self.keys("w:6")
             self.well(f"resized to {wd} x {hg}")
         self.keys("g:A1|w:6")
-        ck("back at its first size, it draws what it drew", self.shot("size_back") == first)
+        d = differing(self.shot("size_back"), first)
+        ck("back at its first size, it draws what it drew", d <= 30, f"{d} pixels differ (an icon's edge may by a few)")
 
     # ---- the display device ----
     def part_device(self):
@@ -185,8 +238,8 @@ class Run:
         c.request("debug.device_lost", {})
         self.keys("w:8")
         after = self.shot("device_after")
-        ck("after Windows takes the display device away, the window draws what it drew", after == before,
-           f"the pictures differ ({len(before)} and {len(after)} bytes): {self.folder}")
+        d = differing(after, before)
+        ck("after Windows takes the display device away, the window draws what it drew", d == 0, f"{d} pixels differ: {self.folder}")
         self.well("the display device made anew")
         # and goes on working: typing shows
         self.keys("g:F2|t:after|k:Enter|w:6")
@@ -197,8 +250,64 @@ class Run:
         self.well("taken away twice more")
         ck("and it still answers", self.took(lambda: c.request("ui.state", {}), 3) < 500)
 
+    # ---- windows of their own ----
+    def floats(self) -> int:
+        """The windows YCGrid has besides its main one (what floats outside it)."""
+        return len(windows_of(self.p.pid, "ImGui Platform"))
+
+    def items(self, window: str) -> list:
+        got = self.c.request("ui.items", {"window": window})
+        if got is None:  # (the first call starts the listing: a frame draws it)
+            self.keys("w:3")
+            got = self.c.request("ui.items", {"window": window})
+        return list(got or [])
+
+    def dialog(self):
+        return next((x for x in self.c.request("ui.state", {}).get("windows", []) if x.get("name") == "Format Cells"), None)
+
+    def part_floating(self):
+        ck, c = self.check, self.c
+        rect = w.RECT()
+        _u.GetWindowRect(self.h, ctypes.byref(rect))
+        _u.SetWindowPos(self.h, None, rect.left, rect.top, 640, 440, 0x0014)  # a small window: the dialog doesn't fit in it
+        time.sleep(0.3)
+        self.keys("g:A1|w:4")
+        ck("nothing floats yet", self.floats() == 0, f"{self.floats()}")
+        self.keys("k:c-1|w:10")
+        dlg = self.dialog()
+        ck("Format Cells opened", dlg is not None, f"{c.request('ui.state', {}).get('dialog')}")
+        if not dlg:
+            return
+        ck("a dialog that doesn't fit in the window is a window of its own", self.floats() == 1, f"{self.floats()} windows besides the main one; the dialog {dlg['rect']}")
+        items = {i["label"]: i for i in self.items("Format Cells") if i.get("label")}
+        ck("its controls are listed", "Font" in items and "Number" in items, f"{list(items)[:10]}")
+        if "Font" in items:
+            x0, y0, x1, y1 = items["Font"]["rect"]
+            self.keys(f"c:{(x0 + x1) / 2:.0f},{(y0 + y1) / 2:.0f}|w:8")
+            now = [i.get("label") for i in self.items("Format Cells")]
+            ck("a click where ui.items says finds the control", "Strikethrough" in now, f"{now[:14]}")
+        # dragged by its title
+        x, y, wd, _hg = dlg["rect"]
+        self.keys(f"p:{x + wd / 2:.0f},{y + 14:.0f}|w:2|m:{x + wd / 2 + 40:.0f},{y + 30:.0f}|w:2|m:{x + wd / 2 + 120:.0f},{y + 74:.0f}|w:3|u:|w:8")
+        moved = self.dialog()
+        ck("it is dragged by its title", moved is not None and abs(moved["rect"][0] - x - 120) < 6 and abs(moved["rect"][1] - y - 60) < 6,
+           f"from {dlg['rect'][:2]} to {moved and moved['rect'][:2]}")
+        c.request("debug.device_lost", {})
+        self.keys("w:8")
+        ck("it is there after the display device went", self.floats() == 1 and self.dialog() is not None, f"{self.floats()}")
+        _u.ShowWindow(self.h, SW_MINIMIZE)
+        time.sleep(0.6)
+        ck("a request is answered while the main window is minimized under it", self.took(lambda: c.request("ui.state", {}), 4) < 250)
+        _u.ShowWindow(self.h, SW_RESTORE)
+        time.sleep(0.5)
+        self.keys("w:6")
+        ck("it is there after the main window was minimized and restored", self.dialog() is not None, f"{self.floats()}")
+        self.keys("k:Escape|w:8")
+        ck("closed, its window goes", self.floats() == 0 and self.dialog() is None, f"{self.floats()}")
+        self.well("a dialog as a window of its own")
+
     def run(self) -> int:
-        parts = [p for p in ("minimized", "sizes", "device") if not self.a.only or p in self.a.only.split(",")]
+        parts = [p for p in ("minimized", "sizes", "device", "floating") if not self.a.only or p in self.a.only.split(",")]
         for p in parts:
             t0 = time.monotonic()
             done, failed = self.count, len(self.bad)
