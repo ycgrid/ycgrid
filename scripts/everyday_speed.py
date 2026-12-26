@@ -226,11 +226,12 @@ class Run:
             w.Range(f"A1:G{last}").AutoFilter(3)
             w.Range(f"M2:O{last}").ClearContents()
             print(" made from the list", flush=True)
+            name = w.Name
             self.whole(w)
             # a macro's way to drop what a filter shows: the rows go in one shift, not a run of them at a time
             from yc import excel as X
 
-            w = X.Worksheets(1)
+            w = X.Worksheets(name)  # (in the workbook opened last: its first sheet is the PivotTable's)
             self.step("filter, then Rows.Delete from Python", lambda: (w.Range(f"A1:G{last}").AutoFilter(3, "Buy"), w.Rows(f"2:{last}").Delete()), undo=False)
         except Exception as e:  # noqa: BLE001
             self.bad.append("stopped")

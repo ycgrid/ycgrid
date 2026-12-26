@@ -152,9 +152,28 @@ std::vector<std::pair<uint32_t, int32_t>> RowsToFit(AppState& s, uint32_t sheet,
   // grows them (Excel 16, measured by keys 2026-12-13: x, Alt+Enter, y typed into an unlocked cell)
   if (!sh || (sh->protection->on && !sh->protection->format_rows && !entry)) return out;
   const model::StyleTable& styles = *s.snap->wb.styles;
+  // (many areas, the rows a filter shows of a long list: by their first rows, and how far down the areas up to each
+  // reach. Every area asked for every cell measured was a second of a frame with 120,000 of them)
+  std::vector<uint32_t> by_row;
+  std::vector<uint32_t> reach;
+  if (areas.size() > 16) {
+    by_row.resize(areas.size());
+    for (uint32_t i = 0; i < by_row.size(); ++i) by_row[i] = i;
+    std::sort(by_row.begin(), by_row.end(), [&](uint32_t a, uint32_t b) { return areas[a].r0 < areas[b].r0; });
+    reach.resize(areas.size());
+    uint32_t deepest = 0;
+    for (size_t k = 0; k < by_row.size(); ++k) reach[k] = deepest = std::max(deepest, areas[by_row[k]].r1);
+  }
   auto in_areas = [&](uint32_t r, uint32_t c) {
-    for (const Rect& a : areas) {
-      if (a.Contains(r, c)) return true;
+    if (by_row.empty()) {
+      for (const Rect& a : areas) {
+        if (a.Contains(r, c)) return true;
+      }
+      return false;
+    }
+    size_t k = static_cast<size_t>(std::upper_bound(by_row.begin(), by_row.end(), r, [&](uint32_t row, uint32_t i) { return row < areas[i].r0; }) - by_row.begin());
+    while (k-- > 0 && reach[k] >= r) {
+      if (areas[by_row[k]].Contains(r, c)) return true;
     }
     return false;
   };

@@ -1699,8 +1699,11 @@ class Document : public formula::SheetResolver {
   } deferred_marks_;
   // the readers of the first 64 places written since the last calculation are looked for at once, those of the others
   // together, before anything is calculated or moved: with 20,000 formulas over a column, writing 10,000 of its cells one
-  // by one (the rows a filter shows, Replace, a file read) asked for all of the formulas 10,000 times
+  // by one (the rows a filter shows, Replace, a file read) asked for all of the formulas 10,000 times. Fewer than 64
+  // once the places written have had 200,000 readers between them: under a running total every cell of a column has
+  // the whole column's, and 64 times 300,000 of them were 5 s of a Delete over the rows a filter shows
   uint32_t marks_ = 0;
+  uint64_t marked_readers_ = 0;
   bool calculating_ = false;  // what a calculation writes (a spill) is marked at once: the same calculation goes on with it
   struct Calculating {
     Document& d;

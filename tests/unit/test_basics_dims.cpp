@@ -3227,6 +3227,34 @@ TEST_CASE("The rows a filter shows take a height, values and a formula, and are 
   CHECK(t.d.S(sh)->rows->IsHidden(lines[5].second + 1));
 }
 
+TEST_CASE("Cells cleared one run at a time under a running total ask for its formulas once") {
+  // Delete over the rows a filter shows: the readers of the first 64 runs were looked for run by run, and under a
+  // running total each cell has the whole column's: 64 times 300,000 of them, 5 s
+  yctest::Doc t;
+  const uint32_t n = 150000, sh = t.sheet();
+  std::vector<yc::core::Value> v(n);
+  for (uint32_t r = 0; r < n; ++r) v[r] = yc::core::Value::Number(r % 9);
+  t.d.SetValues(sh, Rect{1, 0, n, 0}, v);
+  std::string err;
+  REQUIRE(t.d.SetFormula(sh, 1, 1, "SUM(A$2:A2)", &err));
+  t.d.FillDown(sh, Rect{1, 1, n, 1});
+  t.d.Recalc();
+  double all = 0;
+  for (uint32_t r = 0; r < n; ++r) all += r % 9;
+  REQUIRE(t.N(("B" + std::to_string(n + 1)).c_str()) == all);
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("Clear");
+  for (uint32_t r = 1; r + 1 <= n; r += 5) t.d.ClearContents(sh, Rect{r, 0, r + 1, 0});
+  t.d.Commit();
+  CHECK(Seconds(t0) < Limit(0.5));  // 64 runs' readers one by one: 1.2 s
+  t.d.Recalc();
+  double left = 0;
+  for (uint32_t r = 0; r < n; ++r) left += (r % 5 == 0 || r % 5 == 1) ? 0 : r % 9;
+  CHECK(t.N(("B" + std::to_string(n + 1)).c_str()) == left);
+  CHECK(t.N("B3") == 0);
+  CHECK(t.N("B4") == 2);
+}
+
 namespace {
 // a table A1:D<n + 1> (Name, Qty, Px and a calculated Amount), numbers beside it and a total under it that read it
 uint32_t ListTable(yctest::Doc& t, uint32_t n, bool totals) {

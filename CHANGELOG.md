@@ -84,6 +84,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Ctrl+- in the table): what stands beside those rows goes with them, and a range over them shrinks. YCGrid took the
   table's cells only, a run of shown rows at a time: 200 rows of a 300,000-row table took 39 s, and a whole column's
   shown rows never ended.
+- Delete over a column of a filtered list beside running totals takes a second on 300,000 rows (6 s, with a frame of
+  more than a second): the formulas that read each run of cleared rows were looked for run by run.
+- Several runs of rows written beside a table at once grow nothing, as in Excel: an entry confirmed with Ctrl+Enter
+  over the rows a filter shows, or `Range.Value` over them. From Python the first run grew the table; by the keys each
+  run was asked on its own, 27 s beside a filtered table of 300,000 rows. One run of rows still grows it.
 - Increase Font Size, Decrease Font Size and a font size chosen over a column of a filtered list answer in a second.
   The rows a bigger font grows were sized one at a time: on a list of 300,000 rows it took more than two minutes, during
   which the sheet took no other change. `Range.Font.Size` from Python did the same. Hide Rows and Unhide Rows over such
