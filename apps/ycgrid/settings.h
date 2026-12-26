@@ -151,6 +151,10 @@ bool SaveSettings();   // writes the file (atomically); returns false when it ca
 void EnableSettingsSave(bool on);  // off for hidden instances: what they change stays in memory
 bool UserStateSaved();             // false in hidden instances: no settings, recent files, default layout or projects in the user's folders
 bool OwnSettingsFile();            // YCGRID_SETTINGS names the settings file (a test that restarts a hidden instance)
+// This YCGrid works on a window station other than WinSta0, a person's: a desk nobody sees, which a tool made for itself
+// (scripts/own_station.py). A hidden instance there uses what a person's window uses of Windows (the clipboard, windows
+// of their own for what floats), since none of it is anybody's
+bool OnOwnStation();
 // Opens a file, a folder or a program on the user's desktop through the shell (ShellExecute "open"); a hidden
 // instance (tests, agents) opens nothing there and answers false, so the caller says in the status bar what it would
 // open. A click on a screenshot's picture in a chaos round opened the picture viewer on the user's screen, again and

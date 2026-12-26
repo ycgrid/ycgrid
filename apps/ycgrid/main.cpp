@@ -3328,7 +3328,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   ImGui::GetCurrentContext()->ConfigNavWindowingKeyPrev = 0;
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_ViewportsEnable;
   // --hidden: every window stays inside the main window (no separate OS windows), so screenshots show everything
-  if (g_args.hidden) io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
+  // a hidden instance draws all in its one window: a window pulled out of it would be a window on the person's desk. On
+  // a desk nobody sees it is a window of its own, as a person's is (scripts/window_day.py)
+  if (g_args.hidden && !app::OnOwnStation()) io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
   if (g_args.hidden) {
     // text boxes and Copy buttons share the hidden instance's own clipboard (the user's stays as it was)
     ImGuiPlatformIO& pio = ImGui::GetPlatformIO();

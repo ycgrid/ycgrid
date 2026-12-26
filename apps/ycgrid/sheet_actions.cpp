@@ -1704,15 +1704,9 @@ DWORD g_private_seq = 1;
 }  // namespace
 
 bool SystemClipboard() {
-  // WinSta0 is the window station a person works in. A hidden instance started in another one (a tool makes one for
-  // itself: scripts/clipboard_check.py) has that station's clipboard, which is nobody's: two hidden windows there copy
-  // to one another through Windows, as two windows on a desk do
-  static const bool own_station = [] {
-    wchar_t name[64] = L"";
-    DWORD n = 0;
-    return ::GetUserObjectInformationW(::GetProcessWindowStation(), UOI_NAME, name, sizeof(name), &n) != 0 && _wcsicmp(name, L"WinSta0") != 0;
-  }();
-  return UserStateSaved() || own_station;
+  // A hidden instance on a window station of a tool's own (scripts/clipboard_check.py) has that station's clipboard,
+  // which is nobody's: two hidden windows there copy to one another through Windows, as two windows on a desk do
+  return UserStateSaved() || OnOwnStation();
 }
 
 // Another program can hold the clipboard for a moment (a clipboard manager, Remote Desktop). One refusal left what was

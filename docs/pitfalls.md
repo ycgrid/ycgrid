@@ -167,8 +167,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   included.
 - A test program of its own starts with `yctest::NoDialogs()` (`tests/no_dialogs.h`): a debug build's assertion is a
   dialog on the desktop otherwise.
-- Windows' clipboard is the person's on WinSta0. What crosses it is checked in a window station of the script's own
-  (`scripts/own_station.py`), where a hidden YCGrid uses Windows' clipboard; a thread started there joins the desktop first.
+- Windows' clipboard and desk are the person's on WinSta0. What needs them (a copy between windows, a window shown or
+  minimized, windows of their own for what floats) runs on `scripts/own_station.py`'s station; a thread there joins its desktop first.
 
 ## Asking Excel
 
