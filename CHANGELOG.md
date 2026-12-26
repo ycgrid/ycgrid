@@ -7,6 +7,42 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Changed
+- `yc.launch(hidden=True)` from a process that works on a window station of its own starts the YCGrid there, where it
+  uses that station's clipboard instead of one of its own: tests can check what crosses Windows' clipboard without
+  touching the person's.
+
+### Fixed
+- Cells copied in one YCGrid window and pasted in another are what the copied cells hold, with their formulas and
+  formats. Every workbook has a window of its own, and a copy crossed Windows' clipboard as the text the cells showed,
+  typed again: 1,234.5678 shown with two decimals arrived as 1,234.57, the code `0050` as the number 50, a date shown as
+  `5-Mar` as this year's, a formula as its value, and no format came along. A formula that reads another sheet or a name
+  of its workbook arrives as the value it showed (Excel links such a formula to the first workbook). Paste Special and
+  the Paste menu work on such a copy as on the window's own, also after the first window has closed. `Range.Copy` to a
+  range of another workbook does the same from Python: it took formulas across without their formats.
+- A copy made while another program holds the clipboard (a clipboard manager, Remote Desktop) waits for it, for up to a
+  quarter of a second. When it stays held, the Error Log says that the cells aren't on the clipboard; they silently
+  weren't, and a paste in another program gave what had been copied before.
+- A code written `="0050"` in a `.csv`, as exchanges and brokers write it to keep its zeros, opens as the text `0050`,
+  as in Excel. It showed as `="0050"`. Any other formula in a `.csv` stays the text it is written as.
+- A text file in UTF-16 without a byte order mark opens as its text. Each cell held its characters with zeros between
+  them, and the lines broke apart.
+- A saved workbook is on the disk before it replaces the one it was saved over. The new file took the old one's place
+  while Windows still held its content in memory, so a power cut in the seconds after a save could leave a file of
+  zeros and neither version.
+- A script isn't slowed by a minimized YCGrid. What a script asks of the window (`Select`, `Activate`, `ui.state`, a
+  screenshot, each key of `ui.input`) waited for the frame a minimized window draws four times a second, or for the
+  next message after it: `ui.state` took 800 ms where it takes 18, three keys 7 s. The same where Windows doesn't
+  compose the window at all (a session without a display): each frame waited a second for the display.
+- YCGrid draws again after Windows takes the display device away (the graphics driver is updated or reset, the adapter
+  goes). The window stayed as it was, or black, until YCGrid was closed, with the workbook still in it.
+- Unsaved work is in its AutoRecover copy when Windows shuts down, restarts for an update, signs out or goes to sleep.
+  Windows ends a program seconds after it asks, and what was typed since the last copy (up to ten minutes) went with it.
+- A recovered workbook's AutoRecover copy stays until the workbook is saved or closed. It was deleted as the workbook
+  opened, so recovered work that was lost again before the next copy (the same steps, the same end) was gone for good.
+- Unsaved work is offered at the next start though another program has taken the process number of the YCGrid that
+  ended: the copy was taken for one still being edited and left out, until that program ended too.
+
 ## 0.18.3 (2026-12-26)
 
 Workbooks go between YCGrid and Excel as they are. An Excel workbook opens with the values Excel shows, where formulas

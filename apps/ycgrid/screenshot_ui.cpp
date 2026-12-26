@@ -245,7 +245,7 @@ bool SavePngFile(const std::wstring& path, const Image& img) {
 }
 
 bool CopyImageToClipboard(HWND owner, const Image& img) {
-  if (!UserStateSaved()) {  // a hidden instance leaves the user's clipboard alone: it keeps the picture to itself
+  if (!SystemClipboard()) {  // a hidden instance leaves the user's clipboard alone: it keeps the picture to itself
     std::string enc;
     if (EncodePng(img, &enc)) SetPrivateClipboardImage(enc);
     return true;
@@ -279,7 +279,7 @@ bool CopyImageToClipboard(HWND owner, const Image& img) {
     std::memcpy(::GlobalLock(png), enc.data(), enc.size());
     ::GlobalUnlock(png);
   }
-  if (!::OpenClipboard(owner)) {
+  if (!OpenClipboardPatiently(owner)) {
     ::GlobalFree(dib);
     if (png) ::GlobalFree(png);
     return false;
@@ -293,7 +293,7 @@ bool CopyImageToClipboard(HWND owner, const Image& img) {
 }
 
 bool CopyFilesToClipboard(HWND owner, const std::vector<std::wstring>& paths) {
-  if (!UserStateSaved()) return true;  // a hidden instance leaves the user's clipboard alone
+  if (!SystemClipboard()) return true;  // a hidden instance leaves the user's clipboard alone
   size_t chars = 1;
   for (const auto& p : paths) chars += p.size() + 1;
   HGLOBAL h = ::GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + chars * sizeof(wchar_t));
@@ -307,7 +307,7 @@ bool CopyFilesToClipboard(HWND owner, const std::vector<std::wstring>& paths) {
     w += p.size() + 1;
   }
   ::GlobalUnlock(h);
-  if (!::OpenClipboard(owner)) {
+  if (!OpenClipboardPatiently(owner)) {
     ::GlobalFree(h);
     return false;
   }
@@ -684,6 +684,11 @@ void RegisterScreenshotCommands(AppState& s) {
 void DrawScreenshot(AppState& s) {
   RefreshWindows(s);
   ShotUi& u = U();
+  static uint32_t epoch = TextureEpoch();
+  if (TexturesLost(&epoch) && u.tex) {  // (the preview closes by itself: it isn't made again)
+    ReleaseTexture(u.tex);
+    u.tex = ImTextureID{};
+  }
   if (!u.open || !u.tex) return;
   const ImGuiViewport* vp = ImGui::GetMainViewport();
   const float pad = ui::S(16);

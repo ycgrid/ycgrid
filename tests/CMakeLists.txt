@@ -117,6 +117,7 @@ add_executable(yc_unit_tests
   unit/test_round8_data_tail.cpp
   unit/test_round8_formula_tail.cpp
   unit/test_content_dump.cpp
+  unit/test_clip_bytes.cpp
   unit/test_basics_fill.cpp
   unit/test_basics_refs.cpp
   unit/test_basics_dims.cpp

@@ -227,7 +227,13 @@ void DestroyDevice() {
   ReleaseRtv();
   if (g_gfx.frame_waitable) ::CloseHandle(g_gfx.frame_waitable);
   if (g_gfx.swap) g_gfx.swap->Release();
-  if (g_gfx.ctx) g_gfx.ctx->Release();
+  // the swap chain's buffers go when the context is flushed, not when it is released: until then the window can't be
+  // given another one, and a texture still held (a picture, until it is next drawn) keeps the device, so never does
+  if (g_gfx.ctx) {
+    g_gfx.ctx->ClearState();
+    g_gfx.ctx->Flush();
+    g_gfx.ctx->Release();
+  }
   if (g_gfx.device) g_gfx.device->Release();
   g_gfx = {};
 }
@@ -261,6 +267,41 @@ bool DecodeImageImpl(const std::string& bytes, std::vector<uint8_t>* px, UINT* w
 }  // namespace
 bool YcDecodeImage(const std::string& bytes, std::vector<uint8_t>* px, UINT* w, UINT* h) { return DecodeImageImpl(bytes, px, w, h); }
 ID3D11Device* YcDevice() { return g_gfx.device; }
+
+uint32_t g_texture_epoch = 1;  // app::TextureEpoch
+bool g_lose_device = false;    // debug.device_lost: the next frame ends as one whose device Windows took away
+bool g_device_gone = false;    // the device went and no new one could be made yet (RenderFrame asks again)
+
+// Windows takes the display device away when its driver is updated or reset, or the adapter goes: Present says so, and
+// from then on every frame draws nothing, so the window stayed as it was (or black) until YCGrid was closed, with the
+// workbook still in it. Everything made with the device is made again with a new one: the swap chain, ImGui's objects
+// and fonts, and, as they are next drawn, the pictures (TextureEpoch)
+bool RecreateDevice(HWND hwnd, bool warp) {
+  // The renderer's end closes every window ImGui made (the floating ones: the next frame makes them again where they
+  // were) and would take the main window's platform data with them, which the Win32 side still uses: kept out of its way
+  {
+    ImGuiViewportP* main = static_cast<ImGuiViewportP*>(ImGui::GetMainViewport());
+    void* const user = main->PlatformUserData;
+    void* const handle = main->PlatformHandle;
+    const bool created = main->PlatformWindowCreated;
+    main->PlatformUserData = main->PlatformHandle = nullptr;
+    main->PlatformWindowCreated = false;
+    ImGui_ImplDX11_Shutdown();
+    main->PlatformUserData = user;
+    main->PlatformHandle = handle;
+    main->PlatformWindowCreated = created;
+  }
+  DestroyDevice();
+  ++g_texture_epoch;
+  g_lose_device = false;
+  if (!CreateDevice(hwnd, warp) && !CreateDevice(hwnd, true)) {  // (no adapter left: Windows' software one)
+    DestroyDevice();
+    g_device_gone = true;
+    return false;
+  }
+  ImGui_ImplDX11_Init(g_gfx.device, g_gfx.ctx);
+  return true;
+}
 
 
 // back buffer -> PNG (only reads back YCGrid's own window)
@@ -380,7 +421,7 @@ bool ReadBackbuffer(RECT crop, std::vector<uint8_t>* rgba, int* out_w, int* out_
 // Copy as Picture: put a region of the back buffer on the clipboard (CF_DIB, 32-bit)
 HWND ClipboardOwner();
 bool CopyBackbufferToClipboard(RECT crop, int* out_w, int* out_h) {
-  if (!app::UserStateSaved()) {  // a hidden instance leaves the user's clipboard alone
+  if (!app::SystemClipboard()) {  // a hidden instance leaves the user's clipboard alone
     if (out_w) *out_w = static_cast<int>(crop.right - crop.left);
     if (out_h) *out_h = static_cast<int>(crop.bottom - crop.top);
     return true;
@@ -436,7 +477,7 @@ bool CopyBackbufferToClipboard(RECT crop, int* out_w, int* out_h) {
   }
   staging->Release();
   if (!h) return false;
-  ok = ::OpenClipboard(ClipboardOwner()) != 0;
+  ok = app::OpenClipboardPatiently(ClipboardOwner());
   if (ok) {
     ::EmptyClipboard();
     ok = ::SetClipboardData(CF_DIB, h) != nullptr;
@@ -2592,14 +2633,32 @@ void HeadlessPlatformFrame() {
 }
 
 void RenderFrame() {
-  if (g_rendering || !g_gfx.swap) return;
+  if (g_rendering) return;
+  if (!g_gfx.swap) {
+    // (before the window has its device: nothing to draw with yet.) No device could be made when the last one went: asked
+    // again every second, ImGui being without a renderer meanwhile
+    static double tried = 0.0;
+    if (!g_device_gone || NowMs() - tried < 1000.0) return;
+    tried = NowMs();
+    if (!CreateDevice(g_app.hwnd, g_args.warp) && !CreateDevice(g_app.hwnd, true)) {
+      DestroyDevice();
+      return;
+    }
+    g_device_gone = false;
+    ImGui_ImplDX11_Init(g_gfx.device, g_gfx.ctx);
+  }
   g_rendering = true;
-  if (g_gfx.frame_waitable) ::WaitForSingleObjectEx(g_gfx.frame_waitable, 1000, TRUE);
+  // DXGI says when it takes the next frame. Where nothing composes the window (a desktop nobody sees, a session without
+  // a display), it never does: a second's wait for it before each frame made every request to the window a second long
+  // (ui.state 997 ms against 12). After one such second the wait is a frame's time, until DXGI answers again
+  static DWORD wait_ms = 1000;
+  if (g_gfx.frame_waitable) wait_ms = ::WaitForSingleObjectEx(g_gfx.frame_waitable, wait_ms, TRUE) == WAIT_TIMEOUT ? 15 : 1000;
   if (g_gfx.resize_w && g_gfx.resize_h) {
     ReleaseRtv();
-    g_gfx.swap->ResizeBuffers(0, g_gfx.resize_w, g_gfx.resize_h, DXGI_FORMAT_UNKNOWN, g_gfx.swap_flags);
+    const HRESULT resized = g_gfx.swap->ResizeBuffers(0, g_gfx.resize_w, g_gfx.resize_h, DXGI_FORMAT_UNKNOWN, g_gfx.swap_flags);
     g_gfx.resize_w = g_gfx.resize_h = 0;
     CreateRtv();
+    if (resized == DXGI_ERROR_DEVICE_REMOVED || resized == DXGI_ERROR_DEVICE_RESET) g_lose_device = true;
   }
   const double t0 = NowMs();
   static double last_ms = 0.0;
@@ -2768,7 +2827,12 @@ void RenderFrame() {
     ImGui::UpdatePlatformWindows();
     ImGui::RenderPlatformWindowsDefault();
   }
-  g_gfx.swap->Present(g_app.vsync && g_app.perf_hz <= 0 ? 1 : 0, 0);
+  const HRESULT presented = g_gfx.swap->Present(g_app.vsync && g_app.perf_hz <= 0 ? 1 : 0, 0);
+  if (presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET || g_lose_device) {
+    // the frame went nowhere: the next one is drawn with a new device
+    if (!RecreateDevice(g_app.hwnd, g_args.warp)) app::ReportError("YCGrid", TR("Display"), TR("The display device was lost and couldn't be made again. Save your work."));
+    ui::RequestRedrawIn(0.0);
+  }
   ++g_frame_count;
   ++g_app.frames_presented;
   if (g_app.pending_input_ns) {
@@ -2835,6 +2899,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       ::SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
       return 0;
     }
+    case WM_QUERYENDSESSION:  // (the answer stays yes: the copy is what keeps the work, and the next start offers it)
+      app::AutoRecoverNow(g_app);
+      return TRUE;
+    case WM_POWERBROADCAST:
+      if (wparam == PBT_APMSUSPEND) app::AutoRecoverNow(g_app);  // a battery that runs out asleep ends YCGrid as a power cut does
+      return TRUE;
     case WM_ENTERSIZEMOVE:
       g_in_sizemove = true;
       ::SetTimer(hwnd, 1, 16, nullptr);
@@ -2881,11 +2951,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       ::DestroyWindow(hwnd);
       return 0;
-    case WM_RENDERFORMAT:  // a program pastes the cells this window copied: write their text now
-      if (wparam == CF_UNICODETEXT) app::RenderClipboardText(g_app, false);
+    case WM_RENDERFORMAT:  // a program pastes the cells this window copied: write what it asks for now
+      if (wparam != 0) app::RenderClipboard(g_app, static_cast<unsigned>(wparam));
       return 0;
     case WM_RENDERALLFORMATS:
-      app::RenderClipboardText(g_app, true);
+      app::RenderClipboard(g_app, 0);
       return 0;
     case WM_DESTROYCLIPBOARD:
       app::ClipboardReleased();
@@ -3420,11 +3490,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (quit) break;
     if (got) frames_left = std::max(frames_left, 3);
     if (::IsIconic(hwnd)) {
-      // minimised: a frame every 250 ms keeps the UI queue moving (OnUi from scripts used to time out after 30 s)
+      // minimised: nobody sees it, so a frame every 250 ms does for what the window does by itself. What a script asks of
+      // the window is done at once (a request, a ui.input step, a screenshot): each waited for that frame, or for the
+      // next message after it, so beside a minimised YCGrid ui.state took 800 ms against 18, a Select a second, and a
+      // script that uses the window ran fifty times slower
       static double last_iconic_frame = 0.0;
+      const bool asked = (g_app.python && g_app.python->UiWorkWaiting()) || !g_app.shots.empty() || (!g_script.empty() && app::UiScriptBusy());
+      const double since = NowMs() - last_iconic_frame;
       frames_left = 0;
+      if (!asked && since < 250.0) {
+        deadline = ImGui::GetTime() + (250.0 - since) / 1000.0;  // (the loop wakes for that frame by itself)
+        continue;
+      }
       deadline = -1.0;
-      if (NowMs() - last_iconic_frame < 250.0) continue;
       last_iconic_frame = NowMs();
     }
     RenderFrame();
@@ -3539,6 +3617,9 @@ ImTextureID TextureFromImage(const std::string& bytes, int* w, int* h) {
 void ReleaseTexture(ImTextureID t) {
   if (auto* srv = reinterpret_cast<ID3D11ShaderResourceView*>(static_cast<uintptr_t>(t))) srv->Release();
 }
+
+uint32_t TextureEpoch() { return g_texture_epoch; }
+void LoseDeviceForTest() { g_lose_device = true; }
 }  // namespace yc::app
 
 // this frame's Escape closed a menu or flyout (objects_ui.cpp keeps the selected object then)

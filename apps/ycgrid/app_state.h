@@ -650,10 +650,17 @@ bool UiWaitsForEngine(const AppState& s);   // a scripted input waits for what w
 void SetClipboardTextUtf8(HWND hwnd, const std::string& text);
 std::string ClipboardTextUtf8(HWND hwnd);
 bool ClipboardHasText(HWND hwnd);  // without writing out the text of copied cells
-// the window's clipboard messages: copied cells promise their text and write it when a program asks for it
-// (WM_RENDERFORMAT of CF_UNICODETEXT; all_formats: WM_RENDERALLFORMATS, the window closes), as Excel does
-void RenderClipboardText(AppState& s, bool all_formats);
+// whether this instance uses Windows' clipboard: a window a person sees, or a hidden one in a window station of its own
+bool SystemClipboard();
+// OpenClipboard, asked again for a quarter of a second while another program holds it
+bool OpenClipboardPatiently(HWND hwnd);
+// the window's clipboard messages: copied cells promise their text (a large copy) and the cells as another YCGrid window
+// reads them, and write each when a program asks for it (WM_RENDERFORMAT: the format; WM_RENDERALLFORMATS, the window
+// closes: 0), as Excel does
+void RenderClipboard(AppState& s, unsigned format);
 void ClipboardReleased();  // WM_DESTROYCLIPBOARD: another copy replaced this window's
+// cells another YCGrid window copied are on the clipboard: a paste takes them as it takes this window's own copy
+bool ForeignCellsOnClipboard();
 // whether a paste of that kind writes what cells hold (a table beside them grows over it), not only formats, widths or notes
 inline bool PastesContents(engine::PasteMode m) {
   using M = engine::PasteMode;
@@ -950,6 +957,10 @@ bool SheetRenaming(uint32_t* sheet, char** buf, size_t* cap, bool* focus);
 void SheetRenameResult(AppState& s, bool drawn, bool commit, bool cancel);  // a note is being typed beside its cell (the sheet leaves the keyboard to it)
 void UpdateAutoRecover(AppState& s);  // every frame
 void AutoRecoverOnExit();             // a clean exit removes this session's AutoRecover copy
+// Windows ends the session (a shutdown, a restart for an update, a sign-out) or goes to sleep: unsaved work goes into
+// its AutoRecover copy at once, on this thread. Windows ends the program seconds after asking, and what was typed since
+// the last copy (up to its interval, ten minutes) went with it
+void AutoRecoverNow(AppState& s);
 void DrawRecoveryPane(AppState& s);
 bool HandleImeMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRESULT* result);
 void UpdateIme(AppState& s);
@@ -1379,6 +1390,17 @@ void DrawNameBoxList(AppState& s);
 bool ImageSize(const std::string& bytes, int* w, int* h);
 ImTextureID TextureFromImage(const std::string& bytes, int* w = nullptr, int* h = nullptr);  // 0 when it can't be decoded
 void ReleaseTexture(ImTextureID t);
+// How many times the display device has been made (anew when Windows takes it away: RecreateDevice in main.cpp). The
+// textures made before the last time draw nothing: a cache that keeps textures asks TexturesLost with a count of its own
+// before it uses one, and when that says true frees what it holds (ReleaseTexture) and makes it again
+uint32_t TextureEpoch();
+inline bool TexturesLost(uint32_t* seen) {
+  const uint32_t now = TextureEpoch();
+  if (*seen == now) return false;
+  *seen = now;
+  return true;
+}
+void LoseDeviceForTest();  // debug.device_lost
 // engine thread: a control's value set by the user (or a simulated click): its linked cell follows (TRUE / FALSE for check boxes,
 // option and toggle buttons), and an option button that turns on turns the others in its group off
 void ApplyControlValue(engine::Document& d, uint32_t sheet, uint32_t id, const std::string& value, int list_index);

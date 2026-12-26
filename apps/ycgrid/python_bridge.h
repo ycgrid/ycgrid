@@ -76,6 +76,7 @@ class PythonBridge final : public engine::ExternalProvider {
   // the main loop has ended: requests waiting for the UI thread (and new ones) fail at once instead of timing out, so
   // closing YCGrid while Python is busy drawing doesn't wait 30 s per waiting thread
   void CloseUi();
+  bool UiWorkWaiting();  // a request waits for the window's thread (the next frame does it)
 
   // UI -> host
   // Excel's events (events_ui.cpp fires them): name is the sheet module's ("Worksheet_Calculate"; the host also runs

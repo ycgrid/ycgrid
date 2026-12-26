@@ -872,6 +872,8 @@ void DrawPrintBackstage(AppState& s, const ImRect& area) {
   char key[256];
   std::snprintf(key, sizeof(key), "%llu/%u/%d/%d/%d/%d/%d", static_cast<unsigned long long>(s.snap->version), job.sheet, local, px_w, u.what, u.ignore_area ? 1 : 0,
                 static_cast<int>(jobs.size()));
+  static uint32_t epoch = TextureEpoch();
+  if (TexturesLost(&epoch)) u.tex_key.clear();
   if (u.tex_key != key) {
     if (u.tex) ReleaseTexture(u.tex);
     u.tex = ImTextureID{};
@@ -1745,6 +1747,15 @@ void DrawPageLayoutView(AppState& s, const model::Sheet& sh, render::GridView& v
   dl->PushClipRect(R.Min, R.Max, true);
   const int px_w = static_cast<int>(pw * io.DisplayFramebufferScale.x);
   int rendered = 0;
+  static uint32_t epoch = TextureEpoch();
+  if (TexturesLost(&epoch)) {
+    for (auto& [id, pages] : u.pages) {
+      for (auto& [i, t] : pages) {
+        if (t.tex) ReleaseTexture(t.tex);
+      }
+    }
+    u.pages.clear();
+  }
   auto& texes = u.pages[sh.id];
   const auto& v = view.sel;
   const Rect last_area = v.areas.empty() ? Rect::Cell(v.act_r, v.act_c) : v.areas.back();
@@ -3000,6 +3011,13 @@ ImTextureID SheetBackgroundTexture(AppState& s, uint32_t sheet, ImVec2* size) {
     ImVec2 size{};
   };
   static std::map<uint32_t, Tex> cache;
+  static uint32_t epoch = TextureEpoch();
+  if (TexturesLost(&epoch)) {
+    for (auto& [id, t] : cache) {
+      if (t.tex) ReleaseTexture(t.tex);
+    }
+    cache.clear();
+  }
   const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr;
   *size = ImVec2(0, 0);
   if (!sh || sh->background->empty()) {

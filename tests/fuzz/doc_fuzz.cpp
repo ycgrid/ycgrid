@@ -17,6 +17,7 @@
 #include "core/geometry.h"
 #include "engine/document.h"
 #include "formula/datetime.h"
+#include "io/clip_bytes.h"
 #include "io/content_dump.h"
 #include "io/xlsx.h"
 #include "io/ycg.h"
@@ -67,6 +68,10 @@ bool g_xlsx = false;
 // --more: twelve more operations (moving and hiding sheets, Paste Special, borders, fonts, hidden lines, Replace,
 // Remove Duplicates, Fill Right, Clear, Subtotal, outlines, notes); tests/fuzz/corpus/more holds the streams found so
 bool g_more = false;
+// --clip: each copy a step pastes is also taken through the bytes another YCGrid window reads (io/clip_bytes.h) and
+// pasted into a second copy of the workbook: both copies of the workbook must end the same, so whatever a copy holds
+// that the bytes leave out shows. It reads a stream as without the flag
+bool g_clip = false;
 // --gaps: the --more operations and seven of the workbook's calculation settings and their inputs: the 1904 date
 // system, precision as displayed, a full calculation every time, a sheet's calculation turned off and on, dates and
 // numbers in formats that round, and a calculation interrupted part way (CalculationInterruptKey), then finished
@@ -335,6 +340,35 @@ struct Fuzz {
     }
   }
 
+  // --clip: the copy as it is and as read from its bytes, each pasted into a copy of the workbook as it is now
+  void ClipCheck(const engine::ClipData& clip, uint32_t to, uint32_t dr, uint32_t dc, engine::PasteMode mode = engine::PasteMode::All,
+                 bool transpose = false, bool skip = false, engine::PasteOp op = engine::PasteOp::None) {
+    if (!g_clip || clip.rows == 0 || clip.cols == 0 || clip.cells.size() > 200'000) return;
+    io::ClipSource src = io::ClipSourceOf(d.wb());
+    src.sheets = &d;
+    const std::string bytes = io::ClipToBytes(clip, src);
+    std::string dumps[2];
+    for (int k = 0; k < 2; ++k) {
+      engine::Document copy(d.wb());
+      engine::ClipData read;
+      if (k == 1) {
+        if (!io::ClipFromBytes(bytes, copy.wb_mut().styles.mut(), &read, &copy)) throw std::runtime_error("clip bytes: a copy's own bytes weren't read");
+        read.src_sheet = clip.src_sheet;
+      }
+      copy.Begin("fuzz");
+      copy.Paste(to, dr, dc, k == 1 ? read : clip, mode, transpose, skip, op);
+      copy.Commit();
+      copy.Recalc();
+      dumps[k] = io::ContentDump(copy.wb());
+    }
+    if (dumps[0] == dumps[1]) return;
+    size_t at = 0;
+    while (at < dumps[0].size() && at < dumps[1].size() && dumps[0][at] == dumps[1][at]) ++at;
+    const size_t from = at > 120 ? at - 120 : 0;
+    throw std::runtime_error("clip bytes: a copy read from its bytes pastes differently. The copy: ..." + dumps[0].substr(from, 320) + "... its bytes: ..." +
+                             dumps[1].substr(from, 320));
+  }
+
   // one operation; returns false for Undo / Redo (they aren't checked as steps of their own)
   bool Step(Bytes& b) {
     const uint32_t op = b.Pick(g_gaps ? 47 : g_more ? 40 : 28);
@@ -427,6 +461,7 @@ struct Fuzz {
         note("copy " + A1(r) + " to " + yc::core::CellA1(dr, dc));
         engine::ClipData clip = d.Copy(sh, r);
         clip.carry_notes = clip.cut_down;  // whole lines as the clipboard's copy pastes them: past the used range too
+        ClipCheck(clip, sh, dr, dc);
         d.Paste(sh, dr, dc, clip);
         if (clip.rows && clip.cols) d.GrowTablesOver(sh, Rect{dr, dc, dr + clip.rows - 1, dc + clip.cols - 1});
         break;
@@ -568,6 +603,7 @@ struct Fuzz {
              std::to_string(mode) + (transpose ? " transpose" : "") + (skip ? " skip blanks" : "") + " op " + std::to_string(pop));
         engine::ClipData clip = d.Copy(sh, r);
         clip.carry_notes = clip.cut_down;
+        ClipCheck(clip, to, dr, dc, kModes[mode], transpose != 0, skip != 0, static_cast<engine::PasteOp>(pop));
         d.Paste(to, dr, dc, clip, kModes[mode], transpose != 0, skip != 0, static_cast<engine::PasteOp>(pop));
         break;
       }
@@ -1014,12 +1050,13 @@ int main(int argc, char** argv) {
     else if (a == "--xlsx") g_xlsx = true;
     else if (a == "--more") g_more = true;
     else if (a == "--gaps") g_gaps = true;
+    else if (a == "--clip") g_clip = true;
     else if (a == "--keep-case") g_keep_case = true;
     else if (a == "--step-limit") g_step_limit = std::atof(next().c_str());
     else if (a == "--minimize") minimize = true;
     else if (a == "--corpus") corpus = next();
     else {
-      std::fprintf(stderr, "usage: yc_doc_fuzz [--seconds N] [--seed S] [--cases N] [--out DIR] [--replay FILE [--minimize]] [--corpus DIR] [--verbose] [--every-step] [--wide] [--xlsx] [--more] [--gaps]\n");
+      std::fprintf(stderr, "usage: yc_doc_fuzz [--seconds N] [--seed S] [--cases N] [--out DIR] [--replay FILE [--minimize]] [--corpus DIR] [--verbose] [--every-step] [--wide] [--xlsx] [--more] [--gaps] [--clip]\n");
       return 2;
     }
   }

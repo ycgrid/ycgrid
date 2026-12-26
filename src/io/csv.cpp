@@ -47,6 +47,40 @@ std::string WideToUtf8(const wchar_t* w, int n) {
   return s;
 }
 
+// UTF-16 with its high bytes first, as UTF-8
+std::string BigEndianToUtf8(std::string_view b) {
+  std::wstring w(b.size() / 2, L'\0');
+  for (size_t i = 0; i < w.size(); ++i) w[i] = static_cast<wchar_t>((static_cast<unsigned char>(b[i * 2]) << 8) | static_cast<unsigned char>(b[i * 2 + 1]));
+  return WideToUtf8(w.data(), static_cast<int>(w.size()));
+}
+
+// ="0050": how exchanges and brokers write a code so that its zeros stay, and what Excel shows as the text 0050. A text
+// between quotes runs nothing, so the field is the text it means; any other formula stays the text it is written as
+bool QuotedTextFormula(std::string_view f, std::string* out) {
+  size_t i = 1;  // after the =
+  while (i < f.size() && f[i] == ' ') ++i;
+  if (i >= f.size() || f[i] != '"') return false;
+  std::string text;
+  bool closed = false;
+  for (++i; i < f.size(); ++i) {
+    if (f[i] != '"') {
+      text += f[i];
+    } else if (i + 1 < f.size() && f[i + 1] == '"') {
+      text += '"';
+      ++i;
+    } else {
+      closed = true;
+      break;
+    }
+  }
+  if (!closed) return false;
+  for (++i; i < f.size(); ++i) {
+    if (f[i] != ' ') return false;
+  }
+  *out = std::move(text);
+  return true;
+}
+
 }  // namespace
 
 std::string DecodeText(std::string_view b) {
@@ -56,10 +90,15 @@ std::string DecodeText(std::string_view b) {
   if (b.size() >= 2 && static_cast<unsigned char>(b[0]) == 0xFF && static_cast<unsigned char>(b[1]) == 0xFE) {
     return WideToUtf8(reinterpret_cast<const wchar_t*>(b.data() + 2), static_cast<int>((b.size() - 2) / 2));
   }
-  if (b.size() >= 2 && static_cast<unsigned char>(b[0]) == 0xFE && static_cast<unsigned char>(b[1]) == 0xFF) {
-    std::wstring w((b.size() - 2) / 2, L'\0');
-    for (size_t i = 0; i < w.size(); ++i) w[i] = static_cast<wchar_t>((static_cast<unsigned char>(b[2 + i * 2]) << 8) | static_cast<unsigned char>(b[3 + i * 2]));
-    return WideToUtf8(w.data(), static_cast<int>(w.size()));
+  if (b.size() >= 2 && static_cast<unsigned char>(b[0]) == 0xFE && static_cast<unsigned char>(b[1]) == 0xFF) return BigEndianToUtf8(b.substr(2));
+  // UTF-16 without its mark, as some programs and scripts write it: every other byte of its digits, separators and line
+  // ends is zero, which no other text has. Read as UTF-8, each cell was its characters with zeros between
+  {
+    const size_t n = std::min<size_t>(b.size(), 4096);
+    size_t zeros[2] = {0, 0};
+    for (size_t i = 0; i < n; ++i) zeros[i % 2] += b[i] == '\0' ? 1 : 0;
+    if (n >= 4 && zeros[1] > n / 8 && zeros[1] > zeros[0] * 4) return WideToUtf8(reinterpret_cast<const wchar_t*>(b.data()), static_cast<int>(b.size() / 2));
+    if (n >= 4 && zeros[0] > n / 8 && zeros[0] > zeros[1] * 4) return BigEndianToUtf8(b);
   }
   if (ValidUtf8(b)) return std::string(b);
   // the system's ANSI code page (Big5 / CP950 on Traditional Chinese Windows), as Excel reads such files: not CP_ACP,
@@ -198,7 +237,10 @@ bool ImportCsv(const std::wstring& path, model::Workbook* wb, std::string* error
           // (=, and + or - before anything but an amount: +2+3 and -A1 became live formulas), and as Excel opens a CSV
           // (measured): an apostrophe is part of the text ('5 stays '5), and a month with a year in numbers (12/2024),
           // which only typing reads as a date, stays text
-          if (f[0] == '=' || f[0] == '\'' || formula::LooksLikeFormula(f)) {
+          std::string quoted;
+          if (f[0] == '=' && QuotedTextFormula(f, &quoted)) {
+            v = core::Value::String(quoted);
+          } else if (f[0] == '=' || f[0] == '\'' || formula::LooksLikeFormula(f)) {
             v = core::Value::String(f);
           } else {
             formula::InputParse p = formula::ParseInput(f, doc.excel_15_digit_input);

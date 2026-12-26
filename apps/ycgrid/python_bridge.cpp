@@ -28,6 +28,7 @@
 #include "formula/datetime.h"
 #include "formula/func_help.h"
 #include "formula/parser.h"
+#include "io/clip_bytes.h"
 #include "io/content_dump.h"
 #include "io/csv.h"
 #include "io/xlsx.h"
@@ -1140,6 +1141,11 @@ void PythonBridge::ServeController(std::shared_ptr<Conn> c) {
 }
 
 // ---- UI queue ----
+
+bool PythonBridge::UiWorkWaiting() {
+  std::lock_guard<std::mutex> lk(ui_mu_);
+  return !ui_queue_.empty();
+}
 
 void PythonBridge::CloseUi() {
   ui_closed_ = true;
@@ -4615,6 +4621,63 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     });
     return {};
   }
+  // Range.Copy to another workbook, which is another YCGrid window: the cells as bytes from this one, and pasted in that
+  // one, as Ctrl+C here and Ctrl+V there (io/clip_bytes.h)
+  if (m == "range.copy_bytes") {
+    const Rect r = RectOf(Need(p, "rect"));
+    std::string bytes;
+    bool too_large = false;
+    eng.Call([&](Document& d) {
+      const model::Sheet* s = d.S(sheet);
+      if (!s) return;
+      if (s->protection->on) d.SettleForRead();  // (hidden formulas go as their values)
+      engine::ClipData clip = d.CopyShown(sheet, Clamp(*s, r));  // a filtered list: the rows it shows (Excel)
+      clip.carry_notes = true;
+      if (clip.rows == 0 || clip.cols == 0) {
+        too_large = true;
+        return;
+      }
+      bytes = io::ClipToBytes(clip, io::ClipSourceOf(d.wb()));
+    });
+    if (too_large) return Err(ec, em, "E_APP", "The range is too large to copy (at most 20,000,000 cells)"), MV();
+    return MV::Bin(std::move(bytes));
+  }
+  if (m == "range.paste_bytes") {
+    const uint32_t row = static_cast<uint32_t>(p.GetInt("row")), col = static_cast<uint32_t>(p.GetInt("col"));
+    const std::string bytes = p.GetBytes("bytes");
+    int refused = 0;
+    eng.Call([&](Document& d) {
+      d.ForeignWrite();
+      const model::Sheet* ts = d.S(sheet);
+      engine::ClipData clip;
+      if (!ts || !io::ClipFromBytes(bytes, d.wb_mut().styles.mut(), &clip)) {
+        refused = 1;
+        return;
+      }
+      clip.src_sheet = 0;
+      clip.cut = false;
+      if (engine::PasteRunsOffSheet(clip, row, col) || uint64_t{row} + clip.rows > ts->row_limit || uint64_t{col} + clip.cols > core::kMaxCols) {
+        refused = 2;
+        return;
+      }
+      const Rect dest{row, col, row + clip.rows - 1, col + clip.cols - 1};
+      for (const Rect& mg : *ts->merges) {
+        if (mg.Intersects(dest) && !dest.Contains(mg)) {
+          refused = 3;
+          return;
+        }
+      }
+      d.PasteRepeated(sheet, row, col, 1, 1, clip);
+      d.GrowTablesOver(sheet, dest);
+    });
+    if (refused == 1) return Err(ec, em, "E_APP", "The copied cells couldn't be read: the other YCGrid is a later version"), MV();
+    if (refused == 2) {
+      return Err(ec, em, "E_APP", "We can't paste here because the Copy area and paste area aren't the same size: the copied cells would run past the "
+                                  "sheet's last row or column from the destination"), MV();
+    }
+    if (refused == 3) return Err(ec, em, "E_APP", "We can't do that to a merged cell."), MV();
+    return {};
+  }
   if (m == "range.copy" && p.Has("runs")) {
     // several areas of the same columns, one under the other (the rows a filter shows): one block, closed up, its formulas
     // as their values, pasted once. An area at a time, three requests each, the 2,900 runs of a filtered list of 20,000
@@ -7004,6 +7067,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         if (params.GetBool("link")) PasteLink(s);
         else PasteClipboard(s, pm, params.GetBool("transpose"), params.GetBool("skip_blanks"), op >= 1 && op <= 4 ? static_cast<engine::PasteOp>(op) : engine::PasteOp::None);
       }
+      return MV();
+    });
+  }
+  if (m == "debug.device_lost") {  // tests: the next frame ends as one whose display device Windows took away
+    return OnUi([](AppState&) {
+      LoseDeviceForTest();
+      ui::RequestRedrawIn(0.0);
       return MV();
     });
   }

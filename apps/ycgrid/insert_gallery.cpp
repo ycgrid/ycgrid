@@ -304,6 +304,13 @@ GalleryUi& G() {
 }
 
 ImTextureID IconThumb(int i) {
+  static uint32_t epoch = TextureEpoch();
+  if (TexturesLost(&epoch)) {
+    for (auto& [k, x] : G().thumbs) {
+      if (x) ReleaseTexture(x);
+    }
+    G().thumbs.clear();
+  }
   auto& t = G().thumbs[i];
   if (!t) {
     std::string png;

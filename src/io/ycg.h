@@ -67,5 +67,10 @@ void WriteCellValue(MsgWriter& w, const core::Value& v);
 bool ReadCellValue(MsgReader& r, core::Value* v);
 void WriteCellStyle(MsgWriter& w, const model::Style& s, const model::StyleTable& t);
 bool ReadCellStyle(MsgReader& r, model::Style* s, model::StyleTable& t);
+// a conditional format and a data validation rule, as a sheet keeps them
+void WriteCfRule(MsgWriter& w, const model::CfRule& c);
+bool ReadCfRule(MsgReader& r, model::CfRule* c);
+void WriteDvRule(MsgWriter& w, const model::DvRule& d);
+bool ReadDvRule(MsgReader& r, model::DvRule* d);
 
 }  // namespace yc::io

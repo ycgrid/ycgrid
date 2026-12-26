@@ -2577,7 +2577,7 @@ void DrawPasteSpecialText(AppState& s) {
 void DrawPasteSpecial(AppState& s) {
   // text from another program: its own list (Excel); decided as the dialog opens
   static bool as_text = false;
-  if (s.dialog == Dialog::PasteSpecial && s.dialog_open_request) as_text = !CopyModeOn(s) && ClipboardHasText(s.hwnd);
+  if (s.dialog == Dialog::PasteSpecial && s.dialog_open_request) as_text = !CopyModeOn(s) && !ForeignCellsOnClipboard() && ClipboardHasText(s.hwnd);
   if (as_text) {
     DrawPasteSpecialText(s);
     return;
@@ -2653,7 +2653,7 @@ void DrawPasteSpecial(AppState& s) {
   ImGui::Checkbox(TR("Transpose"), &g_ps_transpose);
   ImGui::Spacing();
   // Paste Link: formulas that refer to the copied cells (Excel's button at the lower left)
-  const bool can_link = s.has_clip && !s.clip->cut;
+  const bool can_link = CopyModeOn(s) && !s.clip->cut;  // (cells of another window have no link to them)
   ImGui::BeginDisabled(!can_link);
   bool link = ImGui::Button(TR("Paste Link"));
   ImGui::EndDisabled();

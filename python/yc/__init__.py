@@ -136,13 +136,111 @@ class _Process(_subprocess.Popen):
             pass
 
 
+def _own_desktop():
+    """"station\\desktop" when this process works on a window station of its own (not WinSta0, a person's), else None."""
+    try:
+        import ctypes
+        import ctypes.wintypes as w
+
+        u = ctypes.WinDLL("user32")
+        u.GetProcessWindowStation.restype = ctypes.c_void_p
+        u.GetThreadDesktop.restype = ctypes.c_void_p
+        u.GetUserObjectInformationW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD)]
+
+        def name(h):
+            buf = ctypes.create_unicode_buffer(256)
+            n = w.DWORD(0)
+            return buf.value if u.GetUserObjectInformationW(h, 2, buf, 512, ctypes.byref(n)) else ""
+
+        station = name(u.GetProcessWindowStation())
+        desktop = name(u.GetThreadDesktop(ctypes.WinDLL("kernel32").GetCurrentThreadId()))
+        return f"{station}\\{desktop}" if station and desktop and station.lower() != "winsta0" else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class _DeskProcess:
+    """A YCGrid started on the window station and desktop its launcher works on, with what callers use of a Popen. Windows
+    starts a program on the desktop its parent was started on, which for a script that moved to a station of its own (a
+    test of the clipboard: that station's isn't the person's) is still the person's desk."""
+
+    def __init__(self, args, env, desktop):
+        import ctypes
+        import ctypes.wintypes as w
+
+        class StartupInfo(ctypes.Structure):
+            _fields_ = [("cb", w.DWORD), ("lpReserved", w.LPWSTR), ("lpDesktop", w.LPWSTR), ("lpTitle", w.LPWSTR), ("dwX", w.DWORD), ("dwY", w.DWORD),
+                        ("dwXSize", w.DWORD), ("dwYSize", w.DWORD), ("dwXCountChars", w.DWORD), ("dwYCountChars", w.DWORD), ("dwFillAttribute", w.DWORD),
+                        ("dwFlags", w.DWORD), ("wShowWindow", w.WORD), ("cbReserved2", w.WORD), ("lpReserved2", ctypes.c_void_p),
+                        ("hStdInput", w.HANDLE), ("hStdOutput", w.HANDLE), ("hStdError", w.HANDLE)]
+
+        class ProcessInformation(ctypes.Structure):
+            _fields_ = [("hProcess", w.HANDLE), ("hThread", w.HANDLE), ("dwProcessId", w.DWORD), ("dwThreadId", w.DWORD)]
+
+        self._k = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._k.CreateProcessW.argtypes = [w.LPCWSTR, w.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, w.BOOL, w.DWORD, ctypes.c_void_p, w.LPCWSTR,
+                                           ctypes.c_void_p, ctypes.c_void_p]
+        self._k.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+        self._k.GetExitCodeProcess.argtypes = [w.HANDLE, ctypes.POINTER(w.DWORD)]
+        self._k.TerminateProcess.argtypes = [w.HANDLE, w.UINT]
+        self._k.CloseHandle.argtypes = [w.HANDLE]
+        si = StartupInfo()
+        si.cb = ctypes.sizeof(si)
+        si.lpDesktop = desktop
+        pi = ProcessInformation()
+        block = ctypes.create_unicode_buffer("".join(f"{k}={v}\0" for k, v in sorted(env.items(), key=lambda kv: kv[0].upper())) + "\0")
+        line = ctypes.create_unicode_buffer(_subprocess.list2cmdline(args))
+        if not self._k.CreateProcessW(args[0], line, None, None, False, 0x00000400, block, None, ctypes.byref(si), ctypes.byref(pi)):  # CREATE_UNICODE_ENVIRONMENT
+            raise OSError(ctypes.get_last_error(), f"YCGrid couldn't be started: {args[0]}")
+        self._k.CloseHandle(pi.hThread)
+        self._h = pi.hProcess
+        self.pid = int(pi.dwProcessId)
+        self.args = args
+        self.returncode = None
+
+    def poll(self):
+        if self.returncode is None and self._k.WaitForSingleObject(self._h, 0) == 0:
+            import ctypes
+            import ctypes.wintypes as w
+
+            code = w.DWORD(0)
+            self._k.GetExitCodeProcess(self._h, ctypes.byref(code))
+            self.returncode = int(code.value)
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            ms = 0xFFFFFFFF if timeout is None else max(0, int(timeout * 1000))
+            if self._k.WaitForSingleObject(self._h, ms) != 0:
+                raise _subprocess.TimeoutExpired(self.args, timeout)
+        return self.poll()
+
+    def kill(self):
+        if self.poll() is None:
+            self._k.TerminateProcess(self._h, 1)
+
+    def terminate(self):
+        self.kill()
+        try:
+            self.wait(60)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def __del__(self):
+        try:
+            self._k.CloseHandle(self._h)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def launch(file: str = None, hidden: bool = False, exe: str = None, lang: str = None, timeout: float = 30.0, size=None,
            automation_security: int = 1):
     """Start a YCGrid and connect to it; returns its subprocess.Popen (terminate() closes it).
 
     hidden=True runs it without a window (CI, agents): drive it over YCP, check it with yc.ui.state() and
     yc.ui.screenshot(); it keeps no AutoRecover copies, and it ends when the process that launched it ends (nobody could
-    see or close it otherwise). size=(width, height) in pixels.
+    see or close it otherwise). size=(width, height) in pixels. Started by a process that works on a window station of
+    its own, a hidden YCGrid runs there too and uses that station's clipboard (Windows'), not one of its own.
 
     automation_security is its Application.AutomationSecurity, which the workbook given here (and those its scripts
     open) follows, as in Excel: msoAutomationSecurityLow (1, the default: the workbook's Python code runs),
@@ -166,7 +264,8 @@ def launch(file: str = None, hidden: bool = False, exe: str = None, lang: str = 
     env = dict(os.environ)
     if os.path.normcase(os.path.dirname(os.path.abspath(args[0]))) == os.path.normcase(os.path.join(os.path.dirname(os.path.abspath(__file__)), "_bin")):
         env.setdefault("YCGRID_PYTHON", sys.executable)  # installed with pip: the host runs on this Python
-    proc = _Process(args, env=env)
+    desk = _own_desktop() if hidden else None
+    proc = _DeskProcess(args, env, desk) if desk else _Process(args, env=env)
     deadline = time.monotonic() + timeout
     while True:
         # started for a file: ready once the file is read (or failed to open), so the caller finds the workbook

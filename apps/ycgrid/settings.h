@@ -150,6 +150,7 @@ void ApplyCalcThreads();
 bool SaveSettings();   // writes the file (atomically); returns false when it can't be written
 void EnableSettingsSave(bool on);  // off for hidden instances: what they change stays in memory
 bool UserStateSaved();             // false in hidden instances: no settings, recent files, default layout or projects in the user's folders
+bool OwnSettingsFile();            // YCGRID_SETTINGS names the settings file (a test that restarts a hidden instance)
 // Opens a file, a folder or a program on the user's desktop through the shell (ShellExecute "open"); a hidden
 // instance (tests, agents) opens nothing there and answers false, so the caller says in the status bar what it would
 // open. A click on a screenshot's picture in a chaos round opened the picture viewer on the user's screen, again and

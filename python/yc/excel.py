@@ -9987,14 +9987,19 @@ class Range:
             self._copy_areas(Destination)
             return
         if getattr(Destination, "_cx", None) is not getattr(self, "_cx", None):
-            # another workbook: values and formulas go across (relative references follow, like Excel); formats stay behind
-            data = self._formula_r1c1_raw()
-            a = self._a
-            Destination.Resize(a[2] - a[0] + 1, a[3] - a[1] + 1).FormulaR1C1 = data
+            # another workbook, which is another YCGrid window: the cells go across as Ctrl+C here and Ctrl+V there take
+            # them: what they hold, their formats, and the formulas that read only their own sheet (relative references
+            # follow, like Excel). A formula that reads another sheet or a name of this workbook goes as its value:
+            # Excel links it to this workbook
+            Destination._paste_bytes(_rq("range.copy_bytes", sheet=self._sheet, rect=list(self._a)))
             return
         d = Destination._a
         more = {"dests": [list(a) for a in Destination._areas]} if len(Destination._areas) > 1 else {}
         _rq("range.copy", sheet=self._sheet, rect=list(self._a), dest_sheet=Destination._sheet, row=d[0], col=d[1], dest=list(d), mode="all", cut=False, **more)
+
+    def _paste_bytes(self, data):
+        a = self._a
+        _rq("range.paste_bytes", sheet=self._sheet, row=a[0], col=a[1], bytes=data)
 
     def _copy_areas(self, Destination):  # noqa: N803
         """Copy of several areas, as Excel's: areas that share their columns (rows) are pasted one under (beside) the

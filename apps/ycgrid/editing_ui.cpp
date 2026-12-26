@@ -450,18 +450,35 @@ struct Recovered {
 std::vector<Recovered> g_recovered;
 bool g_recover_pane = false, g_recover_scanned = false;
 std::wstring g_autosave_file;  // this session's AutoRecover copy
+bool g_adopted = false;        // ... is a recovered one just opened, whose workbook isn't marked unsaved yet
 double g_last_autosave = 0;
 uint64_t g_saved_version = 0;
 std::atomic<bool> g_saving{false};
 
-bool ProcessAlive(DWORD pid) {
+// when a process started, as Windows counts time (0: unknown)
+uint64_t StartedAt(HANDLE process) {
+  FILETIME made{}, ended{}, kernel{}, user{};
+  if (!::GetProcessTimes(process, &made, &ended, &kernel, &user)) return 0;
+  return (static_cast<uint64_t>(made.dwHighDateTime) << 32) | made.dwLowDateTime;
+}
+
+// The YCGrid that wrote a copy still runs: the process of that id, started when the copy says. Windows gives a process
+// id to another program soon after its process ends, and a copy whose id any running program had was taken for one still
+// being edited: unsaved work wasn't offered at the next start. (A copy without a start time: an older YCGrid's)
+bool StillEdited(DWORD pid, uint64_t started) {
   HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
   if (!h) return false;
   DWORD code = 0;
-  const bool alive = ::GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+  bool alive = ::GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+  if (alive && started) alive = StartedAt(h) == started;
+  else if (alive) alive = pid != ::GetCurrentProcessId();
   ::CloseHandle(h);
   return alive;
 }
+
+// A hidden instance (tests, agents) keeps no copies in the person's folder and shows no recovery pane. One whose settings
+// file is its own (YCGRID_SETTINGS) and names a folder for the copies keeps them there: the tests of recovery
+bool RecoveryOff(const AppState& s) { return s.headless && !(OwnSettingsFile() && !Config().autorecover_folder.empty()); }
 
 void ScanRecovered() {
   g_recover_scanned = true;
@@ -478,7 +495,7 @@ void ScanRecovered() {
       continue;
     }
     const DWORD pid = j.value("pid", 0u);
-    if (pid && ProcessAlive(pid) && pid != ::GetCurrentProcessId()) continue;  // still being edited by another YCGrid
+    if (pid && StillEdited(pid, j.value("started", uint64_t{0}))) continue;  // a running YCGrid's (this one's too)
     Recovered r;
     r.info = e.path().wstring();
     r.file = fs::path(e.path()).replace_extension(L".ycg").wstring();
@@ -497,6 +514,15 @@ void RemoveAutosave() {
   fs::remove(g_autosave_file, ec);
   fs::remove(fs::path(g_autosave_file).replace_extension(L".json"), ec);
   g_autosave_file.clear();
+}
+
+// the workbook into its copy, and the copy's description beside it
+void WriteCopy(const engine::Snapshot& snap, const io::SaveOptions& opt, const std::wstring& file, const std::string& info) {
+  std::string err;
+  const std::wstring tmp = file + L".tmp";
+  if (!io::SaveYcg(snap.wb, tmp, opt, &err)) return;
+  ::MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
+  std::ofstream(fs::path(file).replace_extension(L".json"), std::ios::binary) << info;
 }
 
 std::string NowText() {
@@ -518,17 +544,19 @@ bool OpenRecoveryPane() {
 }
 
 void UpdateAutoRecover(AppState& s) {
-  if (s.headless) return;
+  if (RecoveryOff(s)) return;
   if (!g_recover_scanned) ScanRecovered();
   if (!s.snap || !s.engine) return;
   const auto& cfg = Config();
   const bool dirty = s.snap->wb.dirty;
   // saved or discarded: the copy is no longer needed
   if (!dirty) {
-    if (!g_autosave_file.empty() && !g_saving) RemoveAutosave();
+    // (a recovered workbook is marked unsaved a moment after it opens: its copy waits for that)
+    if (!g_autosave_file.empty() && !g_saving && !g_adopted) RemoveAutosave();
     g_last_autosave = ImGui::GetTime();
     return;
   }
+  g_adopted = false;
   if (!cfg.autorecover || g_saving) return;
   const double due = g_last_autosave + cfg.autorecover_minutes * 60.0;
   if (ImGui::GetTime() < due) {
@@ -542,20 +570,36 @@ void UpdateAutoRecover(AppState& s) {
   fs::create_directories(AutoRecoverDir(), ec);
   const std::wstring stem = s.file_path.empty() ? L"Book1" : fs::path(s.file_path).stem().wstring();
   if (g_autosave_file.empty()) g_autosave_file = (fs::path(AutoRecoverDir()) / (stem + L"_" + std::to_wstring(::GetCurrentProcessId()) + L".ycg")).wstring();
-  nlohmann::json info = {{"pid", ::GetCurrentProcessId()}, {"original", ToUtf8(s.file_path)}, {"name", ToUtf8(stem)}, {"time", NowText()}};
+  nlohmann::json info = {{"pid", ::GetCurrentProcessId()}, {"started", StartedAt(::GetCurrentProcess())}, {"original", ToUtf8(s.file_path)},
+                         {"name", ToUtf8(stem)}, {"time", NowText()}};
   io::SaveOptions opt;
   opt.layout_json = CaptureLayoutJson(s);
   // saved from the immutable snapshot on a worker thread: editing goes on
   g_saving = true;
   std::thread([snap = s.engine->Current(), opt, file = g_autosave_file, text = info.dump()] {
-    std::string err;
-    const std::wstring tmp = file + L".tmp";
-    if (io::SaveYcg(snap->wb, tmp, opt, &err)) {
-      ::MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
-      std::ofstream(fs::path(file).replace_extension(L".json"), std::ios::binary) << text;
-    }
+    WriteCopy(*snap, opt, file, text);
     g_saving = false;
   }).detach();
+}
+
+void AutoRecoverNow(AppState& s) {
+  if (RecoveryOff(s) || !s.engine || !Config().autorecover) return;
+  const auto snap = s.engine->Current();
+  if (!snap || !snap->wb.dirty) return;
+  for (int i = 0; i < 300 && g_saving; ++i) ::Sleep(10);  // a copy on its way is finished first
+  if (snap->version == g_saved_version && !g_autosave_file.empty()) return;  // (it is this very version)
+  std::error_code ec;
+  fs::create_directories(AutoRecoverDir(), ec);
+  const std::wstring stem = s.file_path.empty() ? L"Book1" : fs::path(s.file_path).stem().wstring();
+  if (g_autosave_file.empty()) g_autosave_file = (fs::path(AutoRecoverDir()) / (stem + L"_" + std::to_wstring(::GetCurrentProcessId()) + L".ycg")).wstring();
+  nlohmann::json info = {{"pid", ::GetCurrentProcessId()}, {"started", StartedAt(::GetCurrentProcess())}, {"original", ToUtf8(s.file_path)},
+                         {"name", ToUtf8(stem)}, {"time", NowText()}};
+  io::SaveOptions opt;
+  opt.layout_json = CaptureLayoutJson(s);
+  WriteCopy(*snap, opt, g_autosave_file, info.dump());
+  g_saved_version = snap->version;
+  g_last_autosave = ImGui::GetTime();
+  g_adopted = false;
 }
 
 void AutoRecoverOnExit() {
@@ -564,7 +608,7 @@ void AutoRecoverOnExit() {
 }
 
 void DrawRecoveryPane(AppState& s) {
-  if (s.headless) return;
+  if (RecoveryOff(s)) return;
   if (!g_recover_pane) return;
   const ImGuiViewport* vp = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + S(12), vp->WorkPos.y + S(200)), ImGuiCond_FirstUseEver);
@@ -572,7 +616,7 @@ void DrawRecoveryPane(AppState& s) {
   if (ImGui::Begin(TR("Document Recovery###yc_recovery"), &g_recover_pane)) {
     ImGui::TextWrapped("%s", TR("YCGrid closed before these workbooks were saved. Open the versions you want to keep and save them."));
     ImGui::Separator();
-    int remove = -1;
+    int remove = -1, adopted = -1;
     for (size_t i = 0; i < g_recovered.size(); ++i) {
       const auto& r = g_recovered[i];
       ImGui::PushID(static_cast<int>(i));
@@ -589,7 +633,17 @@ void DrawRecoveryPane(AppState& s) {
             d.wb_mut().dirty = true;
           });
           s.SetStatus(TR("Recovered: ") + r.name);
-          remove = static_cast<int>(i);
+          // The copy stays, as this session's own, until the workbook is saved or closed unsaved. It was deleted as it
+          // opened: the recovered work was nowhere on the disk until the next copy, minutes later, and a second end of
+          // YCGrid before that (the same steps again) lost it for good
+          if (!g_autosave_file.empty() && g_autosave_file != r.file) RemoveAutosave();
+          g_autosave_file = r.file;
+          g_adopted = true;
+          g_last_autosave = ImGui::GetTime();
+          nlohmann::json info = {{"pid", ::GetCurrentProcessId()}, {"started", StartedAt(::GetCurrentProcess())}, {"original", r.original},
+                                 {"name", r.name}, {"time", r.when}};
+          std::ofstream(fs::path(r.info), std::ios::binary) << info.dump();
+          adopted = static_cast<int>(i);
         }
       }
       ImGui::SameLine();
@@ -601,7 +655,9 @@ void DrawRecoveryPane(AppState& s) {
       std::error_code ec;
       fs::remove(g_recovered[static_cast<size_t>(remove)].file, ec);
       fs::remove(g_recovered[static_cast<size_t>(remove)].info, ec);
-      g_recovered.erase(g_recovered.begin() + remove);
+    }
+    if (remove >= 0 || adopted >= 0) {
+      g_recovered.erase(g_recovered.begin() + std::max(remove, adopted));
       if (g_recovered.empty()) g_recover_pane = false;
     }
   }

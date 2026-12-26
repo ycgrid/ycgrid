@@ -435,6 +435,45 @@ class FilesTest(_Base):
                 p.terminate()
                 p.wait(10)
 
+    def test_a_copy_to_another_workbook_brings_what_the_cells_hold_and_their_formats(self):
+        # another workbook is another YCGrid window: the cells went across as R1C1 texts, without a format, and a formula
+        # that read another sheet of this workbook read the sheet of that name over there
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1").Value2 = 1234.5678
+        ws.Range("A1").NumberFormat = "0.00"
+        ws.Range("A2").NumberFormat = "@"
+        ws.Range("A2").Value2 = "0050"
+        ws.Range("A3").Formula = "=A1*2"
+        ws.Range("A3").Font.Bold = True
+        ws.Range("A3").Interior.Color = 0x00FFFF
+        other = excel.Worksheets.Add(After=ws)
+        other.Range("A1").Value2 = 7
+        ws.Range("A4").Formula = f"='{other.Name}'!A1+1"
+        ws.Range("A5").Value2 = 46000
+        ws.Range("A5").NumberFormat = "d-mmm"
+        wb = excel.Workbooks.Add()
+        try:
+            there = wb.Worksheets(1)
+            ws.Range("A1:A5").Copy(there.Range("C3"))
+            self.assertEqual(there.Range("C3").Value2, 1234.5678)
+            self.assertEqual(there.Range("C3").NumberFormat, "0.00")
+            self.assertEqual(there.Range("C3").Text, "1234.57")
+            self.assertEqual(there.Range("C4").Value2, "0050")
+            self.assertEqual(there.Range("C5").Formula, "=C3*2")
+            self.assertEqual(there.Range("C5").Value2, 2469.1356)
+            self.assertIs(there.Range("C5").Font.Bold, True)
+            self.assertEqual(there.Range("C5").Interior.Color, 0x00FFFF)
+            self.assertIs(there.Range("C6").HasFormula, False)  # (Excel links it to this workbook: here, the value it showed)
+            self.assertEqual(there.Range("C6").Value2, 8)
+            self.assertEqual(there.Range("C7").Value2, 46000)
+            self.assertEqual(there.Range("C7").NumberFormat, "d-mmm")
+            self.assertEqual(ws.Range("A3").Formula, "=A1*2")  # the copied cells stay as they were
+        finally:
+            wb.Close(False)
+            other.Delete()
+
     def test_open_text_keeps_codes_as_text_and_saves_a_sheet_as_csv(self):
         from yc import excel
 

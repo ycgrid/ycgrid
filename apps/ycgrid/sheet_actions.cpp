@@ -9,6 +9,8 @@
 #include "trust.h"
 #include "screenshot.h"
 #include "core/i18n.h"
+#include "error_log.h"
+#include "io/clip_bytes.h"
 
 #include "engine/navigate.h"
 #include "engine/tile_iter.h"
@@ -1699,14 +1701,62 @@ std::string g_private_clip;
 std::string g_private_image;  // a picture copied in a hidden instance (PNG)
 DWORD g_private_seq = 1;
 
+}  // namespace
+
+bool SystemClipboard() {
+  // WinSta0 is the window station a person works in. A hidden instance started in another one (a tool makes one for
+  // itself: scripts/clipboard_check.py) has that station's clipboard, which is nobody's: two hidden windows there copy
+  // to one another through Windows, as two windows on a desk do
+  static const bool own_station = [] {
+    wchar_t name[64] = L"";
+    DWORD n = 0;
+    return ::GetUserObjectInformationW(::GetProcessWindowStation(), UOI_NAME, name, sizeof(name), &n) != 0 && _wcsicmp(name, L"WinSta0") != 0;
+  }();
+  return UserStateSaved() || own_station;
+}
+
+// Another program can hold the clipboard for a moment (a clipboard manager, Remote Desktop). One refusal left what was
+// copied before on it, and nobody was told: it is asked again for a quarter of a second
+bool OpenClipboardPatiently(HWND hwnd) {
+  for (int i = 0; i < 10; ++i) {
+    if (::OpenClipboard(hwnd)) return true;
+    ::Sleep(i < 4 ? 5 : 40);
+  }
+  return false;
+}
+
+namespace {
+
+bool OpenClip(HWND hwnd) { return OpenClipboardPatiently(hwnd); }
+
+// the copied cells as another YCGrid window reads them (io/clip_bytes.h)
+UINT CellsFormat() {
+  static const UINT f = ::RegisterClipboardFormatW(L"YCGrid.Cells");
+  return f;
+}
+
+HGLOBAL GlobalBytes(const std::string& bytes) {
+  HGLOBAL h = ::GlobalAlloc(GMEM_MOVEABLE, std::max<size_t>(1, bytes.size()));
+  if (!h) return nullptr;
+  void* p = ::GlobalLock(h);
+  if (!p) {
+    ::GlobalFree(h);
+    return nullptr;
+  }
+  std::memcpy(p, bytes.data(), bytes.size());
+  ::GlobalUnlock(h);
+  return h;
+}
+
 std::string ClipToTsv(const engine::Snapshot& snap, const engine::ClipData& clip);
 
 // copied cells whose text isn't written yet: a large copy puts its text on the clipboard only when a program (or
 // YCGrid's own paste of text, the Clipboard pane) reads it, as Excel does. Writing a million copied rows out at every
 // Ctrl+C froze the window for over a second, though nothing ever read that text.
 struct LazyClipText {
-  std::shared_ptr<const engine::Snapshot> snap;  // what the cells showed when they were copied
+  std::shared_ptr<const engine::Snapshot> snap;  // what the cells showed when they were copied: kept while their text isn't written
   std::shared_ptr<const engine::ClipData> clip;
+  io::ClipSource source;  // what the cells need of their workbook to be another window's (RenderClipboard)
   HWND owner = nullptr;
   bool rendered = false;
   std::string text;
@@ -1718,7 +1768,7 @@ struct LazyClipText {
 };
 LazyClipText g_lazy;
 
-DWORD ClipSeq() { return UserStateSaved() ? ::GetClipboardSequenceNumber() : g_private_seq; }
+DWORD ClipSeq() { return SystemClipboard() ? ::GetClipboardSequenceNumber() : g_private_seq; }
 
 HGLOBAL GlobalText(const std::string& text) {
   const std::wstring w = Wide(text);
@@ -1734,66 +1784,82 @@ HGLOBAL GlobalText(const std::string& text) {
   return h;
 }
 
-void SetSystemClipboardText(HWND hwnd, const std::string& text) {
-  if (!UserStateSaved()) {
+// false: another program kept the clipboard, which holds what it held
+bool SetSystemClipboardText(HWND hwnd, const std::string& text) {
+  if (!SystemClipboard()) {
     g_private_clip = text;
     g_private_image.clear();
     g_lazy = {};
     ++g_private_seq;
-    return;
+    return true;
   }
-  if (!::OpenClipboard(hwnd)) return;
+  if (!OpenClip(hwnd)) return false;
   ::EmptyClipboard();  // tells the previous owner (perhaps this window, ClipboardReleased) that its copy is gone
   g_lazy = {};
   if (HGLOBAL h = GlobalText(text)) {
     if (!::SetClipboardData(CF_UNICODETEXT, h)) ::GlobalFree(h);
   }
   ::CloseClipboard();
+  return true;
 }
 
 // copied cells. A usual copy writes its text at once; one of more cells than this promises it and writes it when a
-// program asks for it (WM_RENDERFORMAT, RenderClipboardText). A hidden instance's own clipboard always waits.
+// program asks for it (WM_RENDERFORMAT, RenderClipboard). A hidden instance's own clipboard always waits. The cells as
+// another YCGrid window reads them are always promised: written when one pastes. false: another program kept the
+// clipboard, which holds what it held
 constexpr uint64_t kTextAtOnceCells = 250'000;
+// a window that closes writes what it promised, so its copy can still be pasted: the cells up to this many (their text
+// whatever their number, as before)
+constexpr uint64_t kCellsAtCloseCells = 2'000'000;
 
-void SetSystemClipboardCopy(HWND hwnd, std::shared_ptr<const engine::Snapshot> snap, std::shared_ptr<const engine::ClipData> clip) {
-  if (!snap || !clip) return;
-  if (!UserStateSaved()) {
+bool SetSystemClipboardCopy(HWND hwnd, std::shared_ptr<const engine::Snapshot> snap, std::shared_ptr<const engine::ClipData> clip) {
+  if (!snap || !clip) return true;
+  if (!SystemClipboard()) {
     g_private_clip.clear();
     g_private_image.clear();
     g_lazy = {};
     g_lazy.snap = std::move(snap), g_lazy.clip = std::move(clip);
     ++g_private_seq;
-    return;
+    return true;
   }
-  if (static_cast<uint64_t>(clip->rows) * clip->cols <= kTextAtOnceCells) {
-    SetSystemClipboardText(hwnd, ClipToTsv(*snap, *clip));  // Windows' clipboard history (Win+V) keeps it
-    return;
+  const bool at_once = static_cast<uint64_t>(clip->rows) * clip->cols <= kTextAtOnceCells;
+  HGLOBAL text = at_once ? GlobalText(ClipToTsv(*snap, *clip)) : nullptr;  // Windows' clipboard history (Win+V) keeps it
+  if (!OpenClip(hwnd)) {
+    if (text) ::GlobalFree(text);
+    return false;
   }
-  if (!::OpenClipboard(hwnd)) return;
-  ::EmptyClipboard();
+  ::EmptyClipboard();  // tells the previous owner (perhaps this window, ClipboardReleased) that its copy is gone
   g_lazy = {};
-  g_lazy.snap = std::move(snap), g_lazy.clip = std::move(clip), g_lazy.owner = hwnd;
-  ::SetClipboardData(CF_UNICODETEXT, nullptr);  // delayed rendering
-  // too large for Windows' clipboard history (4 MB an item) anyway: kept out of it, or its service asks for the text
-  // at once and the copy waits for it after all
-  for (const wchar_t* f : {L"CanIncludeInClipboardHistory", L"CanUploadToCloudClipboard"}) {
-    if (HGLOBAL h = ::GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
-      if (void* p = ::GlobalLock(h)) {
-        *static_cast<DWORD*>(p) = 0;
-        ::GlobalUnlock(h);
+  g_lazy.source = io::ClipSourceOf(snap->wb);
+  g_lazy.clip = std::move(clip), g_lazy.owner = hwnd;
+  if (at_once) {
+    if (text && !::SetClipboardData(CF_UNICODETEXT, text)) ::GlobalFree(text);
+  } else {
+    g_lazy.snap = std::move(snap);
+    ::SetClipboardData(CF_UNICODETEXT, nullptr);  // delayed rendering
+    // too large for Windows' clipboard history (4 MB an item) anyway: kept out of it, or its service asks for the text
+    // at once and the copy waits for it after all
+    for (const wchar_t* f : {L"CanIncludeInClipboardHistory", L"CanUploadToCloudClipboard"}) {
+      if (HGLOBAL h = ::GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
+        if (void* p = ::GlobalLock(h)) {
+          *static_cast<DWORD*>(p) = 0;
+          ::GlobalUnlock(h);
+        }
+        if (!::SetClipboardData(::RegisterClipboardFormatW(f), h)) ::GlobalFree(h);
       }
-      if (!::SetClipboardData(::RegisterClipboardFormatW(f), h)) ::GlobalFree(h);
     }
   }
+  ::SetClipboardData(CellsFormat(), nullptr);
   ::CloseClipboard();
+  return true;
 }
 
 std::string GetSystemClipboardText(HWND hwnd) {
-  if (!UserStateSaved()) return g_lazy.clip ? g_lazy.Text() : g_private_clip;
-  // this window's own copy, still the clipboard's: its text without a round trip through Windows
-  if (g_lazy.clip && g_lazy.owner && ::GetClipboardOwner() == g_lazy.owner) return g_lazy.Text();
+  if (!SystemClipboard()) return g_lazy.clip ? g_lazy.Text() : g_private_clip;
+  // this window's own copy, still the clipboard's, its text not written yet: without a round trip through Windows
+  if (g_lazy.snap && g_lazy.owner && ::GetClipboardOwner() == g_lazy.owner) return g_lazy.Text();
   std::string out;
-  if (!::OpenClipboard(hwnd)) return out;
+  if (!OpenClip(hwnd)) return out;
   if (HANDLE h = ::GetClipboardData(CF_UNICODETEXT)) {
     if (const wchar_t* p = static_cast<const wchar_t*>(::GlobalLock(h))) {
       out = ToUtf8(p);
@@ -1813,37 +1879,100 @@ void SetPrivateClipboardImage(const std::string& png) {
   ++g_private_seq;
 }
 
-void RenderClipboardText(AppState& s, bool all_formats) {
+void RenderClipboard(AppState& s, unsigned format) {
   if (!g_lazy.clip || !g_lazy.owner) return;
-  if (all_formats) {
-    // the window closes while its copy is still on the clipboard: write the text so other programs can paste it later
-    if (!::OpenClipboard(g_lazy.owner)) return;
+  const auto put = [](UINT f) {
+    HGLOBAL h = nullptr;
+    if (f == CF_UNICODETEXT && g_lazy.snap) h = GlobalText(g_lazy.Text());  // (without snap: written at the copy)
+    if (f == CellsFormat()) h = GlobalBytes(io::ClipToBytes(*g_lazy.clip, g_lazy.source));
+    if (h && !::SetClipboardData(f, h)) ::GlobalFree(h);
+  };
+  if (format == 0) {
+    // the window closes while its copy is still on the clipboard: write what was promised, so it can be pasted later
+    if (!OpenClip(g_lazy.owner)) return;
     if (::GetClipboardOwner() == g_lazy.owner) {
-      if (HGLOBAL h = GlobalText(g_lazy.Text())) {
-        if (!::SetClipboardData(CF_UNICODETEXT, h)) ::GlobalFree(h);
-      }
+      put(CF_UNICODETEXT);
+      if (static_cast<uint64_t>(g_lazy.clip->rows) * g_lazy.clip->cols <= kCellsAtCloseCells) put(CellsFormat());
     }
     ::CloseClipboard();
     return;
   }
   // a program pastes: it holds the clipboard open while this answers (no OpenClipboard here)
   const bool ours = s.clip_seq == ::GetClipboardSequenceNumber();
-  if (HGLOBAL h = GlobalText(g_lazy.Text())) {
-    if (!::SetClipboardData(CF_UNICODETEXT, h)) ::GlobalFree(h);
-  }
-  if (ours) s.clip_seq = ::GetClipboardSequenceNumber();  // writing the promised text keeps the copy mode
+  put(format);
+  if (ours) s.clip_seq = ::GetClipboardSequenceNumber();  // writing what was promised keeps the copy mode
 }
 
 void ClipboardReleased() { g_lazy = {}; }
 
+namespace {
+
+// Cells another YCGrid window copied. `dims` says where they came from and how large they are, which is all the checks
+// before a paste ask; the cells are read for this workbook by the engine, when it pastes them (Cells), so a paste
+// behind a long calculation waits in the engine's queue, not in the window
+struct ForeignCopy {
+  std::shared_ptr<const std::string> bytes;
+  std::shared_ptr<const engine::ClipData> dims;
+  std::shared_ptr<const engine::ClipData> Cells(Document& d) const {
+    auto read = std::make_shared<engine::ClipData>();
+    if (!io::ClipFromBytes(*bytes, d.wb_mut().styles.mut(), read.get())) return nullptr;
+    read->src_sheet = 0;  // no sheet of this workbook
+    read->cut = false;    // a cut is the other window's to finish: here its cells are a copy
+    return read;
+  }
+};
+std::shared_ptr<const ForeignCopy> g_foreign;
+DWORD g_foreign_seq = 0;
+
+}  // namespace
+
+bool ForeignCellsOnClipboard() {
+  if (!SystemClipboard()) return false;
+  if (g_lazy.clip && g_lazy.owner && ::GetClipboardOwner() == g_lazy.owner) return false;  // this window's own copy
+  return ::IsClipboardFormatAvailable(CellsFormat()) != 0;
+}
+
+namespace {
+
+std::shared_ptr<const ForeignCopy> ForeignCells(AppState& s) {
+  if (!ForeignCellsOnClipboard()) {
+    g_foreign = nullptr;
+    return nullptr;
+  }
+  if (g_foreign && g_foreign_seq == ::GetClipboardSequenceNumber()) return g_foreign;  // read once (Paste Special, then the paste)
+  g_foreign = nullptr;
+  auto bytes = std::make_shared<std::string>();
+  if (!OpenClip(s.hwnd)) return nullptr;
+  if (HANDLE h = ::GetClipboardData(CellsFormat())) {  // the other window writes them now
+    if (const void* p = ::GlobalLock(h)) {
+      bytes->assign(static_cast<const char*>(p), ::GlobalSize(h));
+      ::GlobalUnlock(h);
+    }
+  }
+  ::CloseClipboard();
+  auto dims = std::make_shared<engine::ClipData>();
+  if (bytes->empty() || !io::ClipDimsFromBytes(*bytes, dims.get())) return nullptr;  // (a later YCGrid's: its text is pasted)
+  dims->src_sheet = 0;
+  dims->cut = false;
+  auto f = std::make_shared<ForeignCopy>();
+  f->bytes = std::move(bytes);
+  f->dims = std::move(dims);
+  if (f->bytes->size() > (size_t{16} << 20)) return f;  // a long list isn't kept after its paste: asked for again if pasted again
+  g_foreign = f;
+  g_foreign_seq = ::GetClipboardSequenceNumber();  // (writing them counted as a change)
+  return f;
+}
+
+}  // namespace
+
 // a picture on the clipboard (a screenshot, a picture copied in a browser or Office): "PNG", else CF_DIB as a PNG
 bool ClipboardImage(HWND hwnd, std::string* png) {
-  if (!UserStateSaved()) {
+  if (!SystemClipboard()) {
     *png = g_private_image;
     return !png->empty();
   }
   bool ok = false;
-  if (!::OpenClipboard(hwnd)) return false;
+  if (!OpenClip(hwnd)) return false;
   if (HANDLE h = ::GetClipboardData(::RegisterClipboardFormatW(L"PNG"))) {
     if (const void* p = ::GlobalLock(h)) {
       png->assign(static_cast<const char*>(p), ::GlobalSize(h));
@@ -1960,7 +2089,7 @@ void SetClipboardTextUtf8(HWND hwnd, const std::string& text) { SetSystemClipboa
 std::string ClipboardTextUtf8(HWND hwnd) { return GetSystemClipboardText(hwnd); }
 bool ClipboardHasText(HWND hwnd) {
   // copied cells always give text (each row ends with a line break): no need to write it out to know
-  if (g_lazy.clip && g_lazy.clip->rows > 0 && (!UserStateSaved() || (g_lazy.owner && ::GetClipboardOwner() == g_lazy.owner))) return true;
+  if (g_lazy.clip && g_lazy.clip->rows > 0 && (!SystemClipboard() || (g_lazy.owner && ::GetClipboardOwner() == g_lazy.owner))) return true;
   return !GetSystemClipboardText(hwnd).empty();
 }
 
@@ -1989,7 +2118,11 @@ void FinishCopy(AppState& s, engine::ClipData copied) {
   }
   s.clip = std::make_shared<const engine::ClipData>(std::move(copied));
   // the text is written when something reads it; the Clipboard pane collects it while it is shown (misc_ui.cpp)
-  SetSystemClipboardCopy(s.hwnd, s.snap, s.clip);
+  if (!SetSystemClipboardCopy(s.hwnd, s.snap, s.clip)) {
+    // this window pastes its copy all the same; another program would paste what was copied before, so the person is told
+    ReportError("YCGrid", TR("Copy"), TR("Another program is using the clipboard, so the copied cells aren't on it. They can be pasted in this window; "
+                                         "to paste them elsewhere, copy them again."));
+  }
   s.clip_seq = ClipSeq();
 }
 
@@ -2197,9 +2330,13 @@ void PasteClipboard(AppState& s, engine::PasteMode mode, bool transpose, bool sk
   const Rect dst = areas.back();
   // copied cells paste while they are outlined; after Esc (or typing, an insert...) there is nothing of them to paste
   if (s.has_clip && ClipSeq() == s.clip_seq && !CopyModeOn(s)) return;
-  if (CopyModeOn(s)) {
-    const std::shared_ptr<const engine::ClipData> held = s.clip;  // (shared: the step below and Paste Options hold it)
+  // cells another YCGrid window copied are pasted as this window's own are: what they hold, their formulas and formats
+  const std::shared_ptr<const ForeignCopy> foreign = CopyModeOn(s) ? nullptr : ForeignCells(s);
+  if (CopyModeOn(s) || foreign) {
+    const std::shared_ptr<const engine::ClipData> held = foreign ? foreign->dims : s.clip;  // (shared: the step below and Paste Options hold it)
     const engine::ClipData& clip = *held;
+    // the cells a step pastes: this window's copy, or the other window's read for this workbook as the step runs
+    const auto cells = [held, foreign](Document& d) { return foreign ? foreign->Cells(d) : held; };
     // the block as selected: whole rows / columns, though the clip holds only their used part
     uint32_t rows = transpose ? clip.cols : clip.rows, cols = transpose ? clip.rows : clip.cols;
     const model::Sheet* dsh = s.snap->Sheet(sheet);
@@ -2228,9 +2365,11 @@ void PasteClipboard(AppState& s, engine::PasteMode mode, bool transpose, bool sk
       }
       const std::vector<uint32_t> group = GroupTargets(s, sheet);
       s.engine->PostUser(TR("Paste"), [=](Document& d) {
+        const std::shared_ptr<const engine::ClipData> now = cells(d);
+        if (!now) return;
         for (const uint32_t g : group) {
           for (size_t k = 0; k < dests.size(); ++k) {
-            d.PasteRepeated(g, dests[k].r0, dests[k].c0, each[k].r, each[k].c, *held, mode, transpose, skip_blanks, op);
+            d.PasteRepeated(g, dests[k].r0, dests[k].c0, each[k].r, each[k].c, *now, mode, transpose, skip_blanks, op);
             if (PastesContents(mode)) d.GrowTablesOver(g, dests[k]);
           }
         }
@@ -2285,16 +2424,18 @@ void PasteClipboard(AppState& s, engine::PasteMode mode, bool transpose, bool sk
     const std::vector<uint32_t> group = clip.cut ? std::vector<uint32_t>{sheet} : GroupTargets(s, sheet);  // grouped sheets (Excel)
     const Rect pasted = end_at(tile_r, tile_c);
     s.engine->PostUser(clip.cut ? TR("Cut") : TR("Paste"), [=](Document& d) {
+      const std::shared_ptr<const engine::ClipData> now = cells(d);
+      if (!now) return;
       d.UndoSelects(pasted);
       for (const uint32_t g : group) {
-        d.PasteRepeated(g, dst.r0, dst.c0, tile_r, tile_c, *held, mode, transpose, skip_blanks, op);
+        d.PasteRepeated(g, dst.r0, dst.c0, tile_r, tile_c, *now, mode, transpose, skip_blanks, op);
         if (PastesContents(mode)) d.GrowTablesOver(g, pasted);
       }
     });
     auto& v = s.FocusView();
     render::SelectRange(v, pasted);
     // the Paste Options button: the same cells can be pasted again another way (values, formulas, transposed...)
-    if (!clip.cut && mode == engine::PasteMode::All && !transpose && !skip_blanks && op == engine::PasteOp::None && tile_r == 1 && tile_c == 1) {
+    if (!foreign && !clip.cut && mode == engine::PasteMode::All && !transpose && !skip_blanks && op == engine::PasteOp::None && tile_r == 1 && tile_c == 1) {
       s.last_paste = AppState::LastPaste{};
       s.last_paste.active = true;
       s.last_paste.sheet = sheet;

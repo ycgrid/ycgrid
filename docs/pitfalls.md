@@ -41,6 +41,11 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - A `std::thread` member is assigned and joined by one thread only; a thread's id is set before it starts working.
 - A click action or an `on_click` handler in Python runs beside live loops: one lock around what both change.
 - `formula::NeedCell` isn't a `std::exception`: code that evaluates outside the calculation loop catches it by name.
+- Every workbook is a process, so what goes between two of them crosses Windows: a copy leaves as `io/clip_bytes.h`'s
+  bytes, text is for other programs. What `ClipData` gains goes into the bytes (`yc_doc_fuzz --clip` fails otherwise).
+- A frame is what does a script's request: no wait in the loop may be longer than a frame while one is waiting
+  (minimized, or where Windows doesn't compose the window, each request took a second). `scripts\window_day.py`.
+- Windows takes the display device away (a driver update): a cache of textures asks `TexturesLost` before it uses one.
 
 ## The document: undo, structure, references
 
@@ -162,6 +167,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   included.
 - A test program of its own starts with `yctest::NoDialogs()` (`tests/no_dialogs.h`): a debug build's assertion is a
   dialog on the desktop otherwise.
+- Windows' clipboard is the person's on WinSta0. What crosses it is checked in a window station of the script's own
+  (`scripts/own_station.py`), where a hidden YCGrid uses Windows' clipboard; a thread started there joins the desktop first.
 
 ## Asking Excel
 
