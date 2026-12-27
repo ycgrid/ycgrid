@@ -15,7 +15,8 @@
 //   yc_input_fuzz [--seconds N] [--seed S] [--only I] [--out DIR] [--verbose]
 // Text I of seed S is always the same text, and a workbook takes 400 of them before a new one: a run writes the number
 // it is at into <out>/input_fuzz_<S>.state, and --seed S --only I does the texts of I's workbook up to I again (in the
-// AddressSanitizer build: scripts\build.cmd asan).
+// AddressSanitizer build: scripts\build.cmd asan). A value that a save doesn't give back is reported with the entry its
+// cell was given; --verbose adds the workbook's names and whether a full calculation changes the open workbook.
 #include "../no_dialogs.h"
 #include "core/utf8.h"
 #include "engine/document.h"
@@ -35,6 +36,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #ifdef _WIN32
@@ -179,10 +181,35 @@ struct Counts {
   uint64_t typed = 0, formulas = 0, formats = 0, lines = 0;
 };
 
+std::string Bytes(const std::string& s) {
+  std::string out;
+  char hex[4];
+  for (size_t k = 0; k < s.size() && k < 120; ++k) {
+    std::snprintf(hex, sizeof hex, " %02X", static_cast<unsigned>(static_cast<unsigned char>(s[k])));
+    out += hex;
+  }
+  return out;
+}
+
 struct Fuzz {
   std::unique_ptr<engine::Document> d;
   uint32_t sh = 0;
   uint64_t used = 0;
+  // what each cell was last given (the text's number and the entry): a failure names it, as the cell may show less of
+  // it than was typed (=Name[] is kept as =Name)
+  std::unordered_map<uint64_t, std::pair<uint64_t, std::string>> given;
+
+  void Given(uint32_t r, uint32_t c, const std::string& entry) { given[uint64_t{r} << 32 | c] = {g_index.load(), entry}; }
+  std::string GivenAt(const std::string& difference) const {
+    const size_t at = difference.find("before: ");
+    if (at == std::string::npos) return std::string();
+    char* end = nullptr;
+    const uint64_t r = std::strtoull(difference.c_str() + at + 8, &end, 10);
+    if (!end || *end != ',') return std::string();
+    const auto it = given.find(r << 32 | std::strtoull(end + 1, nullptr, 10));
+    if (it == given.end()) return std::string();
+    return "\n    given:  text " + std::to_string(it->second.first) + ", the entry's bytes:" + Bytes(it->second.second);
+  }
 
   void Fresh() {
     d = std::make_unique<engine::Document>();
@@ -194,6 +221,7 @@ struct Fuzz {
     }
     d->SetInput(sh, 0, 2, "apple");
     used = 0;
+    given.clear();
   }
 
   void One(Rng& rng, const std::string& text, Counts* n) {
@@ -207,7 +235,8 @@ struct Fuzz {
         std::string err;
         d->Begin("type");
         d->SetInput(sh, r, c, text, &err);
-        if (rng.Below(4) == 0) d->SetInput(sh, 1, 2, text);  // the criterion of the database function
+        Given(r, c, text);
+        if (rng.Below(4) == 0) d->SetInput(sh, 1, 2, text), Given(1, 2, text);  // the criterion of the database function
         d->Commit();
         d->Recalc();
         (void)d->GetInputText(sh, r, c);
@@ -225,6 +254,7 @@ struct Fuzz {
         std::string err;
         d->Begin("formula");
         d->SetInput(sh, r, c, f, &err);
+        Given(r, c, f);
         d->Commit();
         d->Recalc();
         (void)engine::DisplayTextOf(d->GetValue(sh, r, c), "General");
@@ -283,7 +313,25 @@ struct Fuzz {
       if (!lr.ok) throw std::runtime_error("the saved workbook doesn't open: " + lr.error);
       engine::Document again(std::move(lr.wb));
       const std::string had = Values(*d), got = Values(again);
-      if (had != got) throw std::runtime_error("saved and opened, a cell's value differs:" + FirstDifference(Values(*d, true), Values(again, true)));
+      if (had != got) {
+        const std::string live = Values(*d, true);
+        const std::string difference = FirstDifference(live, Values(again, true));
+        if (g_verbose) {
+          // the names a formula may read, as they were and as they came back; and whether the workbook held a value
+          // it wouldn't calculate again
+          const auto names = [](const engine::Document& x) {
+            std::string out;
+            for (const model::NameDef& n : *x.wb().names) out += "      " + n.name + " -> " + n.refers_to + "\n";
+            for (const auto& s : x.wb().sheets) out += "      (sheet " + s->name + ")\n";
+            return out;
+          };
+          std::printf("    names before:\n%s    names after:\n%s", names(*d).c_str(), names(again).c_str());
+          d->RecalcAll();
+          const std::string all = Values(*d, true);
+          std::printf("    calculated again in full, the workbook %s\n", live == all ? "is the same" : ("differs:" + FirstDifference(live, all)).c_str());
+        }
+        throw std::runtime_error("saved and opened, a cell's value differs:" + difference + GivenAt(difference));
+      }
       io::LoadResult lr2 = io::LoadYcgFromBytes(io::SaveYcgToBytes(again.wb(), io::SaveOptions{}));
       if (!lr2.ok) throw std::runtime_error("the workbook saved a second time doesn't open: " + lr2.error);
       engine::Document twice(std::move(lr2.wb));
@@ -337,9 +385,7 @@ int main(int argc, char** argv) {
       sf.flush();
     }
     if (g_verbose) {
-      std::printf("text %llu (%zu bytes):", static_cast<unsigned long long>(i), text.size());
-      for (size_t k = 0; k < text.size() && k < 120; ++k) std::printf(" %02X", static_cast<unsigned>(static_cast<unsigned char>(text[k])));
-      std::printf("\n");
+      std::printf("text %llu (%zu bytes):%s\n", static_cast<unsigned long long>(i), text.size(), Bytes(text).c_str());
       std::fflush(stdout);
     }
     g_index = i;

@@ -557,6 +557,11 @@ class Parser {
             Next();
             return RowRange(-1, a1, r1, a2, r2);
           }
+          // two numbers that aren't rows as they are typed (=60.:100, =1e3:5, =0:5) are no range, and are refused as
+          // Excel 16 refuses them (measured 2026-12-27): kept as the range of two constants (#VALUE!), they were written
+          // back as the rows their values name (=60:100), which is what the file then gave. A kept formula is read as
+          // it is
+          if (!stored_ && Peek(1).t == TT::Num) throw Failure{TR("There's a problem with this formula."), t.pos};
         }
         // a number past what a cell holds (=1E999) is refused, as Excel refuses it: it was kept as infinity, the
         // formula read =INF from then on, #NUM! until the file was opened again and #NAME? after
@@ -642,8 +647,8 @@ class Parser {
         return StructRef(std::string(), t);
       case TT::Ident: {
         if (Peek().t == TT::Bracket) {
-          const Tok b = Next();
-          return StructRef(t.text, b);
+          Node s = StructRef(t.text, Next());
+          if (!NameAlone(s)) return s;
         }
         CellText probe;
         // Sheet1:Sheet3!A1 (3D reference), also from a sheet whose name reads as a cell (Q1:Q1_b!A1, S1907:S1907_b!A1: Excel
@@ -706,7 +711,10 @@ class Parser {
     if (r.t == TT::Ident) {
       const Tok id = Next();
       // Data!Table1[Qty]: a table's name is the workbook's, so Excel takes the sheet and drops it (=Table1[Qty])
-      if (!three_d && Peek().t == TT::Bracket) return StructRef(id.text, Next());
+      if (!three_d && Peek().t == TT::Bracket) {
+        Node s = StructRef(id.text, Next());
+        if (!NameAlone(s)) return s;
+      }
       if (!IdentRef(id.text, sid < 0 ? -2 : sid, &ref)) {
         // Sheet1!Name: a name defined for that sheet (Excel's sheet-level names)
         if (sid >= 0 && !three_d && !id.spill && Peek().t != TT::LParen) {
@@ -1103,11 +1111,15 @@ class Parser {
           if (!item(a)) throw Failure{TR("Unknown table item"), b.pos};
           continue;
         }
+        // inner brackets name a column: Table1[[]] and Table1[[]:[Qty]] are refused, as Excel 16 refuses them (measured
+        // 2026-12-27); they were written back as Table1
+        if (a.empty()) throw Failure{TR("A table reference isn't valid"), b.pos};
         c1 = a;
         const size_t colon = p.find(':', e1);
         if (colon != std::string::npos) {
           size_t e2 = 0;
           c2 = inner(p, colon, &e2);
+          if (c2.empty()) throw Failure{TR("A table reference isn't valid"), b.pos};
         }
       }
     }
@@ -1120,6 +1132,11 @@ class Parser {
     n.op = static_cast<char>(items);
     return n;
   }
+  // Table1[] is Table1 and is written back as it (Excel 16, measured 2026-12-27; StructText), so it is read as the name
+  // alone, whatever the name is: the workbook calculates what its file gives back, where a table's reference to a name
+  // no table has is #REF! and the name itself #NAME?, its own value or a cell's. (Excel refuses the brackets after
+  // what isn't a table; which names are tables isn't known where a formula is read.)
+  static bool NameAlone(const Node& s) { return !s.str.empty() && s.op == 0 && s.kids[0].str.empty(); }
 
   // calling the value of an expression: callee(args)
   Node CallOn(Node callee) {
