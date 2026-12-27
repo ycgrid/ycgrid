@@ -796,16 +796,13 @@ bool Document::DeleteTable(uint32_t sheet, uint32_t id, bool keep_look) {
   // 2026-12-10: Rows(4) hidden, ListObjects.Add, Unlist shows row 4; feature walk f1-30 left it hidden)
   if (keep_look && copy.range.r1 > copy.range.r0) {
     const uint32_t r0 = copy.range.r0 + (copy.header ? 1 : 0), r1 = copy.range.r1;
-    std::vector<uint32_t> hidden;
+    // (shown together: what reads hidden rows (SUBTOTAL) is asked once, HideLineRuns. A call for each run of them asked
+    // every time: a table of 300,000 rows whose filter hid 120,000 runs took 5 s to convert)
+    std::vector<std::pair<int64_t, bool>> show;
     for (const auto& e : S(sheet)->rows->Entries()) {
-      if (e.size == 0 && e.index >= int64_t{r0} && e.index <= int64_t{r1}) hidden.push_back(static_cast<uint32_t>(e.index));
+      if (e.size == 0 && e.index >= int64_t{r0} && e.index <= int64_t{r1}) show.emplace_back(e.index, false);
     }
-    for (size_t i = 0; i < hidden.size();) {  // a run at a time: HideRows marks what reads hidden rows (SUBTOTAL)
-      size_t j = i;
-      while (j + 1 < hidden.size() && hidden[j + 1] == hidden[j] + 1) ++j;
-      HideRows(sheet, hidden[i], hidden[j], false);
-      i = j + 1;
-    }
+    HideLineRuns(sheet, true, show);
   }
   if (!keep_look) {
     // ListObject.Delete (the cells go too): what pointed at the table is #REF!, as in Excel (=SUM(#REF!))

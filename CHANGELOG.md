@@ -103,6 +103,7 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - Several runs of rows written beside a table at once grow nothing, as in Excel: an entry confirmed with Ctrl+Enter
   over the rows a filter shows, or `Range.Value` over them. From Python the first run grew the table; by the keys each
   run was asked on its own, 27 s beside a filtered table of 300,000 rows. One run of rows still grows it.
+- Convert to Range of a long table whose filter hides rows takes a second (5 s for 300,000 rows).
 - Increase Font Size, Decrease Font Size and a font size chosen over a column of a filtered list answer in a second.
   The rows a bigger font grows were sized one at a time: on a list of 300,000 rows it took more than two minutes, during
   which the sheet took no other change. `Range.Font.Size` from Python did the same. Hide Rows and Unhide Rows over such
