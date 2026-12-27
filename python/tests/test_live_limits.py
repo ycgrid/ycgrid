@@ -700,6 +700,27 @@ class LongListTest(unittest.TestCase):
         self.assertLess(time.perf_counter() - t, 25.0)
         self.assertTrue(ws.Rows(buy).Hidden)
 
+    def test_the_validation_dialog_over_the_cells_a_filter_shows_selected(self):
+        # the dialog wrote a rule for each area of the selection, each clearing its cells out of every rule the areas
+        # before had made: over the cells a filter shows of a long list (Select Visible Cells) that is their square
+        from yc import excel
+
+        n, ws = 100000, self.ws
+        side = lambda i: ("Buy", "Sell")[i * 7 % 5 < 2]  # noqa: E731
+        ws.Range(f"A1:C{n + 1}").Value = [["Id", "Side", "Qty"]] + [[i, side(i), i % 50] for i in range(n)]
+        ws.Range(f"B2:B{n + 1}").Validation.Add(excel.xlValidateList, excel.xlValidAlertStop, excel.xlBetween, "Buy,Sell")
+        ws.Range(f"A1:C{n + 1}").AutoFilter(2, "Buy")
+        buy = next(i for i in range(500, n) if side(i) == "Buy") + 2
+        sell = next(i for i in range(500, n) if side(i) != "Buy") + 2
+        t = time.perf_counter()
+        self.keys(f"g:B2:B{n + 1}|x:SelectVisibleCells|w:3|x:DataValidation|w:8")
+        self.click("Ignore blank")
+        self.keys("w:3|k:Enter|w:8")
+        ws.Range("A1").Value2
+        self.assertLess(time.perf_counter() - t, 10.0)
+        self.assertEqual((ws.Range(f"B{buy}").Validation.IgnoreBlank, ws.Range(f"B{sell}").Validation.IgnoreBlank), (False, True))
+        self.assertEqual(ws.Range(f"B{buy}").Validation.Formula1, "Buy,Sell")
+
     def test_a_conditional_format_reads_the_same_cells_after_a_clear_and_takes_a_filters_rows(self):
         # the rule's formulas are written for its first cell: =$B2>5 over A2:B10 stayed =$B2>5 over A4:B10 once A2:B3
         # had made way, so row 4 read row 2 and the rows that were red weren't

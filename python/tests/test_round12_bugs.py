@@ -3612,11 +3612,17 @@ class Round12Test(unittest.TestCase):
             now = self.conn.request("perf.stats", {})["frames"]
             return self.conn.request("perf.stats", {"last": max(1, now - first)})["frame_cpu_max_ms"]
 
+        def written(path):  # (the driver makes the file, and Windows may put another in its place while it is asked)
+            try:
+                return os.path.getsize(path) > 500
+            except OSError:
+                return False
+
         def export():
             ui.answer_file_dialogs(by_hand)
             ui.command("ExportPdf")
             end = time.time() + 30
-            while time.time() < end and not (os.path.exists(by_hand) and os.path.getsize(by_hand) > 500):
+            while time.time() < end and not written(by_hand):
                 time.sleep(0.05)
 
         for path, work in ((by_script, lambda: self.ws.ExportAsFixedFormat(0, by_script)), (by_hand, export)):
