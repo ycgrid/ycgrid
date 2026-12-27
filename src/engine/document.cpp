@@ -1157,19 +1157,22 @@ void Document::MarkDependentsOf(uint32_t sheet, const Rect& rect) {
     deferred_marks_.rects.emplace_back(sheet, rect);
     return;
   }
-  if (!calculating_ && ++marks_ > 64) {
+  if (!calculating_ && (++marks_ > 64 || marked_readers_ > 200'000)) {
     late_marks_.emplace_back(sheet, rect);
     return;
   }
+  uint64_t readers = 0;
   if (rect.IsCell()) {
-    deps_.Query(sheet, rect.r0, rect.c0, [&](uint64_t k) { AddPending(k); });
+    deps_.Query(sheet, rect.r0, rect.c0, [&](uint64_t k) { AddPending(k), ++readers; });
   } else {
-    deps_.QueryRect(sheet, rect, [&](uint64_t k) { AddPending(k); });
+    deps_.QueryRect(sheet, rect, [&](uint64_t k) { AddPending(k), ++readers; });
   }
+  if (!calculating_) marked_readers_ += readers;
 }
 
 void Document::MarkLate() {
   marks_ = 0;
+  marked_readers_ = 0;
   if (late_marks_.empty()) return;
   const auto marks = std::exchange(late_marks_, {});
   // by sheet and columns: the rows written, runs in order

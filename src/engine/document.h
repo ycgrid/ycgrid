@@ -620,6 +620,11 @@ class Document : public formula::SheetResolver {
   // data rows share (as a row the table grows by), not the row above's formats as ListRows.Add's
   bool TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos, bool as_grown = false);
   bool TableDeleteRow(uint32_t sheet, uint32_t id, uint32_t index);    // index: 0-based data row
+  // `count` rows above data row `pos`, or `count` rows from data row `index` on, as that many single rows give them
+  // (inserted above the same row, deleted from the last one up) but in one move of the cells: a row at a time, each
+  // moved the rows under it and built again what reads the sheet (50 rows of a 300,000-row table: 25 s)
+  bool TableInsertRows(uint32_t sheet, uint32_t id, int64_t pos, uint32_t count);
+  bool TableDeleteRows(uint32_t sheet, uint32_t id, uint32_t index, uint32_t count);
   bool TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos);    // < 0 = at the end
   bool TableDeleteColumn(uint32_t sheet, uint32_t id, uint32_t index);
   const model::Table* TableAt(uint32_t sheet, uint32_t r, uint32_t c) const;
@@ -693,7 +698,12 @@ class Document : public formula::SheetResolver {
   void FitRowHeight(uint32_t sheet, uint32_t row, int32_t px) {
     if (const model::Sheet* s = S(sheet); s && !s->rows->IsHidden(row)) SetRowHeight(sheet, row, row, px);
   }
-  void SetRowHeight(uint32_t sheet, uint32_t r0, uint32_t r1, int32_t px);
+  // many rows fitted at once, (row, height) each: every run of rows of one height in one pass over the sizes. A row at
+  // a time moved the sizes after it: Increase Font Size over the 180,000 rows a filter shows took two minutes
+  void FitRowHeights(uint32_t sheet, std::vector<std::pair<uint32_t, int32_t>> rows);
+  void SetRowHeight(uint32_t sheet, uint32_t r0, uint32_t r1, int32_t px) { SetRowHeights(sheet, {{r0, r1}}, px); }
+  // several runs of rows (first, last) at once: the rows a filter shows, as Range.RowHeight sets them
+  void SetRowHeights(uint32_t sheet, std::vector<std::pair<uint32_t, uint32_t>> runs, int32_t px);
   void SetColWidth(uint32_t sheet, uint32_t c0, uint32_t c1, int32_t px);
   // a change of widths (heights) the sheet's protection refuses (counted as a refusal, as SetColWidth's)
   bool RefuseFormatDims(uint32_t sheet, bool cols) { return Refuse(sheet, nullptr, cols ? Allow::FormatColumns : Allow::FormatRows); }
@@ -889,9 +899,53 @@ class Document : public formula::SheetResolver {
   bool UpdateCondFormat(uint32_t sheet, uint32_t id, const std::function<void(model::CfRule&)>& fn);
   bool DeleteCondFormat(uint32_t sheet, uint32_t id);
   void ClearCondFormats(uint32_t sheet, const Rect& area);  // subtract area from the rules' ranges; rules that become empty are deleted
+  // ... many areas in one pass over the rules' ranges: each area's own pass cut the ranges the others had left, the
+  // square of the runs a filter shows
+  void ClearCondFormats(uint32_t sheet, const std::vector<Rect>& areas);
+  void ClearValidation(uint32_t sheet, const std::vector<Rect>& areas);
+  // A fill over many runs of rows (the rows a filter shows), a paste for each run: in its scope the conditional formats
+  // under all of dest make way together, and the rule each copied rule joins is found at the first paste. Each paste
+  // made way on its own, cutting the ranges the others had left: Ctrl+D over a filtered list of 300,000 rows with a
+  // conditional format never ended. Nothing where a paste may be refused on its own (protection, arrays, a report).
+  // The validation rules a fill carries wait in the scope too, and Done writes them for all the runs in one pass (a
+  // fill a run cleared its cells out of the rules and looked its source up in them, each time through every range).
+  struct ValidationFill {
+    Rect src, target;
+    bool vertical = false, reverse = false;
+  };
+  class RunsRules {
+   public:
+    // lanes: each run is filled along its rows from one column (FillEdge), so the conditional formats go as the
+    // validation rules do, written at Done: the rule a row's source cell is under takes the cells filled in that row. A
+    // copy of the source for each run took every range of a rule the runs before had cut
+    // formats_stay: the conditional formats under dest are the fill's own already and are left alone (the validation
+    // rules still wait for Done)
+    RunsRules(Document& d, uint32_t sheet, const std::vector<Rect>& dest, bool lanes = false, bool formats_stay = false);
+    ~RunsRules();
+    RunsRules(const RunsRules&) = delete;
+    RunsRules& operator=(const RunsRules&) = delete;
+    void Done();  // the fills are made: their validation rules
+
+   private:
+    Document& d_;
+    uint32_t sheet_ = 0;
+    bool on_ = false, waits_ = false, lanes_ = false, stay_ = false, kept_before_ = false;
+    std::unordered_map<uint32_t, uint32_t> made_;
+    std::vector<ValidationFill> fills_;
+  };
+  // the cells of each dest are under the conditional formats their src is under, whole, and under no other: a fill
+  // from src over dest leaves the rules as they are (asked before the fills over the runs a filter shows: made to go
+  // and taken in again for each run, a rule filled across its own list was left a range for every run)
+  bool SameFormatsAcross(uint32_t sheet, const std::vector<std::pair<Rect, Rect>>& src_dest) const;
+  void FillValidationsMany(uint32_t sheet, const std::vector<ValidationFill>& fills);
+  void FillCondFormatsMany(uint32_t sheet, const std::vector<ValidationFill>& fills);
+  // Clear Contents (what 0), Clear Formats (1) or Clear All (2) over each of the areas, their rules made to go together
+  void ClearAreas(uint32_t sheet, const std::vector<Rect>& areas, int what, uint8_t src = kSrcUser);
   // every rule of the sheet at once, in priority order (the Rules Manager's OK / Apply); id 0 gets a new id
   void SetCondFormats(uint32_t sheet, std::vector<model::CfRule> rules);
   void SetValidation(uint32_t sheet, const Rect& area, const model::DvRule& rule);  // replaces the old rules inside area
+  // one rule over many areas, its formulas written for the first area's first cell
+  void SetValidationAreas(uint32_t sheet, const std::vector<Rect>& areas, const model::DvRule& rule);
   // a rule's formulas written for the cell `from` written again for `to` (a part of the rule that becomes a rule of its own)
   void RebaseValidation(model::DvRule& r, core::CellPos from, core::CellPos to);
   void ClearValidation(uint32_t sheet, const Rect& area);
@@ -1015,6 +1069,8 @@ class Document : public formula::SheetResolver {
   uint64_t CopyCellCount(uint32_t sheet, const Rect& rect) const;
   // a copy of the rows a filter shows (FilterShownRuns), one under the other: pasted as one block, as in Excel
   ClipData CopyShown(uint32_t sheet, const Rect& rect) const;
+  // a person's cut: as Copy, whole rows and columns cut to the cells they hold now (CutToUsed), as CopyShown's are
+  ClipData CopyCut(uint32_t sheet, const Rect& rect) const;
   // rows of the same columns copied as one block, closed up (Range.Copy of several areas): formulas as their values
   ClipData CopyRuns(uint32_t sheet, const std::vector<Rect>& runs) const;
   // Fill Down over a filtered list: the first row it shows goes into the other rows it shows, the hidden ones keep
@@ -1687,8 +1743,11 @@ class Document : public formula::SheetResolver {
   } deferred_marks_;
   // the readers of the first 64 places written since the last calculation are looked for at once, those of the others
   // together, before anything is calculated or moved: with 20,000 formulas over a column, writing 10,000 of its cells one
-  // by one (the rows a filter shows, Replace, a file read) asked for all of the formulas 10,000 times
+  // by one (the rows a filter shows, Replace, a file read) asked for all of the formulas 10,000 times. Fewer than 64
+  // once the places written have had 200,000 readers between them: under a running total every cell of a column has
+  // the whole column's, and 64 times 300,000 of them were 5 s of a Delete over the rows a filter shows
   uint32_t marks_ = 0;
+  uint64_t marked_readers_ = 0;
   bool calculating_ = false;  // what a calculation writes (a spill) is marked at once: the same calculation goes on with it
   struct Calculating {
     Document& d;
@@ -1707,6 +1766,9 @@ class Document : public formula::SheetResolver {
   std::vector<std::pair<uint32_t, core::CellPos>> deferred_calc_;  // and its formulas that may fill a table column
   std::vector<std::pair<uint32_t, core::CellPos>> deferred_calc_whole_;  // the first rows of table columns it wrote whole
   const std::vector<Rect>* growth_written_ = nullptr;  // GrowDeferredTables: every cell its write wrote, on that sheet
+  // GrowTables: for a table (id), whether the write's cells beside it are several runs of rows (asked once a table:
+  // the runs a filter leaves of an entry are thousands)
+  std::vector<std::pair<uint32_t, bool>>* growth_split_ = nullptr;
   // header cells a table grew over to the right and the style its header row shares, which each takes once
   // SyncTableHeaders made it text: {sheet, r, c, style}
   std::vector<std::array<uint32_t, 4>> grown_header_styles_;
@@ -1728,8 +1790,39 @@ class Document : public formula::SheetResolver {
   // Excel refuses an insertion that would push nonblank cells off the sheet ("To prevent possible loss of data...")
   bool RefuseOffSheet(uint32_t sheet, bool rows, uint32_t count, const Rect* band);
   bool block_off_sheet_ = false;
+  // a person's copy (CopyShown, CopyCut): the cells its whole rows and columns hold now, which CopyFrom cuts them to
+  mutable const Rect* copy_bound_ = nullptr;
   bool block_too_large_ = false;
   bool merges_cleared_ = false;  // PasteRepeated took the merged areas under all its tiles out already
+  bool keep_rules_ = false;      // ... and found the conditional formats under them the copy's own: each tile leaves them
+  bool rules_cleared_ = false;   // ClearAreas took the rules of all its areas out already
+  bool cf_made_way_ = false;     // RunsRules took the conditional formats under all the pastes out: each only adds the copy's
+  std::vector<ValidationFill>* validation_fills_ = nullptr;  // RunsRules: what FillValidations is asked waits here
+  // PasteRepeated: the validation rules its tiles bring wait here and are written once for all of them. A clear and a
+  // rule a tile cut every rule's ranges around each tile: a row pasted over the rows a filter shows of 300,000 never
+  // ended, and over all of them took 4 s
+  struct PastedValidations {
+    uint32_t sheet = 0;
+    std::vector<Rect> wholes;               // the cells of every tile
+    std::vector<model::DvRule> first;       // each copied rule as its first tile places it, its formulas for that cell
+    std::vector<std::vector<Rect>> ranges;  // and its ranges under all the tiles
+  };
+  PastedValidations* pasted_validations_ = nullptr;
+  void WritePastedValidations(uint32_t sheet, PastedValidations& pasted);
+  void PasteEachTile(uint32_t sheet, uint32_t r, uint32_t c, uint32_t tile_r, uint32_t tile_c, const ClipData& clip, PasteMode mode, bool transpose,
+                     bool skip_blanks, PasteOp op);
+  // RunsRules (lanes): a copy takes no conditional formats, Done writes them. A copy of many runs: taken once for all
+  mutable bool copy_without_rules_ = false;
+  // the conditional formats and validation rules of many copied runs of rows (in row order), placed as the runs lie in
+  // the copy, one under the other; false when the runs aren't in order (each run's copy then brings its own)
+  bool CopyRulesOfRuns(const model::Sheet& s, const std::vector<Rect>& runs, ClipData* out) const;
+  // a rule's formula written for one first cell, written for another (relative references move with it)
+  std::string MovedRuleFormula(const std::string& f, core::CellPos from, core::CellPos to) const;
+  // a rule's areas as Excel lists them (B2:B10, not B2,B3:B10), its formulas following its first cell; up to 64 areas
+  void TidyRuleAreas(model::CfRule& rule) const;
+  // one copied cell's conditional formats hold every cell of its tiles from (r, c) already, each as the copy would
+  // have it, and no other rule does: pasted there, the rules stay as they are
+  bool RulesHoldAlready(uint32_t sheet, const ClipData& clip, uint32_t r, uint32_t c, uint32_t tile_r, uint32_t tile_c) const;
   bool table_column_insert_ = false;  // TableInsertColumn: the table's own filter doesn't refuse its column
   // the rules a copy repeated over several tiles made, by the rule copied: the tiles after the first join them (one rule over
   // the destination, as Excel 16 makes, measured 2026-12-02)

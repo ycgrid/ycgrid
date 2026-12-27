@@ -13,6 +13,7 @@
 
 #include "engine/navigate.h"
 #include "io/content_dump.h"
+#include "io/ycg.h"
 
 #include <algorithm>
 #include <string>
@@ -445,6 +446,50 @@ TEST_CASE("Round8 tables: structured references read back as Excel writes them")
   CHECK(t.N("D2") == 7);
   t.Set("F2", "=Table1[@Qty]");  // outside it keeps it
   CHECK(t.F("F2") == "=Table1[@Qty]");
+}
+
+TEST_CASE("A name with nothing in its brackets is the name alone, as it is written back", "[table][formula]") {
+  // Table1[] is written back as Table1 (Excel 16, measured 2026-12-27), so it is read as Table1: whatever the name is
+  // (a table, a defined name, a cell, nothing at all), the workbook calculates what its file gives back
+  yctest::Doc t;
+  SalesTable(t);
+  const std::string sheet = t.d.wb().sheets[0]->name;
+  std::string err;
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"rate", "=5", -1}, &err));
+  const struct {
+    const char* cell;
+    std::string typed, kept, shown;
+  } cases[] = {
+      {"E1", "=ROWS(Table1[])", "=ROWS(Table1)", "3"},
+      {"E2", "=SUM(Table1[ ])", "=SUM(Table1[[ ]])", "#REF!"},  // (a column named with a space)
+      {"E3", "=SUM(" + sheet + "!Table1[])", "=SUM(" + sheet + "!Table1)", "66"},
+      {"E4", "=rate[]+1", "=rate+1", "6"},
+      {"E5", "=B2[]", "=B2", "1"},
+      {"E6", "=+Nothing[]", "=+Nothing", "#NAME?"},
+      {"E7", "=ROWS(Nothing[Qty])", "=ROWS(Nothing[Qty])", "#REF!"},  // (a reference into a table, as it was)
+      {"E8", "=ROWS(INDIRECT(\"Table1[]\"))", "=ROWS(INDIRECT(\"Table1[]\"))", "3"},
+  };
+  // inner brackets with no column in them are refused, as Excel 16 refuses them (they were written back as Table1)
+  for (const char* typed : {"=SUM(Table1[[]])", "=SUM(Table1[[]:[Qty]])", "=SUM(Table1[[Qty]:[]])", "=SUM(Table1[[#Data],[]])"}) {
+    INFO(typed);
+    CHECK_FALSE(t.Set("F1", typed));
+  }
+  for (const auto& c : cases) {
+    INFO(c.typed);
+    t.Set(c.cell, c.typed);
+    CHECK(t.F(c.cell) == c.kept);
+    CHECK(t.T(c.cell) == c.shown);
+  }
+  auto r = yc::io::LoadYcgFromBytes(yc::io::SaveYcgToBytes(t.d.wb(), {}));
+  REQUIRE(r.ok);
+  yc::engine::Document again(std::move(r.wb));
+  again.RecalcAll();
+  for (const auto& c : cases) {
+    INFO(c.typed);
+    const auto p = yctest::Doc::P(c.cell);
+    CHECK(again.GetInputText(again.wb().sheets[0]->id, p.row, p.col) == c.kept);
+    CHECK(yc::engine::DisplayTextOf(again.GetValue(again.wb().sheets[0]->id, p.row, p.col), "General") == c.shown);
+  }
 }
 
 TEST_CASE("A table column deleted any way leaves #REF! where formulas pointed at it (Excel 16, measured)") {

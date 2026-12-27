@@ -8,6 +8,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 ## Unreleased
 
 ### Changed
+- What Python asks of the window (`Range.Select`, `Activate`, `Selection`, `ActiveCell`, `ActiveWindow`, `yc.ui`) is
+  answered at once. Each such call waited for the display's next frame, 8 ms on a 120 Hz display and 17 ms at 60 Hz, so
+  a macro that selects cells or reads the selection in a loop ran ten to twenty times slower than one that writes
+  ranges directly: `Range.Select` takes 0.2 ms where it took 8.3, `Selection.Address` 0.3 ms where it took 16.7.
 - `yc.launch(hidden=True)` from a process that works on a window station of its own starts the YCGrid there, where it
   uses that station's clipboard instead of one of its own and makes windows of their own for what floats outside the
   main one: tests can check what crosses Windows' clipboard, and what a person's windows do, without touching the
@@ -49,6 +53,67 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   opened, so recovered work that was lost again before the next copy (the same steps, the same end) was gone for good.
 - Unsaved work is offered at the next start though another program has taken the process number of the YCGrid that
   ended: the copy was taken for one still being edited and left out, until that program ended too.
+- A fill by the fill handle, the Series dialog's AutoFill or `Range.AutoFill` that would write more than 20,000,000
+  cells is refused with the message Fill Down gives. It wrote the cells one by one: a whole row's handle dragged past
+  hidden rows, on a sheet used to its last column, went on for hours and took the machine's memory.
+- A sheet whose rows are hidden to its end (the rows under a report, hidden so that it ends there) draws and moves as
+  fast as any other. Every frame went through the hidden rows one by one: 50 ms a frame for a million of them, where a
+  frame takes 1 ms.
+- The outline's level buttons and `Outline.ShowLevels` answer at once on a long list with subtotals. The button that
+  shows the subtotals alone looked through the whole outline once for each of them: 24 s for 300,000 rows under 3,000
+  subtotals, 0.2 s now.
+- A 3-D area chart whose values all lie on its base (a column of zeros, 2,000 rows are enough) no longer stops the
+  window: every frame the chart was on screen took 40 s or more. The 3-D charts, the funnel and the surface of more
+  than 2,000 rows are drawn from the largest values of each group of rows, where they took every so-manieth row: a
+  list that comes back to zero at regular rows (every 50th of 300,000) was drawn as a flat line.
+- Whole rows and columns are as large as the data again after a cell typed far away by mistake was cleared or taken
+  back with Undo. The sheet kept that cell as the end of its used range, so every whole row was 16,384 cells wide for
+  what copies or charts it: 5,000 rows copied were refused as too large and the paste gave nothing, 200 rows held
+  500 MB. Ctrl+End still goes as far as that cell, as in Excel.
+- Several rows of a long table are inserted or deleted in one move of its cells (Insert > Table Rows Above, Delete >
+  Table Rows, Ctrl+- over rows of a table). They went one at a time, each moving the rows under it and reading every
+  formula of the sheet again: 50 rows of a 300,000-row table took 25 s, where 200 take 0.6 s now.
+- AutoSum (and Average, Count, Max, Min) over a whole table writes its total for each row in two seconds for 300,000
+  rows. Each total looked through the whole column it was written into, and YCGrid didn't answer for minutes.
+- Python works on the rows a filter shows of a long list in one move. Each run of shown rows was a step of its own,
+  and a list of 300,000 rows has 100,000 of them: `Rows.Delete` and `EntireRow.Delete` took 37 s for the shown rows
+  of 20,000 and never ended for those of 300,000 (half a second now), `Range.Delete` shifting up took 20 s for 200
+  rows, one value or formula written over a column (`Range.Value`, `Range.Formula`) 10 s, `Range.RowHeight` 10 s and
+  `Rows.Hidden` 3 s; each takes under a second.
+- The rows a filter shows of a table are deleted as whole sheet rows, in one move, as in Excel (Delete > Table Rows,
+  Ctrl+- in the table): what stands beside those rows goes with them, and a range over them shrinks. YCGrid took the
+  table's cells only, a run of shown rows at a time: 200 rows of a 300,000-row table took 39 s, and a whole column's
+  shown rows never ended.
+- A conditional format reads the same cells after its first cells are cleared of formats, pasted over or taken out of
+  the rule. The rule kept the formula written for its old first cell: `=$B2>5` over A2:B10 stayed `=$B2>5` once A2:B3
+  were cleared, so row 4 read row 2, and rows that were highlighted no longer were.
+- Clear Formats and Clear All over the rows a filter shows of a list with a conditional format answer at once (a list of
+  300,000 rows never did), and so does Clear Rules from Selected Cells. The rule that is left, a range for every run of
+  hidden rows, no longer slows the window: every frame asked each of its 120,000 ranges for every cell (10 ms, 1 ms now).
+- Ctrl+D, Ctrl+R, Fill Up and Fill Left over the rows a filter shows of a list with a conditional format or a
+  validation rule take a second for 300,000 rows; they never answered (Fill Right over 200 whole rows took 12 s).
+  Filled within its own list a rule stays the one range it was, and Fill Down brings the filled row's validation rule
+  to the rows the filter shows, as in Excel (it brought none).
+- A cell copied and pasted over a column of a list with a conditional format is pasted in half a second for 300,000
+  rows. Each pasted cell made way in the rule and was taken in again, which cut the rule's range around it: 20,000
+  rows took 14 s, 30,000 took 36 s, and a long list didn't answer for an hour. The rule is one range afterwards, as it
+  was; pasted where the rule doesn't reach, the cells are one more range of it.
+- Delete over a column of a filtered list beside running totals takes a second on 300,000 rows (6 s, with a frame of
+  more than a second): the formulas that read each run of cleared rows were looked for run by run.
+- Several runs of rows written beside a table at once grow nothing, as in Excel: an entry confirmed with Ctrl+Enter
+  over the rows a filter shows, or `Range.Value` over them. From Python the first run grew the table; by the keys each
+  run was asked on its own, 27 s beside a filtered table of 300,000 rows. One run of rows still grows it.
+- Convert to Range of a long table whose filter hides rows takes a second (5 s for 300,000 rows).
+- Increase Font Size, Decrease Font Size and a font size chosen over a column of a filtered list answer in a second.
+  The rows a bigger font grows were sized one at a time: on a list of 300,000 rows it took more than two minutes, during
+  which the sheet took no other change. `Range.Font.Size` from Python did the same. Hide Rows and Unhide Rows over such
+  a column take a tenth of a second (2.5 s and 4 s).
+- The Name Manager of a workbook with many names works out the rows its list shows, not all of them in every frame
+  (1,500 names: 10 ms a frame, 1 ms now).
+- The cells a filter shows on a long list, selected with Alt+; (Go To Special > Visible cells only), no longer slow the
+  window down: every frame copied the selection's areas several times and looked through them for each row and column
+  on screen, 10 to 16 ms a frame with 120,000 areas, 3 ms now. Page Break Preview of a long list draws the page breaks
+  the window shows, not all 6,500 of a 300,000-row list in every frame.
 
 ## 0.18.3 (2026-12-26)
 

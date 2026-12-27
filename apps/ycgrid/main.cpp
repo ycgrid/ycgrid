@@ -777,10 +777,11 @@ render::GridResult DrawSheet(uint32_t id, const ImRect& r, render::TabBarIO* tab
     view.h.first = std::clamp<int64_t>(view.h.first, std::max<int64_t>(a.c0, view.freeze_cols ? view.FrozenColEnd() : 0), a.c1);
   };
   clamp_to_area(false);
-  const std::vector<Rect> areas_before = view.sel.areas;
+  const bool scroll_area = g_app.scroll_areas.count(id) != 0;
+  const std::vector<Rect> areas_before = scroll_area ? view.sel.areas : std::vector<Rect>{};
   const uint32_t act_r_before = view.sel.act_r, act_c_before = view.sel.act_c;
   render::GridResult res = render::DrawGrid(*g_app.snap, *sh, view, g_app.edit, r, opt, tabs);
-  clamp_to_area(view.sel.areas != areas_before || view.sel.act_r != act_r_before || view.sel.act_c != act_c_before);
+  if (scroll_area) clamp_to_area(view.sel.areas != areas_before || view.sel.act_r != act_r_before || view.sel.act_c != act_c_before);
   if (wide_cols && res.act.resize_kind == 1) res.act.resize_px = std::max(0, res.act.resize_px / 2);  // the stored width
   if (res.act.clicked) {
     app::ClearObjectSelection();
@@ -1196,7 +1197,24 @@ void DrawStatusBar(const ImRect& r, double last_frame_ms) {
   std::string stat_text[6];  // the values shown in the menu, as Excel does
   const model::Sheet* sh = g_app.FocusSheet();
   if (sh && g_app.snap) {
-    const auto areas = app::SelAreas(g_app);
+    // the areas as the commands take them, made again when the selection changes and not in every frame (the cells a
+    // filter shows, selected with Alt+;, are 100,000 areas)
+    static struct {
+      uint32_t sheet = 0, win = 0;
+      render::SelectMode mode = render::SelectMode::Cells;
+      uint64_t merges = 0;
+      std::vector<Rect> raw, as_is, areas;
+    } held;
+    const render::Selection& fsel = g_app.FocusView().sel;
+    // (a sheet with merged cells: with every snapshot, the areas take the merged cells they touch)
+    const uint64_t merges = sh->merges->empty() ? 0 : g_app.snap->version;
+    if (held.sheet != g_app.focus_sheet || held.win != g_app.focus_win || held.mode != fsel.mode || held.merges != merges ||
+        held.raw != fsel.areas || held.as_is != fsel.as_is) {
+      held.sheet = g_app.focus_sheet, held.win = g_app.focus_win, held.mode = fsel.mode, held.merges = merges;
+      held.raw = fsel.areas, held.as_is = fsel.as_is;
+      held.areas = app::SelAreas(g_app);
+    }
+    const std::vector<Rect>& areas = held.areas;
     bool multi = areas.size() > 1 || (!areas.empty() && !areas[0].IsCell());
     if (multi) {
       // a new snapshot (live data, a recalculation in slices) with the same cells selected: a selection of 200,000
@@ -1204,7 +1222,7 @@ void DrawStatusBar(const ImRect& r, double last_frame_ms) {
       // took the frame's time)
       const bool same_cells = g_stats.sheet == g_app.focus_sheet && g_stats.areas.size() == areas.size() &&
                               std::equal(areas.begin(), areas.end(), g_stats.areas.begin());
-      const bool big = g_stats.st.count >= 200000;
+      const bool big = g_stats.st.count >= 200000 || g_stats.cost > 0.005;  // (or of very many areas)
       const bool stale = g_stats.version != g_app.snap->version;
       // a gathering that takes longer than its second (millions of filled cells, a debug build) waits four times its own
       // cost: once a second, the frames did nothing else (chaos seed 6089, the UI stuck on B10:J1048576's statistics)
@@ -2459,11 +2477,14 @@ ImGuiID ScriptViewportAt(ImVec2 pos) {
   return best ? best->ID : 0;
 }
 
-void FeedScript() {
+// step: the frame is shown. A frame that only answers a request (RenderFrame) keeps the script's mouse where it is and
+// takes no step, so a script's steps come at the display's pace whatever is asked of the window meanwhile
+void FeedScript(bool step) {
   if (g_script_mouse_set) {
     if (app::UiScriptBusy()) ImGui::GetIO().AddMousePosEvent(g_script_mouse.x, g_script_mouse.y);
     else g_script_mouse_set = false;
   }
+  if (!step) return;
   ImGuiIO& io = ImGui::GetIO();
   if (g_dbl_frames > 0 && --g_dbl_frames == 0) {
     io.MouseDoubleClickTime = g_dbl_time;
@@ -2659,7 +2680,32 @@ void RenderFrame() {
   // a display), it never does: a second's wait for it before each frame made every request to the window a second long
   // (ui.state 997 ms against 12). After one such second the wait is a frame's time, until DXGI answers again
   static DWORD wait_ms = 1000;
-  if (g_gfx.frame_waitable) wait_ms = ::WaitForSingleObjectEx(g_gfx.frame_waitable, wait_ms, TRUE) == WAIT_TIMEOUT ? 15 : 1000;
+  // What Python asks of the window is answered now, in a frame that isn't shown when the display has no room for one
+  // yet: every request waited for the display's next frame (8 ms at 120 Hz, 17 ms at 60), so a macro's Select,
+  // ActiveCell or Selection each took that long, 80 times an engine request. (A script's steps and a screenshot are
+  // taken in shown frames only, and what ui.input itself asks waits for one: PythonBridge::OnUi's at_shown_frame.)
+  // The display's signal is taken by the frame that is shown for it and by no other: frames shown without it left
+  // their signals to the next ones, and after some requests a script's steps came every 3 ms instead of every 8, so two
+  // clicks of a test were a double-click.
+  static double shown_at = 0.0;
+  bool show = true;
+  if (g_gfx.frame_waitable) {
+    const bool may_skip = g_app.python && g_app.python->UiUrgentEvent() && g_app.shots.empty() && !g_lose_device;
+    const bool asked = may_skip && g_app.python->UiWorkUrgent();
+    const HANDLE waits[2] = {g_gfx.frame_waitable, may_skip ? g_app.python->UiUrgentEvent() : nullptr};
+    DWORD got = WAIT_IO_COMPLETION;
+    while (got == WAIT_IO_COMPLETION) got = ::WaitForMultipleObjectsEx(may_skip ? 2 : 1, waits, FALSE, asked ? 0 : wait_ms, TRUE);
+    if (got == WAIT_OBJECT_0) {
+      wait_ms = 1000;
+    } else if (asked || got == WAIT_OBJECT_0 + 1) {
+      // (a display that gives no signals has none to keep for the shown frame: one is shown every 20 ms where a wait
+      // for it has run out, and 100 ms after the last one where requests have left no time for such a wait, so a
+      // script's steps and the window go on)
+      show = NowMs() - shown_at >= (wait_ms == 15 ? 20.0 : 100.0);
+    } else {
+      wait_ms = 15;
+    }
+  }
   if (g_gfx.resize_w && g_gfx.resize_h) {
     ReleaseRtv();
     const HRESULT resized = g_gfx.swap->ResizeBuffers(0, g_gfx.resize_w, g_gfx.resize_h, DXGI_FORMAT_UNKNOWN, g_gfx.swap_flags);
@@ -2687,7 +2733,7 @@ void RenderFrame() {
       if (void* h = render::NativeCursor(want)) ::SetCursor(static_cast<HCURSOR>(h));
     }
   }
-  if (!g_script.empty()) FeedScript();
+  if (!g_script.empty()) FeedScript(show);
   if (g_script_mouse_set) ImGui::GetIO().AddMouseViewportEvent(ScriptViewportAt(g_script_mouse));
   // in a dialog, Tab goes through every control and Space ticks a check box, as in Excel (Enter stays the default
   // button); in a drop-down of the ribbon the arrows move and Enter picks (Alt, H, N, Down, Enter); elsewhere the keys
@@ -2820,6 +2866,17 @@ void RenderFrame() {
     }
   }
   ImGui::Render();
+  if (!show) {
+    // the frame answered what was asked; the next one draws what it made of the window
+    ui::RequestRedrawIn(0.0);
+    last_ms = NowMs() - t0;
+    g_app.frame_ms.push_back(last_ms);
+    if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) ImGui::UpdatePlatformWindows();
+    ++g_frame_count;
+    ++g_app.frames_presented;
+    g_rendering = false;
+    return;
+  }
   const float clear[4] = {1, 1, 1, 1};
   g_gfx.ctx->OMSetRenderTargets(1, &g_gfx.rtv, nullptr);
   g_gfx.ctx->ClearRenderTargetView(g_gfx.rtv, clear);
@@ -2835,6 +2892,7 @@ void RenderFrame() {
     ImGui::RenderPlatformWindowsDefault();
   }
   const HRESULT presented = g_gfx.swap->Present(g_app.vsync && g_app.perf_hz <= 0 ? 1 : 0, 0);
+  shown_at = NowMs();
   if (presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET || g_lose_device) {
     // the frame went nowhere: the next one is drawn with a new device
     if (!RecreateDevice(g_app.hwnd, g_args.warp)) app::ReportError("YCGrid", TR("Display"), TR("The display device was lost and couldn't be made again. Save your work."));

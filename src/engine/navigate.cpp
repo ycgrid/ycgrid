@@ -175,22 +175,77 @@ namespace {
 // minutes for 100k rows).
 struct Strip {
   int64_t line = -2, lo = 0, hi = -1;
-  template <class Probe>
+  template <class Probe>  // probe(from, to): whether a cell of the line from `from` to `to` holds something
   bool Has(int64_t ln, int64_t a, int64_t b, Probe probe) {
     if (ln != line) {
       line = ln;
       lo = a;
       hi = a - 1;
     }
-    for (int64_t i = a; i < lo; ++i)
-      if (probe(i)) return true;
-    for (int64_t i = std::max(hi + 1, a); i <= b; ++i)
-      if (probe(i)) return true;
+    if (a < lo && probe(a, lo - 1)) return true;
+    if (const int64_t from = std::max(hi + 1, a); from <= b && probe(from, b)) return true;
     lo = std::min(lo, a);
     hi = std::max(hi, b);
     return false;
   }
 };
+
+// The tiles of one band of rows that hold a value or a formula, between two columns: a row of the band asks them, not
+// each of its cells. A region whose first row and last column are full (a table over a sheet used to its last cell,
+// with a calculated column) is their product, 17 billion cells: asked one by one for each row the region grew by, the
+// frame that looked for a typed cell's list never ended. Kept for the rows of the band that follow.
+struct BandTiles {
+  uint32_t band = UINT32_MAX, first = 0, last = 0;
+  std::vector<std::pair<uint32_t, const model::ValueTile*>> values;
+  std::vector<std::pair<uint32_t, const model::MetaTile*>> formulas;
+
+  bool RowHolds(const model::Sheet& s, uint32_t row, uint32_t c0, uint32_t c1) {
+    const uint32_t rt = row / model::kTileRows, ct0 = c0 / model::kTileCols, ct1 = c1 / model::kTileCols;
+    if (rt != band || ct0 != first || ct1 != last) {
+      band = rt, first = ct0, last = ct1;
+      values.clear();
+      formulas.clear();
+      s.values.ForEachInBand(rt, ct0, ct1, [&](uint32_t ct, const model::ValueTile& t) {
+        if (t.count) values.emplace_back(ct, &t);
+      });
+      s.meta.ForEachInBand(rt, ct0, ct1, [&](uint32_t ct, const model::MetaTile& t) {
+        if (t.formula_count) formulas.emplace_back(ct, &t);
+      });
+    }
+    for (const auto& [ct, t] : values) {
+      const uint32_t a = std::max(c0, ct * model::kTileCols), b = std::min(c1, ct * model::kTileCols + model::kTileCols - 1);
+      for (uint32_t c = a; c <= b; ++c) {
+        if (t->Occupied(model::TileIndex(row, c))) return true;
+      }
+    }
+    for (const auto& [ct, t] : formulas) {
+      const uint32_t a = std::max(c0, ct * model::kTileCols), b = std::min(c1, ct * model::kTileCols + model::kTileCols - 1);
+      for (uint32_t c = a; c <= b; ++c) {
+        if (t->formula[model::TileIndex(row, c)]) return true;
+      }
+    }
+    return false;
+  }
+};
+
+// and down a column: the tiles under each other that are there
+bool ColumnHolds(const model::Sheet& s, uint32_t col, uint32_t r0, uint32_t r1) {
+  const uint32_t ct = col / model::kTileCols;
+  for (uint32_t rt = r0 / model::kTileRows; rt <= r1 / model::kTileRows; ++rt) {
+    const uint32_t a = std::max(r0, rt * model::kTileRows), b = std::min(r1, rt * model::kTileRows + model::kTileRows - 1);
+    if (const model::ValueTile* t = s.values.Get(rt, ct); t && t->count) {
+      for (uint32_t r = a; r <= b; ++r) {
+        if (t->Occupied(model::TileIndex(r, col))) return true;
+      }
+    }
+    if (const model::MetaTile* t = s.meta.Get(rt, ct); t && t->formula_count) {
+      for (uint32_t r = a; r <= b; ++r) {
+        if (t->formula[model::TileIndex(r, col)]) return true;
+      }
+    }
+  }
+  return false;
+}
 
 }  // namespace
 
@@ -210,24 +265,31 @@ core::Rect CurrentRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
   std::sort(held.begin(), held.end(), [](const core::Rect& x, const core::Rect& y) { return x.r0 < y.r0; });
   std::vector<uint32_t> reach(held.size());
   for (size_t i = 0; i < held.size(); ++i) reach[i] = std::max(held[i].r1, i ? reach[i - 1] : 0u);
-  auto occupied = [&](uint32_t rr, uint32_t cc) {
-    if (!sh.IsEmptyCell(rr, cc)) return true;
-    size_t i = static_cast<size_t>(std::upper_bound(held.begin(), held.end(), rr, [](uint32_t v, const core::Rect& m) { return v < m.r0; }) - held.begin());
-    while (i-- > 0 && reach[i] >= rr) {
-      if (held[i].Contains(rr, cc)) return true;
+  // a merged cell that holds something meets the cells
+  auto merged = [&](uint32_t r0, uint32_t r1, uint32_t c0, uint32_t c1) {
+    size_t i = static_cast<size_t>(std::upper_bound(held.begin(), held.end(), r1, [](uint32_t v, const core::Rect& m) { return v < m.r0; }) - held.begin());
+    while (i-- > 0 && reach[i] >= r0) {
+      if (held[i].r1 >= r0 && held[i].c0 <= c1 && held[i].c1 >= c0) return true;
     }
     return false;
   };
   Strip top, bottom, left, right;
-  auto row_has = [&](Strip& st, int64_t rr, uint32_t c0, uint32_t c1) {
+  BandTiles top_tiles, bottom_tiles;
+  auto row_has = [&](Strip& st, BandTiles& tiles, int64_t rr, uint32_t c0, uint32_t c1) {
     if (rr < 0 || rr >= sh.row_limit || rr < used.r0 || rr > used.r1) return false;
-    return st.Has(rr, std::max<int64_t>(c0, used.c0), std::min<int64_t>(c1, used.c1),
-                  [&](int64_t cc) { return occupied(static_cast<uint32_t>(rr), static_cast<uint32_t>(cc)); });
+    const uint32_t row = static_cast<uint32_t>(rr);
+    return st.Has(rr, std::max<int64_t>(c0, used.c0), std::min<int64_t>(c1, used.c1), [&](int64_t from, int64_t to) {
+      const uint32_t a = static_cast<uint32_t>(from), b = static_cast<uint32_t>(to);
+      return tiles.RowHolds(sh, row, a, b) || merged(row, row, a, b);
+    });
   };
   auto col_has = [&](Strip& st, int64_t cc, uint32_t r0, uint32_t r1) {
     if (cc < 0 || cc >= sh.col_limit || cc < used.c0 || cc > used.c1) return false;
-    return st.Has(cc, std::max<int64_t>(r0, used.r0), std::min<int64_t>(r1, used.r1),
-                  [&](int64_t rr) { return occupied(static_cast<uint32_t>(rr), static_cast<uint32_t>(cc)); });
+    const uint32_t col = static_cast<uint32_t>(cc);
+    return st.Has(cc, std::max<int64_t>(r0, used.r0), std::min<int64_t>(r1, used.r1), [&](int64_t from, int64_t to) {
+      const uint32_t a = static_cast<uint32_t>(from), b = static_cast<uint32_t>(to);
+      return ColumnHolds(sh, col, a, b) || merged(a, b, col, col);
+    });
   };
   // a cell inside such a merged cell starts from all of it
   for (const core::Rect& m : held) {
@@ -237,11 +299,11 @@ core::Rect CurrentRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
     bool grew = false;
     const uint32_t c0 = a.c0 ? a.c0 - 1 : 0, c1 = std::min(a.c1 + 1, sh.col_limit - 1);
     const uint32_t r0 = a.r0 ? a.r0 - 1 : 0, r1 = std::min(a.r1 + 1, sh.row_limit - 1);
-    if (a.r0 > 0 && row_has(top, int64_t{a.r0} - 1, c0, c1)) {
+    if (a.r0 > 0 && row_has(top, top_tiles, int64_t{a.r0} - 1, c0, c1)) {
       --a.r0;
       grew = true;
     }
-    if (row_has(bottom, int64_t{a.r1} + 1, c0, c1)) {
+    if (row_has(bottom, bottom_tiles, int64_t{a.r1} + 1, c0, c1)) {
       ++a.r1;
       grew = true;
     }
@@ -641,6 +703,103 @@ bool SearchCorner(const model::Sheet& s, core::CellPos* out) {
   if (s.outline_last_col >= 0) p.col = std::max(p.col, static_cast<uint32_t>(s.outline_last_col)), any = true;
   *out = p;
   return any;
+}
+
+AreaLookup::AreaLookup(const std::vector<core::Rect>& areas) : areas_(&areas) {
+  if (areas.size() <= 16) return;
+  if (!std::is_sorted(areas.begin(), areas.end(), [](const core::Rect& a, const core::Rect& b) { return a.r0 < b.r0; })) {
+    by_row_.resize(areas.size());
+    for (uint32_t i = 0; i < by_row_.size(); ++i) by_row_[i] = i;
+    std::sort(by_row_.begin(), by_row_.end(), [&](uint32_t a, uint32_t b) { return areas[a].r0 < areas[b].r0; });
+  }
+  reach_.resize(areas.size());
+  uint32_t deepest = 0;
+  for (size_t k = 0; k < reach_.size(); ++k) reach_[k] = deepest = std::max(deepest, areas[by_row_.empty() ? k : by_row_[k]].r1);
+}
+
+bool AreaLookup::Contains(uint32_t r, uint32_t c) const {
+  if (!areas_) return false;
+  const std::vector<core::Rect>& areas = *areas_;
+  if (reach_.empty()) {
+    for (const core::Rect& a : areas) {
+      if (a.Contains(r, c)) return true;
+    }
+    return false;
+  }
+  const auto at = [&](size_t k) -> const core::Rect& { return areas[by_row_.empty() ? k : by_row_[k]]; };
+  size_t lo = 0, hi = areas.size();  // the areas that begin at or above the row: [0, lo)
+  while (lo < hi) {
+    const size_t mid = (lo + hi) / 2;
+    if (at(mid).r0 <= r) lo = mid + 1;
+    else hi = mid;
+  }
+  while (lo-- > 0 && reach_[lo] >= r) {
+    if (at(lo).Contains(r, c)) return true;
+  }
+  return false;
+}
+
+bool AreaLookup::Holds(const core::Rect& cells) const {
+  if (!areas_) return false;
+  const std::vector<core::Rect>& areas = *areas_;
+  if (reach_.empty()) return std::any_of(areas.begin(), areas.end(), [&](const core::Rect& a) { return a.Contains(cells); });
+  const auto at = [&](size_t k) -> const core::Rect& { return areas[by_row_.empty() ? k : by_row_[k]]; };
+  size_t lo = 0, hi = areas.size();  // the areas that begin at or above its first row: [0, lo)
+  while (lo < hi) {
+    const size_t mid = (lo + hi) / 2;
+    if (at(mid).r0 <= cells.r0) lo = mid + 1;
+    else hi = mid;
+  }
+  while (lo-- > 0 && reach_[lo] >= cells.r1) {
+    if (at(lo).Contains(cells)) return true;
+  }
+  return false;
+}
+
+bool AreaLookup::Meets(const core::Rect& cells) const {
+  if (!areas_) return false;
+  const std::vector<core::Rect>& areas = *areas_;
+  if (reach_.empty()) return std::any_of(areas.begin(), areas.end(), [&](const core::Rect& a) { return a.Intersects(cells); });
+  const auto at = [&](size_t k) -> const core::Rect& { return areas[by_row_.empty() ? k : by_row_[k]]; };
+  size_t lo = 0, hi = areas.size();  // the areas that begin at or above its last row: [0, lo)
+  while (lo < hi) {
+    const size_t mid = (lo + hi) / 2;
+    if (at(mid).r0 <= cells.r1) lo = mid + 1;
+    else hi = mid;
+  }
+  while (lo-- > 0 && reach_[lo] >= cells.r0) {
+    if (at(lo).Intersects(cells)) return true;
+  }
+  return false;
+}
+
+core::Rect CutToUsed(const model::Sheet& s, core::Rect r) {
+  if (!s.has_used) return core::Rect{r.r0, r.c0, r.r0, r.c0};
+  r.r1 = std::max(r.r0, std::min(r.r1, s.used.r1));
+  r.c1 = std::max(r.c0, std::min(r.c1, s.used.c1));
+  if (r.Count() <= 100'000) return r;
+  uint64_t room = 0;  // the cells its tiles that hold something have
+  ForEachTileInRect(s.values, r, [&](uint32_t, uint32_t, const model::ValueTile& t) { room += t.count ? model::kTileCells : 0; });
+  ForEachTileInRect(s.meta, r, [&](uint32_t, uint32_t, const model::MetaTile& t) { room += t.formula_count || t.style_count ? model::kTileCells : 0; });
+  if (room * 4 >= r.Count()) return r;
+  uint32_t r1 = r.r0, c1 = r.c0;
+  ForEachCellInTiles(s.values, r, [](const model::ValueTile& t) { return t.count != 0; }, [&](uint32_t row, uint32_t col, const model::ValueTile& t, uint32_t idx) {
+    if (t.Occupied(idx)) r1 = std::max(r1, row), c1 = std::max(c1, col);
+  });
+  ForEachCellInTiles(s.meta, r, [](const model::MetaTile& t) { return t.formula_count != 0 || t.style_count != 0; },
+                     [&](uint32_t row, uint32_t col, const model::MetaTile& t, uint32_t idx) {
+                       if (t.formula[idx] || t.style[idx]) r1 = std::max(r1, row), c1 = std::max(c1, col);
+                     });
+  for (const core::Rect& m : *s.merges) {
+    if (m.Intersects(r)) r1 = std::max(r1, std::min(m.r1, r.r1)), c1 = std::max(c1, std::min(m.c1, r.c1));
+  }
+  // formatted rows are used as far as the data goes across, as the used range has them (Sheet::ComputeUsedRange)
+  if (const int64_t last = model::Sheet::LastStyledLine(*s.row_styles, s.row_limit, true); last >= static_cast<int64_t>(r.r0)) {
+    r1 = std::max(r1, static_cast<uint32_t>(std::min<int64_t>(last, r.r1)));
+  }
+  r.r1 = r1;
+  r.c1 = c1;
+  return r;
 }
 
 core::CellPos LastCell(const model::Sheet& s) {

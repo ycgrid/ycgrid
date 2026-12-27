@@ -471,6 +471,58 @@ TEST_CASE("charts that draw a mark a category lay out a million categories in a 
   }
 }
 
+TEST_CASE("a 3D area whose values all lie on its base has no front to fill") {
+  // a column of zeros (2,000 rows are enough): the front was a closed polygon of thousands of points on one line, which
+  // ImGui went through again and again for a triangle to cut, 40 s for every frame the chart was on screen
+  for (const size_t n : {size_t{1500}, size_t{2000}, size_t{300000}}) {
+    eng::ChartValues v = ValuesOf(std::vector<double>(n, 0.0));
+    model::ChartObj ch;
+    ch.type = model::ChartType::Area3D;
+    model::ChartSeries se;
+    se.values = "x";
+    ch.series = {se};
+    eng::ChartScene sc;
+    eng::BuildChartScene(ch, v, 500, 300, 12, Measure, &sc);
+    size_t most = 0;
+    for (const auto& p : sc.prims) {
+      if (p.kind == eng::ChartPrim::Poly && p.fill) most = std::max(most, p.pts.size() / 2);
+    }
+    INFO(n << " zeros");
+    CHECK(most <= 4);  // the strips along the top: four corners each
+  }
+}
+
+TEST_CASE("a long series drawn from some of its points keeps its largest, not every so-manieth") {
+  // 300,000 rows that come back to zero every 50: every 150th of them is zero, and the 3D charts drew a flat line
+  std::vector<double> ys(300000);
+  for (size_t i = 0; i < ys.size(); ++i) ys[i] = static_cast<double>(i % 50);
+  const eng::ChartValues v = ValuesOf(ys);
+  // the highest point of the series' filled shapes (the y of a scene goes down)
+  auto top = [](const eng::ChartValues& vals, model::ChartType t) {
+    model::ChartObj ch;
+    ch.type = t;
+    ch.val_axis.min_auto = ch.val_axis.max_auto = false;  // one scale for both pictures
+    ch.val_axis.min = 0;
+    ch.val_axis.max = 50;
+    model::ChartSeries se;
+    se.values = "x";
+    ch.series = {se};
+    eng::ChartScene sc;
+    eng::BuildChartScene(ch, vals, 500, 300, 12, Measure, &sc);
+    float y = 1e9f;
+    for (const auto& p : sc.prims) {
+      if (p.kind != eng::ChartPrim::Poly || !p.fill || p.series != 0) continue;
+      for (size_t k = 1; k < p.pts.size(); k += 2) y = std::min(y, p.pts[k]);
+    }
+    return y;
+  };
+  const eng::ChartValues flat = ValuesOf(std::vector<double>(ys.size(), 0.0));
+  for (const model::ChartType t : {model::ChartType::Area3D, model::ChartType::Column3D, model::ChartType::Line3D}) {
+    INFO("type " << static_cast<int>(t));
+    CHECK(top(v, t) < top(flat, t) - 30);  // 30 pixels above where zeros are drawn
+  }
+}
+
 TEST_CASE("a 3D area over whole columns of mostly empty cells has a front of few vertices") {
   // scale_sweep: Insert 3D Area over B:D (five values, then empty cells to row 1048576) took 73 s, its Undo never
   // answered: the front was one concave polygon of thousands of vertices on one line, cut into triangles every frame

@@ -1299,6 +1299,11 @@ void DrawBreakPreview(AppState& s, const model::Sheet& sh, const render::Overlay
       p = ImVec2(std::max(a0.x, g.cells.Min.x), y);
       q = ImVec2(std::min(a1.x, g.cells.Max.x), y);
     }
+    // a line the window doesn't show takes no drawing and no button (a long list has thousands of them: 6 ms of every
+    // frame), but for the one in hand, which is let go wherever the view is by then
+    const float place = vertical ? p.x : p.y;
+    const bool in_hand = u.drag_kind == ln.kind && u.drag_from == ln.at;
+    if (!in_hand && (place < (vertical ? g.cells.Min.x : g.cells.Min.y) - grab || place > (vertical ? g.cells.Max.x : g.cells.Max.y) + grab)) continue;
     if (ln.manual) dl->AddLine(p, q, blue, S(2.5f));
     else dashed(p, q, S(2));
     if (q.x - p.x < 1 && q.y - p.y < 1) continue;

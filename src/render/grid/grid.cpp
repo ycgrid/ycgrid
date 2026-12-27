@@ -96,7 +96,13 @@ void Collect(const model::DimIndex& dim, int64_t first, int64_t end, float start
   double pos = start;
   for (int64_t i = first; i < end && pos < stop && out.size() < 4096; ++i) {
     const int32_t sz = dim.Size(i);
-    if (sz <= 0) continue;
+    if (sz <= 0) {
+      // the hidden lines after it in one step: a million hidden rows under a report cost every frame 50 ms
+      i = dim.NextVisible(i, +1, end);
+      if (i < 0) break;
+      --i;
+      continue;
+    }
     const double next = pos + sz * sc;
     const float a = static_cast<float>(std::floor(pos + 0.5));
     const float b = static_cast<float>(std::floor(next + 0.5));
@@ -1746,9 +1752,21 @@ void SetAreasActiveFirst(Selection& sel, std::vector<Rect> areas) {
   sel.mode = SelectMode::Cells;
 }
 
+namespace {
+// the cells every merged cell of the sheet lies in: an area outside them touches none (asked before the merged cells
+// are gone through for each of a selection's areas, 100,000 of them when a filter's shown cells are selected)
+Rect MergesBounds(const model::Sheet& sheet) {
+  Rect all{UINT32_MAX, UINT32_MAX, 0, 0};
+  for (const Rect& m : *sheet.merges) all = Rect{std::min(all.r0, m.r0), std::min(all.c0, m.c0), std::max(all.r1, m.r1), std::max(all.c1, m.c1)};
+  return all;
+}
+}  // namespace
+
 void GrowSelectionOverMerges(Selection& sel, const model::Sheet& sheet) {
   if (sel.mode != SelectMode::Cells || sheet.merges->empty()) return;
+  const Rect bounds = MergesBounds(sheet);
   auto grow = [&](Rect& a) {
+    if (!a.Intersects(bounds)) return;
     if ((a.r0 == 0 && a.r1 >= sheet.row_limit - 1) || (a.c0 == 0 && a.c1 >= sheet.col_limit - 1)) return;  // (whole lines stay as they are)
     if (sel.AsIs(a)) return;
     for (bool changed = true; changed;) {
@@ -2560,7 +2578,9 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   }
 
   // ---- Selection (expanded to fully contain intersecting merged areas) ----
+  const Rect merges_bounds = sheet.merges->empty() ? Rect{UINT32_MAX, UINT32_MAX, 0, 0} : MergesBounds(sheet);
   auto expand_merges = [&](Rect s) {
+    if (sheet.merges->empty() || !s.Intersects(merges_bounds)) return s;
     for (bool changed = true; changed;) {
       changed = false;
       for (const Rect& m : *sheet.merges) {
@@ -2640,6 +2660,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       if (sel.pt_r != UINT32_MAX && !keep && (!(sel.areas == areas) || sel.act_r != r || sel.act_c != c)) sel.pt_r = sel.pt_c = UINT32_MAX;
     }
   } point_keep{selst, selst.pt_r != UINT32_MAX ? selst.areas : std::vector<Rect>{}, selst.act_r, selst.act_c};
+  sel_areas.reserve(selst.areas.size());
   for (Rect a : selst.areas) {
     if (selst.mode == SelectMode::Rows || selst.mode == SelectMode::All) {
       a.c0 = 0;
@@ -2890,17 +2911,33 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   }
 
   // ---- Headers ----
-  auto row_selected = [&](int64_t r) {
-    for (const Rect& a : sel_areas) {
-      if (r >= a.r0 && r <= a.r1) return true;
+  // the areas that reach the rows and the columns on screen, found once a frame: asked of every area for each line's
+  // header, the 120,000 areas of the cells a filter shows (Alt+;) took the frame's time
+  using Span = std::pair<int64_t, int64_t>;
+  std::vector<Span> rows_taken, cols_taken, rows_shown, cols_shown;
+  for (const Pane& p : panes) {
+    const Span pr{p.rows.front().index, p.rows.back().index}, pc{p.cols.front().index, p.cols.back().index};
+    if (std::find(rows_shown.begin(), rows_shown.end(), pr) == rows_shown.end()) rows_shown.push_back(pr);  // lesson-ok: find-push one entry a pane, six at most
+    if (std::find(cols_shown.begin(), cols_shown.end(), pc) == cols_shown.end()) cols_shown.push_back(pc);  // lesson-ok: find-push one entry a pane, six at most
+  }
+  auto reaches = [](const std::vector<Span>& spans, int64_t lo, int64_t hi) {
+    for (const auto& [a, b] : spans) {
+      if (lo <= b && hi >= a) return true;
     }
     return false;
   };
+  for (const Rect& a : sel_areas) {
+    const Span ar{a.r0, a.r1}, ac{a.c0, a.c1};
+    if ((rows_taken.empty() || rows_taken.back() != ar) && reaches(rows_shown, ar.first, ar.second)) rows_taken.push_back(ar);
+    if ((cols_taken.empty() || cols_taken.back() != ac) && reaches(cols_shown, ac.first, ac.second)) cols_taken.push_back(ac);
+  }
+  auto row_selected = [&](int64_t r) {
+    if (reaches(rows_shown, r, r)) return reaches(rows_taken, r, r);
+    return std::any_of(sel_areas.begin(), sel_areas.end(), [&](const Rect& a) { return r >= a.r0 && r <= a.r1; });  // (a line off the screen)
+  };
   auto col_selected = [&](int64_t c) {
-    for (const Rect& a : sel_areas) {
-      if (c >= a.c0 && c <= a.c1) return true;
-    }
-    return false;
+    if (reaches(cols_shown, c, c)) return reaches(cols_taken, c, c);
+    return std::any_of(sel_areas.begin(), sel_areas.end(), [&](const Rect& a) { return c >= a.c0 && c <= a.c1; });
   };
   if (opt.show_headings) {
     ImGui::PushFont(F().grid, (F().grid_size - 2.0f) * zoomf);
@@ -4249,7 +4286,9 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) view.extend_mode = view.add_mode = false;
     // a protected sheet whose locked cells can't be selected: what the keys below do is taken back and replaced by
     // Excel's walk over the cells that can be (after the Tab handling)
-    const Selection sel_before_keys = selst;
+    // (kept where the walk below takes the keys back, not in every frame: the cells a filter shows, selected with
+    // Alt+;, are 100,000 areas)
+    const Selection sel_before_keys = opt.selectable ? selst : Selection{};
     const bool end_before_keys = view.end_mode;
     bool arrow = false;
     // a merged cell is one cell for the keys: a step starts from its far edge, and lands on a merge's top-left cell
@@ -4762,16 +4801,19 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // T layout: sheet x before the frozen columns maps into the left pane, right-aligned at its last column
     const double mir_x1 = tee && mir_last >= 0 ? static_cast<double>(cols.Offset(mir_last + 1)) : 0.0;
     const float mir_r = cells.Min.x + mir_w, frz_sx = cells.Min.x + mir_w;
+    // (the two flags, not the view: a lambda that takes all it names by value holds a copy of the view, and of every
+    // area of its selection)
+    const bool frozen_cols = view.freeze_cols, frozen_rows = view.freeze_rows;
     g.to_screen = [=](double x, double y) {
       const float sx = (tee && x < frz_x0) ? mir_r + static_cast<float>((x - mir_x1) * sc)
-                       : (view.freeze_cols && x < frz_x1) ? frz_sx + static_cast<float>((x - frz_x0) * sc) : mx + static_cast<float>((x - main_x0) * sc);
-      const float sy = (view.freeze_rows && y < frz_y1) ? cells.Min.y + static_cast<float>((y - frz_y0) * sc) : my + static_cast<float>((y - main_y0) * sc);
+                       : (frozen_cols && x < frz_x1) ? frz_sx + static_cast<float>((x - frz_x0) * sc) : mx + static_cast<float>((x - main_x0) * sc);
+      const float sy = (frozen_rows && y < frz_y1) ? cells.Min.y + static_cast<float>((y - frz_y0) * sc) : my + static_cast<float>((y - main_y0) * sc);
       return ImVec2(sx, sy);
     };
     g.to_sheet = [=](ImVec2 p) {
       const double x = (tee && p.x < mir_r) ? mir_x1 + (p.x - mir_r) / sc
-                       : (view.freeze_cols && p.x < mx) ? frz_x0 + (p.x - frz_sx) / sc : main_x0 + (p.x - mx) / sc;
-      const double y = (view.freeze_rows && p.y < my) ? frz_y0 + (p.y - cells.Min.y) / sc : main_y0 + (p.y - my) / sc;
+                       : (frozen_cols && p.x < mx) ? frz_x0 + (p.x - frz_sx) / sc : main_x0 + (p.x - mx) / sc;
+      const double y = (frozen_rows && p.y < my) ? frz_y0 + (p.y - cells.Min.y) / sc : main_y0 + (p.y - my) / sc;
       return ImVec2(static_cast<float>(x), static_cast<float>(y));
     };
     ImGui::PushClipRect(cells.Min, cells.Max, true);

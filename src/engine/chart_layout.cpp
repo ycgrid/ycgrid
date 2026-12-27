@@ -491,11 +491,30 @@ size_t MostPoints(const ChartValues& v) {
   return n;
 }
 ChartValues Thinned(const ChartValues& v, size_t stride) {
-  // built from every stride-th element, never a copy of the whole first (a million labels a frame)
-  auto pick = [stride](const auto& vec) {
+  // of each `stride` categories the one whose values are farthest from zero, not the first of them: every 150th row of
+  // a list that comes back to zero every 50 rows is zero, and the chart was a flat line. The same row for every series
+  // (a stack is one row's values)
+  const size_t total = MostPoints(v);
+  std::vector<size_t> rows;
+  rows.reserve(total / stride + 1);
+  for (size_t i = 0; i < total; i += stride) {
+    size_t at = i;
+    double most = -1;
+    for (size_t j = i; j < std::min(total, i + stride); ++j) {
+      double sum = 0;
+      for (const auto& se : v.series) {
+        if (static_cast<int>(j) < se.N() && std::isfinite(se.Y()[j])) sum += std::fabs(se.Y()[j]);
+      }
+      if (sum > most) most = sum, at = j;
+    }
+    rows.push_back(at);
+  }
+  // built from those elements, never a copy of the whole first (a million labels a frame); a list shorter than the
+  // longest gives its bucket's first where the row chosen lies past its end
+  auto pick = [&rows, stride](const auto& vec) {
     std::remove_cvref_t<decltype(vec)> out;
     out.reserve(vec.size() / stride + 1);
-    for (size_t i = 0; i < vec.size(); i += stride) out.push_back(vec[i]);
+    for (size_t k = 0; k < rows.size() && k * stride < vec.size(); ++k) out.push_back(vec[rows[k] < vec.size() ? rows[k] : k * stride]);
     return out;
   };
   ChartValues t;
@@ -518,7 +537,8 @@ ChartValues Thinned(const ChartValues& v, size_t stride) {
     const int n = se.N();
     const double* x = se.X();
     const double* y = se.Y();
-    for (int i = 0; i < n; i += static_cast<int>(stride)) {
+    for (size_t k = 0; k < rows.size() && k * stride < static_cast<size_t>(std::max(0, n)); ++k) {
+      const size_t i = rows[k] < static_cast<size_t>(n) ? rows[k] : k * stride;
       o.x.push_back(se.numeric_x ? x[i] : static_cast<double>(o.x.size() + 1));
       o.y.push_back(y[i]);
     }
@@ -534,7 +554,7 @@ ChartValues Thinned(const ChartValues& v, size_t stride) {
   t.points = MostPoints(t);
   for (const auto& [key, text] : v.point_labels) {
     const uint64_t point = key & 0xFFFFFFFFull;
-    if (point % stride == 0) t.point_labels.emplace((key & ~0xFFFFFFFFull) | (point / stride), text);
+    if (point / stride < rows.size() && rows[point / stride] == point) t.point_labels.emplace((key & ~0xFFFFFFFFull) | (point / stride), text);
   }
   return t;
 }
@@ -1534,7 +1554,19 @@ void DropCollinear(std::vector<float>& pts) {
     out.push_back(pts[2 * i]);
     out.push_back(pts[2 * i + 1]);
   }
-  if (out.size() >= 6) pts = std::move(out);
+  if (out.size() >= 6) {
+    pts = std::move(out);
+    return;
+  }
+  // every vertex on one line (an area whose values are all on its base): nothing to fill. The line's two ends stay, for
+  // the outline; given whole, ImGui went through its thousands of points again and again for a triangle to cut, 40 s
+  // for every frame the chart was on screen
+  size_t lo = 0, hi = 0;
+  for (size_t i = 1; i < n; ++i) {
+    if (std::tie(pts[2 * i], pts[2 * i + 1]) < std::tie(pts[2 * lo], pts[2 * lo + 1])) lo = i;
+    if (std::tie(pts[2 * i], pts[2 * i + 1]) > std::tie(pts[2 * hi], pts[2 * hi + 1])) hi = i;
+  }
+  pts = {pts[2 * lo], pts[2 * lo + 1], pts[2 * hi], pts[2 * hi + 1]};
 }
 
 void EmitItems(S& s, std::vector<Item3>& items) {

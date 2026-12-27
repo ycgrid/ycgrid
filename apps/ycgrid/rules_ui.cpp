@@ -1652,9 +1652,7 @@ void RegisterRuleCommands(AppState& s) {
   Rg.Add(make("CfClearSelection", TR("Clear rules from selected cells"))).execute = [&s](ui::Command&) {
     const uint32_t sheet = s.focus_sheet;
     const auto areas = SelectionAreasClipped(s);
-    s.engine->PostUser(TR("Clear Rules"), [sheet, areas](Document& d) {
-      for (const Rect& a : areas) d.ClearCondFormats(sheet, a);
-    });
+    s.engine->PostUser(TR("Clear Rules"), [sheet, areas](Document& d) { d.ClearCondFormats(sheet, areas); });
   };
   Rg.Add(make("CfClearSheet", TR("Clear rules from the entire sheet"))).execute = [&s](ui::Command&) {
     const uint32_t sheet = s.focus_sheet;
@@ -2874,6 +2872,14 @@ void DrawRuleDialogs(AppState& s) {
       if (u.dv_same) areas.insert(areas.end(), u.dv_same_cells.begin(), u.dv_same_cells.end());
       s.engine->PostUser(TR("Data validation"), [sheet, areas, rule](Document& doc) {
         const core::CellPos base = areas.empty() ? core::CellPos{0, 0} : core::CellPos{areas.front().r0, areas.front().c0};
+        // many areas (the cells a filter shows, selected with Select Visible Cells): cleared together, and one rule over
+        // all of them, which reads from each area's first cell what it reads from the first one's. A rule and a clear
+        // an area walked every rule the areas before had made
+        if (areas.size() > 16) {
+          if (rule.type == model::DvType::Any && rule.input_message.empty()) doc.ClearValidation(sheet, areas);
+          else doc.SetValidationAreas(sheet, areas, rule);
+          return;
+        }
         for (const Rect& a : areas) {
           if (rule.type == model::DvType::Any && rule.input_message.empty()) {
             doc.ClearValidation(sheet, a);

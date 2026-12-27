@@ -63,6 +63,10 @@ cd python
 |---|---|
 | `common_use.py` | everyday work on realistic workbooks, every value checked ([random-testing.md](random-testing.md)) |
 | `everyday_speed.py` | times everyday operations on a table and a list of 300,000 rows: 5 s at most, no frame over 1 s; `--cores 4` as on a laptop |
+| `shape_check.py [--rows 1,2,3000,300000] [--shapes zeros,same] [--only 3D,Pie]` | every kind of chart (54), sparkline and picture in a cell from a column of each of 14 awkward shapes of data (zeros, one value, nothing, text, errors, huge, tiny, a spike...) at each length: YCGrid answers within 5 s, no frame over 150 ms, no ImGui check (20 minutes; 5 without the 300,000 rows). After a change to how a chart, a sparkline or a conditional format is laid out or drawn; a new kind is tried without a line here |
+| `macro_speed.py [--only Delete,Sort] [--state plain,filtered,table,filtered-table]` | 68 calls of the object model that macros are made of, each on a 300,000-row list as it stands, with a filter on, as a table and as a filtered table: 3 s at most (a call the object model refuses or doesn't have is listed, not failed). After a change to a request of the bridge that takes a range, and for a new one: a line in its `calls` |
+| `command_speed.py [--shape table] [--where list,block] [--filtered] [--accept] [--only Sort,...] [--shard k/n]` | every command (one of each family, 885) run as its button runs it on a 300,000-row list or table, with a cell, a column, the whole list, 200 rows of it, whole rows and whole columns selected, and taken back with Undo: 3 s at most for either (`--accept`: Enter in the dialog it opens; `--filtered`: on the rows a filter shows; `--kept`: what its Undo leaves changed). Four `--shard k/4` side by side take 4 minutes for three selections. After a new command, and after a change to what a command does with its selection |
+| `frame_cost.py [--only state,...] [--against EXE]` | what a frame costs with a 300,000-row list in each of 39 states (filtered, hidden rows, frozen, grouped, page views, 100,000 selected areas, a dialog, menu or pane open over it...), while it stands still, scrolls, moves by the keys and takes typing: 8 ms a frame at most (170 s; run alone, frames are timed; `--shots folder` keeps a picture of each state). After a change to what the grid, the status bar, a view or a dialog's list draws; a new kind of thing a sheet can hold, or a new list in a dialog, gets a state in it |
 | `formula_growth.py [--against EXE]` | every function that reads a list, filled down 3,000 and 12,000 rows: which take the square of the rows. A new function fails it until it says how it reads a list (`FORMULAS` or `VALUES`). `--against`: the same answers as an older program's |
 | `random_rounds.py run / report` | rounds of the random tools with fresh seeds, and whether they still find P0 / P1 |
 | `yc_doc_fuzz.exe` (`build\msvc-release\tests`) | the Document in-process: Undo / Redo exact, save and open equal; `--clip`: a copy read from the bytes another window gets pastes as the copy itself. `--replay FILE --minimize` cuts a failing stream down, `--every-step`, `--verbose` |
@@ -90,8 +94,10 @@ cd python
 - **A crash**: a hidden instance's dumps are in `%TEMP%\ycgrid-dumps` (a normal one's in `%LOCALAPPDATA%\ycgrid\logs`);
   `scripts\dump_stack.py <file.dmp>` prints the stack. Without a dump (fast-fail `0xC0000409`),
   `scripts\crash_stack.py <pid>` attaches to the hidden instance.
-- **A freeze or a stutter**: `perf.stats` gives each frame's work (`frame_cpu_max_ms`), `scripts\ui_sampler.py <pid>`
-  names the functions (`--thread yc-engine` for the engine), `debug.engine` the index sizes.
+- **A freeze or a stutter**: `perf.stats` gives each frame's work (`frame_cpu_max_ms`; every frame's with `each`),
+  `scripts\ui_sampler.py <pid>` names the functions (`--thread yc-engine` for the engine), `debug.engine` the index
+  sizes. Every request to the window gives it a new snapshot: the frame after one makes again what is kept from a
+  snapshot to the next, which a person's frames don't (`frame_cost.py` leaves those frames out).
 - **An ImGui check**: `ui.state()`'s `imgui_asserts`, `imgui_assert_last`, `imgui_assert_stack`
   (`dump_stack.py --offsets`). A debug build stops on the first one.
 - **What changed**: `conn.request("debug.dump")` before and after a step.

@@ -111,6 +111,12 @@ class Run:
         self.step("copy, paste values", lambda: self.inp(f"g:D2:D{last}|k:c-C|g:G2|x:PasteValues|w:3|k:Escape"))
         self.step("fill down", lambda: self.inp(f"g:G2:G{last}|k:c-D"))
         self.step("fill a formula", lambda: self.inp(f"g:G2:G{last}|t:=D2+1|k:c-Enter"))
+        self.step("paste a cell over a column", lambda: self.inp(f"g:D2|k:c-C|g:D2:D{last}|k:c-V|w:2|k:Escape"))
+        # (beside a count and a balance for each row every column it changes is calculated again: macro_speed times the
+        # paste alone)
+        self.step("paste a row over the list", lambda: self.inp(f"g:A2:G2|k:c-C|g:A3:G{last}|k:c-V|w:2|k:Escape"), limit=max(8, self.a.limit))
+        if filtered:  # (beside it: a table is asked whether it grows, once for all the runs the filter leaves)
+            self.step("a formula beside it with Ctrl+Enter", lambda: self.inp(f"g:H2:H{last}|t:=D2*2|k:c-Enter"))
         self.step("sort", lambda: self.inp("g:E3|x:SortAscending"), limit=max(5, self.a.limit))
         self.step("insert a row", lambda: self.inp("g:20:20|k:c-S-Equal"))
         self.step("insert a column", lambda: self.inp("g:C:C|k:c-S-Equal"))
@@ -118,6 +124,10 @@ class Run:
         self.step("hide rows", lambda: self.inp("g:10:5000|x:HideRows"))
         self.step("replace all", lambda: w.Range(f"B2:B{last}").Replace("S3", "Z3"))
         self.step("autofit", lambda: w.Columns("A:G").AutoFit())
+        if self.table and not filtered:  # (rows of the table by their cells: each run of them is one move of the cells)
+            self.step("insert 200 table rows", lambda: self.inp("g:A50:G249|x:InsertTableRowsAbove"))
+            self.step("delete 200 table rows", lambda: self.inp("g:A50:G249|x:DeleteTableRows"))
+            self.step("totals for every row (AutoSum)", lambda: self.inp(f"g:A1:G{last}|x:AutoSum"))
         self.step("delete rows", lambda: self.inp(f"g:50:{last - 50}|k:c-Minus"))
         if not filtered:
             self.step("remove duplicates", lambda: w.Range(f"A1:G{last}").RemoveDuplicates(2, 1))
@@ -221,6 +231,16 @@ class Run:
             self.edits(w, True)
             w.Range(f"A1:G{last}").AutoFilter(3)
             w.Range(f"M2:O{last}").ClearContents()
+            # a macro's way to drop what a filter shows: the rows go in one shift, not a run of them at a time (on a copy of
+            # the sheet: the list stays whole for what is made from it)
+            from yc import excel as X
+
+            w.Copy(After=w)
+            twin = X.Worksheets(w.Index + 1)
+            self.step("filter, then Rows.Delete from Python", lambda: (twin.Range(f"A1:G{last}").AutoFilter(3, "Buy"), twin.Rows(f"2:{last}").Delete()), undo=False)
+            X.Application.DisplayAlerts = False
+            twin.Delete()
+            w.Activate()
             print(" made from the list", flush=True)
             self.whole(w)
         except Exception as e:  # noqa: BLE001

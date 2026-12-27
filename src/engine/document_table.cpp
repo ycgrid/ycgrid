@@ -796,16 +796,13 @@ bool Document::DeleteTable(uint32_t sheet, uint32_t id, bool keep_look) {
   // 2026-12-10: Rows(4) hidden, ListObjects.Add, Unlist shows row 4; feature walk f1-30 left it hidden)
   if (keep_look && copy.range.r1 > copy.range.r0) {
     const uint32_t r0 = copy.range.r0 + (copy.header ? 1 : 0), r1 = copy.range.r1;
-    std::vector<uint32_t> hidden;
+    // (shown together: what reads hidden rows (SUBTOTAL) is asked once, HideLineRuns. A call for each run of them asked
+    // every time: a table of 300,000 rows whose filter hid 120,000 runs took 5 s to convert)
+    std::vector<std::pair<int64_t, bool>> show;
     for (const auto& e : S(sheet)->rows->Entries()) {
-      if (e.size == 0 && e.index >= int64_t{r0} && e.index <= int64_t{r1}) hidden.push_back(static_cast<uint32_t>(e.index));
+      if (e.size == 0 && e.index >= int64_t{r0} && e.index <= int64_t{r1}) show.emplace_back(e.index, false);
     }
-    for (size_t i = 0; i < hidden.size();) {  // a run at a time: HideRows marks what reads hidden rows (SUBTOTAL)
-      size_t j = i;
-      while (j + 1 < hidden.size() && hidden[j + 1] == hidden[j] + 1) ++j;
-      HideRows(sheet, hidden[i], hidden[j], false);
-      i = j + 1;
-    }
+    HideLineRuns(sheet, true, show);
   }
   if (!keep_look) {
     // ListObject.Delete (the cells go too): what pointed at the table is #REF!, as in Excel (=SUM(#REF!))
@@ -1405,17 +1402,23 @@ void Document::GrowTables(const std::vector<std::pair<uint32_t, Rect>>& list_in)
   }
   list = std::move(merged);
   Begin(TR("Table AutoExpansion"));
-  for (const auto& [sheet, w] : list) {
-    // the cells the write wrote are its own, whichever of its parts noted them (Ctrl+Enter: the active cell, then the
-    // fill over the others)
-    std::vector<Rect> written;
-    for (const auto& [sh2, w2] : list) {
-      if (sh2 == sheet) written.push_back(w2);
+  // the cells the write wrote are its own, whichever of its parts noted them (Ctrl+Enter: the active cell, then the
+  // fill over the others): listed once a sheet (the list is sorted by sheet), not once for each of them
+  std::vector<Rect> written;
+  std::vector<std::pair<uint32_t, bool>> split;
+  growth_split_ = &split;
+  for (size_t i = 0; i < list.size(); ++i) {
+    const uint32_t sheet = list[i].first;
+    if (i == 0 || list[i - 1].first != sheet) {
+      written.clear();
+      split.clear();
+      for (size_t k = i; k < list.size() && list[k].first == sheet; ++k) written.push_back(list[k].second);
     }
     growth_written_ = &written;
-    AutoExpandTable(sheet, w);
+    AutoExpandTable(sheet, list[i].second);
     growth_written_ = nullptr;
   }
+  growth_split_ = nullptr;
   Commit();
 }
 
@@ -1561,6 +1564,30 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
           return x.c1 > t.range.c1 && x.c0 <= w.c1 && (x.r0 < t.range.r0 || x.r1 > t.range.r1);
         })) {
       continue;
+    }
+    // nor for several runs of rows written beside it at once: the areas of a selection, the rows a filter leaves of an
+    // entry (Excel 16, measured through Range.Value 2026-12-27: D2:D9 = 5 beside A1:C9 grows it, also where its filter
+    // shows one run of rows; D2,D5 and D2:D3,D6:D7 don't, nor D2:D4 where the filter hides row 3). Each run was asked
+    // on its own with every other run's cells looked for among what was written: Ctrl+Enter over a column beside a
+    // filtered table of 300,000 rows took 27 s
+    if (right && growth_written_ && growth_split_) {
+      auto known = std::find_if(growth_split_->begin(), growth_split_->end(), [&](const auto& x) { return x.first == t.id; });
+      if (known == growth_split_->end()) {
+        std::vector<std::pair<uint32_t, uint32_t>> rows;
+        for (const Rect& x : *growth_written_) {
+          if (x.c1 > t.range.c1 && x.r1 >= t.range.r0 && x.r0 <= t.range.r1) rows.emplace_back(x.r0, x.r1);
+        }
+        std::sort(rows.begin(), rows.end());
+        bool several = false;
+        uint32_t last = rows.empty() ? 0 : rows.front().second;
+        for (size_t k = 1; k < rows.size() && !several; ++k) {
+          several = rows[k].first > uint64_t{last} + 1;
+          last = std::max(last, rows[k].second);
+        }
+        growth_split_->emplace_back(t.id, several);
+        known = growth_split_->end() - 1;
+      }
+      if (known->second) continue;
     }
     Rect nr = t.range;
     if (below) nr.r1 = w.r1;
@@ -2013,6 +2040,62 @@ bool Document::TableDeleteRow(uint32_t sheet, uint32_t id, uint32_t index) {
   }
   DeleteCells(sheet, Rect{r, t->range.c0, r, t->range.c1}, true);
   return true;
+}
+
+bool Document::TableInsertRows(uint32_t sheet, uint32_t id, int64_t pos, uint32_t count) {
+  const Table* t = TableById(sheet, id);
+  if (!t) return false;
+  const Rect d = t->Data();
+  const uint32_t rows = d.r0 <= d.r1 ? d.r1 - d.r0 + 1 : 0;
+  if (count <= 1 || pos < 0 || pos >= static_cast<int64_t>(rows)) {  // (under the last row: each grows what reads the table)
+    for (uint32_t k = 0; k < count; ++k) {
+      if (!TableInsertRow(sheet, id, pos)) return false;
+    }
+    return true;
+  }
+  if (RefuseReadOnly(sheet)) return false;
+  const uint32_t at = d.r0 + static_cast<uint32_t>(pos);
+  if (!InsertCells(sheet, Rect{at, t->range.c0, at + count - 1, t->range.c1}, true)) return false;
+  const Table* t3 = TableById(sheet, id);
+  if (!t3) return true;
+  if (at == t3->Data().r0) {
+    FillCalculatedColumns(sheet, at, count);  // above the first data row: each column's formula from the rows under them
+    return true;
+  }
+  // calculated columns go on in the new rows, each from the row one new row takes it from (TableInsertRow)
+  const Rect body = t3->Data();
+  for (uint32_t c = t3->range.c0; c <= t3->range.c1; ++c) {
+    bool gaps = false;
+    for (uint32_t r = body.r0; r < at && !gaps; ++r) gaps = S(sheet)->IsEmptyCell(r, c);
+    const int64_t from = gaps ? -1 : CalculatedRow(*S(sheet), c, body.r0, at - 1);
+    if (from < 0) continue;
+    const ClipData one = Copy(sheet, Rect::Cell(static_cast<uint32_t>(from), c));
+    if (one.cells.size() != 1) continue;
+    ClipData col;  // (a formula is kept relative to its cell: the copies are the same formula moved)
+    col.rows = count;
+    col.cols = 1;
+    col.src_sheet = sheet;
+    col.src = Rect{at, c, at + count - 1, c};
+    col.cells.assign(count, one.cells[0]);
+    Paste(sheet, at, c, col, PasteMode::Formulas);
+  }
+  return true;
+}
+
+bool Document::TableDeleteRows(uint32_t sheet, uint32_t id, uint32_t index, uint32_t count) {
+  if (count <= 1) return count == 0 || TableDeleteRow(sheet, id, index);
+  if (RefuseReadOnly(sheet)) return false;
+  const Table* t = TableById(sheet, id);
+  if (!t) return false;
+  const Rect d = t->Data();
+  if (d.r0 > d.r1 || index >= d.Rows()) return false;
+  count = static_cast<uint32_t>(std::min<uint64_t>(count, d.Rows() - index));
+  // every data row: the first of them is the table's last row then, and goes as that one does (TableDeleteRow: it
+  // stays, empty, in a table with headers and no totals)
+  const bool all = count == d.Rows();
+  const uint32_t first = d.r0 + index + (all ? 1 : 0), n = count - (all ? 1 : 0);
+  if (n > 0) DeleteCells(sheet, Rect{first, t->range.c0, first + n - 1, t->range.c1}, true);
+  return !all || TableDeleteRow(sheet, id, index);
 }
 
 bool Document::TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos) {

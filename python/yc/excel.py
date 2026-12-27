@@ -9080,7 +9080,14 @@ class Range:
         areas = self._shown_areas()
         # a filtered list: the rows it shows, the ones it hides staying hidden (Excel 16, measured 2026-11-28:
         # RowHeight = 30 over B2:C3 with row 2 filtered out reads back Null); they were shown at 30 points
-        if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
+        shown = bool(self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects))
+        try:  # (one request: a filter's runs of a long list are tens of thousands)
+            _rq("dims.row_heights", sheet=self._sheet, areas=[[a[0], 0, min(a[2], 0x7FFFFFFE), 0] for a in areas], shown=shown, points=float(v))
+            return
+        except YcError as e:
+            if e.Code != "E_UNSUPPORTED":  # an older YCGrid: a request for each run
+                raise
+        if shown:
             areas = [tuple(x) for a in areas for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))] or areas
         for a in areas:
             _rq("dims.set", sheet=self._sheet, kind="row", first=a[0], last=min(a[2], 0x7FFFFFFE), points=float(v))
@@ -9112,6 +9119,13 @@ class Range:
     def Hidden(self, v):  # noqa: N802
         if v is None:  # Excel's Null read back: nothing changes
             return
+        if len(self._areas) > 16 and all(self._line_kind(a) == "row" for a in self._areas):
+            try:  # (one request for the rows of many areas: those a filter shows of a long list)
+                _rq("dims.hide_rows", sheet=self._sheet, areas=[[a[0], 0, min(a[2], 0x7FFFFFFE), 0] for a in self._areas], hidden=bool(v))
+                return
+            except YcError as e:
+                if e.Code != "E_UNSUPPORTED":  # an older YCGrid: a request an area
+                    raise
         for a in self._areas:
             if self._line_kind(a) == "col":
                 _rq("dims.set", sheet=self._sheet, kind="col", first=a[1], last=a[3], hidden=bool(v))
@@ -9165,8 +9179,24 @@ class Range:
             # area whose two far corners need no #REF! is written at once; another cell by cell (bounded)
             rel = _r1c1.a1_to_r1c1(value, a[0], a[1])
             base = rel.count("#REF!")
+            shown = self._shown_areas()
+            if len(shown) > 16:
+                # very many areas (the cells a filter shows of a long list): where no reference leaves the sheet in the
+                # outermost cells, none does in any, and YCGrid moves the formula to each area itself
+                lo = (min(x[0] for x in shown), min(x[1] for x in shown))
+                hi = (min(max(x[2] for x in shown), _r1c1.MAX_ROWS - 1), min(max(x[3] for x in shown), _r1c1.MAX_COLS - 1))
+                if all(_r1c1.r1c1_to_a1(rel, r, c, wrap=False).count("#REF!") == base for r, c in (lo, hi, (lo[0], hi[1]), (hi[0], lo[1]))):
+                    try:
+                        _rq("range.set_moved", sheet=self._sheet, rects=[list(x) for x in shown], values=value, base=[a[0], a[1]], kind=kind,
+                            events=Application.EnableEvents, one_of_areas=True)
+                        return
+                    except FormulaError:
+                        pass  # (what Excel enters all the same: area by area below)
+                    except YcError as e:
+                        if e.Code != "E_UNSUPPORTED":  # an older YCGrid, or a formula it reads another way: below
+                            raise
             rects, texts = [], []  # written in one request, in the areas' order
-            for area in self._shown_areas():
+            for area in shown:
                 r1, c1 = min(area[2], _r1c1.MAX_ROWS - 1), min(area[3], _r1c1.MAX_COLS - 1)
                 top = _r1c1.r1c1_to_a1(rel, area[0], area[1], wrap=False)
                 if top.count("#REF!") == base and _r1c1.r1c1_to_a1(rel, r1, c1, wrap=False).count("#REF!") == base \
@@ -9651,10 +9681,19 @@ class Range:
         # through it, and changes nothing (measured 2026-11-28); Interior, WrapText and the other formats go ahead.
         # Locked over part of an array entered with Ctrl+Shift+Enter too (G3 of {=B2:B4*2} in G2:G4, rows 3:4), not
         # FormulaHidden, nor part of a dynamic array's spill (measured)
-        for a in self._areas:
-            if _rq("range.cuts_merge", sheet=self._sheet, rect=list(a), arrays=prop == "Locked"):
-                raise ApplicationDefinedError(f"{prop} method of Range class failed: the range holds part of a merged cell" if method else
-                                              f"Unable to set the {prop} property of the Range class: the range holds part of a merged cell")
+        if self._cuts_merge(arrays=prop == "Locked"):
+            raise ApplicationDefinedError(f"{prop} method of Range class failed: the range holds part of a merged cell" if method else
+                                          f"Unable to set the {prop} property of the Range class: the range holds part of a merged cell")
+
+    def _cuts_merge(self, **kw):
+        """Whether an area holds part of a merged cell (arrays: or of an array; merges=False: the arrays only)."""
+        if len(self._areas) > 16:  # (one request: the cells a filter shows of a long list are 120,000 areas)
+            try:
+                return _rq("range.cuts_merge_any", sheet=self._sheet, areas=[list(a) for a in self._areas], **kw)
+            except YcError as e:
+                if e.Code != "E_UNSUPPORTED":  # an older YCGrid: a request an area
+                    raise
+        return any(_rq("range.cuts_merge", sheet=self._sheet, rect=list(a), **kw) for a in self._areas)
 
     @property
     def FormulaHidden(self):  # noqa: N802
@@ -9834,6 +9873,15 @@ class Range:
         if len(areas) > 1 and (meets or all(self._shift_mode(a, Shift, False, first) in ("rows", "cols") for a in areas)):
             for a in areas:
                 _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False, first), check=True)
+        # the cells a filter shows of one block (SpecialCells(xlCellTypeVisible)), shifted up: one deletion of the block,
+        # which takes the rows shown. A request an area, each a shift of the cells under it, never ended over the
+        # 120,000 runs of a long list
+        if len(areas) > 16 and not meets and len({(a[1], a[3]) for a in areas}) == 1 and self.Worksheet._filtered() \
+                and all(self._shift_mode(a, Shift, False, first) in ("up", "up_auto") for a in areas):
+            box = (min(a[0] for a in areas), areas[0][1], max(a[2] for a in areas), areas[0][3])
+            if sorted(tuple(x) for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(box))) == sorted(tuple(a) for a in areas):
+                _rq("range.delete", sheet=self._sheet, rect=list(box), mode="up")
+                return
         # areas over the same rows of a filtered list, shifted up: one deletion of the rows it shows, as Excel 16 does
         # (measured 2026-11-28: B2:B4,D2:D4 with row 2 filtered out deletes rows 3 and 4 once; each area deleted them)
         if len(areas) > 1 and len({(a[0], a[2]) for a in areas}) == 1 and self.Worksheet.AutoFilterMode and all(self._shift_mode(a, Shift, False, first) not in ("rows", "cols", "left") for a in areas):
@@ -10382,9 +10430,8 @@ class Range:
         """Calculate the formulas of the range only, from the values the other cells show (Excel's Range.Calculate)."""
         # a range that holds part of an array entered with Ctrl+Shift+Enter raises (G3 or rows 2:3 of {=B2:B4*2} in
         # G2:G4); all of it, part of a dynamic array's spill or of a merged cell don't (Excel 16, measured 2026-12-09)
-        for a in self._areas:
-            if _rq("range.cuts_merge", sheet=self._sheet, rect=list(a), arrays=True, merges=False):
-                raise ApplicationDefinedError("Calculate method of Range class failed: the range holds part of an array")
+        if self._cuts_merge(arrays=True, merges=False):
+            raise ApplicationDefinedError("Calculate method of Range class failed: the range holds part of an array")
         for a in self._areas:
             _rq("calc.run", full=False, sheet=self._sheet, rect=list(a))
 

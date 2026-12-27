@@ -786,6 +786,94 @@ TEST_CASE("Without iteration a circular reference shows 0 and doesn't grow at ea
   CHECK(t.N("C1") == 2);
 }
 
+TEST_CASE("CurrentRegion asks the cells that are there: the same region as a walk cell by cell, and a sheet's width and height at once") {
+  // A region whose first row and last column are full is the sheet's width times its height: each row it grew by asked
+  // every cell of that row, 17 billion in all, and the frame that looks for a typed cell's list never ended (a table
+  // made over a sheet used to its last cell, a formula in its last column, then a cell typed under it)
+  const auto reference = [](const yc::model::Sheet& sh, uint32_t r, uint32_t c) {  // the region by its definition
+    Rect a = Rect::Cell(r, c);
+    std::vector<Rect> held;
+    for (const Rect& m : *sh.merges) {
+      if (!m.IsCell() && !sh.IsEmptyCell(m.r0, m.c0)) held.push_back(m);
+    }
+    const auto occupied = [&](int64_t rr, int64_t cc) {
+      if (rr < 0 || cc < 0 || rr >= sh.row_limit || cc >= sh.col_limit) return false;
+      if (!sh.IsEmptyCell(static_cast<uint32_t>(rr), static_cast<uint32_t>(cc))) return true;
+      return std::any_of(held.begin(), held.end(), [&](const Rect& m) { return m.Contains(static_cast<uint32_t>(rr), static_cast<uint32_t>(cc)); });
+    };
+    for (const Rect& m : held) {
+      if (m.Contains(r, c)) a = m;
+    }
+    for (bool grew = true; grew;) {
+      grew = false;
+      const int64_t r0 = int64_t{a.r0} - 1, r1 = int64_t{a.r1} + 1, c0 = int64_t{a.c0} - 1, c1 = int64_t{a.c1} + 1;
+      const auto row = [&](int64_t rr) {
+        for (int64_t cc = c0; cc <= c1; ++cc) {
+          if (occupied(rr, cc)) return true;
+        }
+        return false;
+      };
+      const auto col = [&](int64_t cc) {
+        for (int64_t rr = r0; rr <= r1; ++rr) {
+          if (occupied(rr, cc)) return true;
+        }
+        return false;
+      };
+      if (row(r0)) --a.r0, grew = true;
+      if (row(r1)) ++a.r1, grew = true;
+      if (col(c0)) --a.c0, grew = true;
+      if (col(c1)) ++a.c1, grew = true;
+    }
+    return a;
+  };
+  // random cells around the edges of the tiles (256 rows, 16 columns), values and formulas, merged cells with and
+  // without something in them
+  uint64_t seed = 20261227;
+  const auto next = [&](uint32_t n) {
+    seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+    return static_cast<uint32_t>((seed >> 33) % n);
+  };
+  for (int round = 0; round < 120; ++round) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const uint32_t r_base = 236 + next(8), c_base = 6 + next(8), rows = 20 + next(30), cols = 10 + next(30);
+    const uint32_t one_in = 2 + next(9);
+    for (uint32_t r = 0; r < rows; ++r) {
+      for (uint32_t c = 0; c < cols; ++c) {
+        if (next(one_in)) continue;
+        if (next(4) == 0) t.d.SetInput(sh, r_base + r, c_base + c, "=1+1");
+        else t.d.SetValue(sh, r_base + r, c_base + c, yc::core::Value::Number(r + c), yc::engine::kSrcPython);
+      }
+    }
+    for (uint32_t k = next(4); k > 0; --k) {
+      const uint32_t r = r_base + next(rows), c = c_base + next(cols);
+      t.d.Merge(sh, Rect{r, c, r + 1 + next(3), c + 1 + next(3)});
+      if (next(2)) t.d.SetValue(sh, r, c, yc::core::Value(), yc::engine::kSrcPython);  // (an empty merged cell is no data)
+    }
+    t.d.Recalc();
+    const auto& s = *t.d.S(sh);
+    for (int k = 0; k < 25; ++k) {
+      const uint32_t r = r_base + next(rows + 4) - 2, c = c_base + next(cols + 4) - 2;
+      const Rect want = reference(s, r, c), got = yc::engine::CurrentRegion(s, r, c);
+      if (!(got == want)) {
+        FAIL("round " << round << ": from " << r << "," << c << " the region is " << got.r0 << "," << got.c0 << ":" << got.r1 << "," << got.c1 << ", by its cells "
+                      << want.r0 << "," << want.c0 << ":" << want.r1 << "," << want.c1);
+      }
+    }
+  }
+  // a row across the sheet and a column down it: the region is the sheet, found in a moment
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t last_col = yc::core::kMaxCols - 1, last_row = 1048575;
+  std::vector<yc::core::Value> across(yc::core::kMaxCols, yc::core::Value::String("h")), down(last_row + 1, yc::core::Value::Number(1));
+  t.d.SetValues(sh, Rect{0, 0, 0, last_col}, across);
+  t.d.SetValues(sh, Rect{0, last_col, last_row, last_col}, down);
+  const auto t0 = std::chrono::steady_clock::now();
+  CHECK(yc::engine::CurrentRegion(*t.d.S(sh), 0, last_col) == Rect{0, 0, last_row, last_col});
+  CHECK(yc::engine::CurrentRegion(*t.d.S(sh), last_row, last_col) == Rect{0, 0, last_row, last_col});
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < yctest::TimeLimit(3.0));
+}
+
 TEST_CASE("CurrentRegion takes a merged cell that holds something whole (Excel 16, measured)") {
   // 2026-12-03, macro_diff seed 404: taken cell by cell, Sort from a merged cell cut the merges of its list in two
   struct Case {
