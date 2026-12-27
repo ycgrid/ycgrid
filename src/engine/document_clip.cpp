@@ -454,8 +454,90 @@ bool Document::SameFormatsAcross(uint32_t sheet, const std::vector<std::pair<Rec
   return true;
 }
 
+namespace {
+
+// ranges under each other in the same columns are one: a rule cut around the rows a filter shows, and given them back
+void JoinDown(std::vector<Rect>* ranges) {
+  auto& v = *ranges;
+  std::sort(v.begin(), v.end(), [](const Rect& a, const Rect& b) { return std::tie(a.c0, a.c1, a.r0) < std::tie(b.c0, b.c1, b.r0); });
+  size_t n = 0;
+  for (const Rect& x : v) {
+    if (n && v[n - 1].c0 == x.c0 && v[n - 1].c1 == x.c1 && x.r0 <= uint64_t{v[n - 1].r1} + 1) v[n - 1].r1 = std::max(v[n - 1].r1, x.r1);
+    else v[n++] = x;
+  }
+  v.resize(n);
+}
+
+// a tile's range beside or under the one before it makes that one longer
+void AddRange(std::vector<Rect>* ranges, Rect* before, const Rect& x) {
+  if (before && before->c0 == x.c0 && before->c1 == x.c1 && uint64_t{before->r1} + 1 == x.r0) before->r1 = x.r1;
+  else if (before && before->r0 == x.r0 && before->r1 == x.r1 && uint64_t{before->c1} + 1 == x.c0) before->c1 = x.c1;
+  else ranges->push_back(x);
+}
+
+}  // namespace
+
 void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t tile_r, uint32_t tile_c, const ClipData& clip, PasteMode mode,
                              bool transpose, bool skip_blanks, PasteOp op) {
+  // many tiles: the validation rules they bring are written once, after them (PastedValidations)
+  if (pasted_validations_ || uint64_t{tile_r} * tile_c <= 64) {
+    PasteEachTile(sheet, r, c, tile_r, tile_c, clip, mode, transpose, skip_blanks, op);
+    return;
+  }
+  PastedValidations pasted;
+  pasted.sheet = sheet;
+  struct Waiting {
+    PastedValidations*& slot;
+    ~Waiting() { slot = nullptr; }
+  } waiting{pasted_validations_};
+  pasted_validations_ = &pasted;
+  PasteEachTile(sheet, r, c, tile_r, tile_c, clip, mode, transpose, skip_blanks, op);
+  pasted_validations_ = nullptr;
+  if (!pasted.wholes.empty()) WritePastedValidations(sheet, pasted);
+}
+
+void Document::WritePastedValidations(uint32_t sheet, PastedValidations& pasted) {
+  ClearValidation(sheet, pasted.wholes);
+  for (size_t k = 0; k < pasted.first.size(); ++k) {
+    if (pasted.ranges[k].empty()) continue;
+    Sheet* s = M(sheet);
+    if (!s) return;
+    NoteTouched();
+    model::DvRule nr = std::move(pasted.first[k]);
+    const core::CellPos nb{pasted.ranges[k].front().r0, pasted.ranges[k].front().c0};
+    // the same rule as one already there grows that one (as a paste of one tile does)
+    auto& vs = s->validations.mut();
+    model::DvRule* same = nullptr;
+    for (auto it = vs.rbegin(); it != vs.rend() && !same; ++it) {
+      if (it->ranges.empty()) continue;
+      const core::CellPos eb{it->ranges.front().r0, it->ranges.front().c0};
+      std::vector<Rect> held = std::move(it->ranges);  // (compared without their ranges)
+      model::DvRule a = nr, b = *it;
+      it->ranges = std::move(held);
+      a.formula1 = MovedRuleFormula(a.formula1, nb, eb);
+      a.formula2 = MovedRuleFormula(a.formula2, nb, eb);
+      if (a == b) same = &*it;
+    }
+    if (!same) {
+      nr.ranges = std::move(pasted.ranges[k]);
+      vs.push_back(std::move(nr));
+      continue;
+    }
+    for (const Rect& x : pasted.ranges[k]) AddRange(&same->ranges, &same->ranges.back(), x);
+    // the rule the tiles were cut out of and given back to is the ranges it was (a range for every run a filter shows
+    // and one for each gap between them otherwise); its formulas follow its first cell
+    if (same->ranges.size() > 16) {
+      const core::CellPos was{same->ranges.front().r0, same->ranges.front().c0};
+      JoinDown(&same->ranges);
+      const core::CellPos now{same->ranges.front().r0, same->ranges.front().c0};
+      if (was.row != now.row || was.col != now.col) RebaseValidation(*same, was, now);
+    }
+  }
+  wb_.dirty = true;
+}
+
+void Document::PasteEachTile(uint32_t sheet, uint32_t r, uint32_t c, uint32_t tile_r, uint32_t tile_c, const ClipData& clip, PasteMode mode, bool transpose,
+                             bool skip_blanks, PasteOp op) {
   const Sheet* s = S(sheet);
   if (!clip.rows || !clip.cols || !tile_r || !tile_c || !s) return;
   // One copied cell under conditional formats, repeated: where a paste changes nothing in the rules (it carries none,
@@ -524,6 +606,19 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
     const Rect dst{r, c, r + tile_r - 1, static_cast<uint32_t>(std::min<uint64_t>(uint64_t{c} + uint64_t{cols} * tile_c, core::kMaxCols) - 1)};
     const std::vector<Rect> shown = FilterShownRuns(*s, {dst});
     if (shown.size() != 1 || !(shown[0] == dst)) {
+      // the conditional formats under the runs, where each row's paste would make them go: left as they are where
+      // every run holds the copy's rules already (a row pasted down its own list), else made to go for all the runs
+      // together, as for a fill over them (RunsRules). A paste a row cut the ranges the rows before had left
+      const bool all_like = mode == PasteMode::All || mode == PasteMode::NoBorders || mode == PasteMode::AllSourceTheme;
+      const bool make_way = (all_like || mode == PasteMode::Formats) && !sorting_lines_ && !keep_rules_ && !transpose &&
+                            (!clip.rules.empty() || !s->cond_formats->empty());
+      std::optional<RunsRules> rules;
+      if (make_way) {
+        const bool as_they_are = shown.size() > 16 && !clip.rules.empty() && std::all_of(shown.begin(), shown.end(), [&](const Rect& x) {
+          return RulesHoldAlready(sheet, clip, x.r0, c, x.r1 - x.r0 + 1, tile_c);
+        });
+        rules.emplace(*this, sheet, shown, /*lanes=*/false, /*formats_stay=*/as_they_are);
+      }
       std::unordered_map<uint32_t, uint32_t> made;
       auto* const was_rules = tile_rules_;
       if (!clip.rules.empty() && !tile_rules_) tile_rules_ = &made;
@@ -533,12 +628,22 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
         }
       }
       tile_rules_ = was_rules;
+      if (rules) rules->Done();
       return;
     }
   }
-  // many tiles of plain cells (a cell pasted on a whole column: a million) go as larger blocks of them, not a paste a tile
-  const bool plain = !clip.cut_down && !transpose && clip.merges.empty() && clip.rich.empty() && clip.links.empty() && clip.rules.empty() &&
-                     clip.arrays.empty() && clip.notes.empty() && clip.validations.empty();
+  // many tiles of plain cells (a cell pasted on a whole column: a million) go as larger blocks of them, not a paste a tile.
+  // One copied row's conditional formats and validation rules go down a block with its rows: under a tile a rule is
+  // the one above it moved a row, which a paste a tile joined to that one (a row of a list pasted over its 300,000
+  // rows took 4 s, each row's paste asking the rules)
+  const auto on_the_row = [](const std::vector<Rect>& ranges) {
+    return std::all_of(ranges.begin(), ranges.end(), [](const Rect& x) { return x.r0 == 0 && x.r1 == 0; });
+  };
+  const bool row_rules = clip.rows == 1 && rows == 1 &&
+                         std::all_of(clip.rules.begin(), clip.rules.end(), [&](const ClipData::Rule& x) { return on_the_row(x.rule.ranges); }) &&
+                         std::all_of(clip.validations.begin(), clip.validations.end(), [&](const ClipData::Validation& x) { return on_the_row(x.rule.ranges); });
+  const bool plain = !clip.cut_down && !transpose && clip.merges.empty() && clip.rich.empty() && clip.links.empty() && clip.arrays.empty() &&
+                     clip.notes.empty() && ((clip.rules.empty() && clip.validations.empty()) || row_rules);
   if (plain && uint64_t{tile_r} * tile_c > 256) {
     constexpr uint64_t kBlock = 65536;
     ClipData big = clip;
@@ -560,6 +665,15 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
           if (!one.look.empty()) out.look.insert(out.look.end(), one.look.begin() + static_cast<std::ptrdiff_t>(i) * one.cols, one.look.begin() + static_cast<std::ptrdiff_t>(i + 1) * one.cols);
         }
       }
+      // (a copied row's rules under each of the tiles: the first tile's ranges stay first, the formulas are theirs)
+      const auto across = [&](std::vector<Rect>& ranges) {
+        const size_t n = ranges.size();
+        for (uint32_t x = 1; x < k; ++x) {
+          for (size_t i = 0; i < n; ++i) ranges.push_back(Rect{ranges[i].r0, ranges[i].c0 + x * one.cols, ranges[i].r1, ranges[i].c1 + x * one.cols});
+        }
+      };
+      for (ClipData::Rule& cr : out.rules) across(cr.rule.ranges);
+      for (ClipData::Validation& cv : out.validations) across(cv.rule.ranges);
       return out;
     };
     big = widen(clip, tile_c);
@@ -571,16 +685,30 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
       if (!big.look.empty()) block.look.insert(block.look.end(), big.look.begin(), big.look.end());
     }
     block.rows = big.rows * down;
+    const auto rules_down = [](ClipData& b) {  // (the copied row's rules, over the block's rows)
+      for (ClipData::Rule& x : b.rules) {
+        for (Rect& a : x.rule.ranges) a.r1 = b.rows - 1;
+      }
+      for (ClipData::Validation& x : b.validations) {
+        for (Rect& a : x.rule.ranges) a.r1 = b.rows - 1;
+      }
+    };
+    rules_down(block);
     const bool was = syncing_tables_;
     syncing_tables_ = true;
+    std::unordered_map<uint32_t, uint32_t> made;  // (the blocks' rules are one rule, as the tiles' were)
+    auto* const was_rules = tile_rules_;
+    if (!block.rules.empty() && !tile_rules_) tile_rules_ = &made;
     uint32_t done = 0;
     for (; done + down <= tile_r; done += down) Paste(sheet, r + done * rows, c, block, mode, transpose, skip_blanks, op);
     if (done < tile_r) {
       block.rows = big.rows * (tile_r - done);
       block.cells.resize(static_cast<size_t>(block.rows) * block.cols);
       if (!block.look.empty()) block.look.resize(block.cells.size());
+      rules_down(block);
       Paste(sheet, r + done * rows, c, block, mode, transpose, skip_blanks, op);
     }
+    tile_rules_ = was_rules;
     syncing_tables_ = was;
     if (!was) SyncTableHeaders(sheet);
     return;
@@ -693,6 +821,34 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
     wb_.dirty = true;
   };
   auto paste_validation = [&] {
+    if (pasted_validations_ && pasted_validations_->sheet == sheet) {  // one of many tiles: written after the last (PasteRepeated)
+      PastedValidations& p = *pasted_validations_;
+      AddRange(&p.wholes, p.wholes.empty() ? nullptr : &p.wholes.back(), whole);
+      if (p.first.size() < clip.validations.size()) {
+        p.first.resize(clip.validations.size());
+        p.ranges.resize(clip.validations.size());
+      }
+      for (size_t k = 0; k < clip.validations.size(); ++k) {
+        const ClipData::Validation& cv = clip.validations[k];
+        std::vector<Rect>& to = p.ranges[k];
+        const size_t before = to.size(), n = cv.rule.ranges.size();
+        for (size_t i = 0; i < n; ++i) {
+          const Rect& x = cv.rule.ranges[i];
+          const Rect placed = transpose ? Rect{r + x.c0, c + x.r0, r + x.c1, c + x.r1} : Rect{x.r0 + r, x.c0 + c, x.r1 + r, x.c1 + c};
+          AddRange(&to, before >= n ? &to[before - n + i] : nullptr, placed);  // (the same range of the tile before)
+        }
+        if (before || to.empty()) continue;
+        model::DvRule nr = cv.rule;
+        nr.ranges.clear();
+        if (!transpose) {
+          const core::CellPos nb{to.front().r0, to.front().c0};
+          nr.formula1 = moved(nr.formula1, cv.base, nb);
+          nr.formula2 = moved(nr.formula2, cv.base, nb);
+        }
+        p.first[k] = std::move(nr);
+      }
+      return;
+    }
     ClearValidation(sheet, whole);
     if (clip.validations.empty()) return;
     NoteTouched();

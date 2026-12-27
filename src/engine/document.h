@@ -1796,6 +1796,19 @@ class Document : public formula::SheetResolver {
   bool rules_cleared_ = false;   // ClearAreas took the rules of all its areas out already
   bool cf_made_way_ = false;     // RunsRules took the conditional formats under all the pastes out: each only adds the copy's
   std::vector<ValidationFill>* validation_fills_ = nullptr;  // RunsRules: what FillValidations is asked waits here
+  // PasteRepeated: the validation rules its tiles bring wait here and are written once for all of them. A clear and a
+  // rule a tile cut every rule's ranges around each tile: a row pasted over the rows a filter shows of 300,000 never
+  // ended, and over all of them took 4 s
+  struct PastedValidations {
+    uint32_t sheet = 0;
+    std::vector<Rect> wholes;               // the cells of every tile
+    std::vector<model::DvRule> first;       // each copied rule as its first tile places it, its formulas for that cell
+    std::vector<std::vector<Rect>> ranges;  // and its ranges under all the tiles
+  };
+  PastedValidations* pasted_validations_ = nullptr;
+  void WritePastedValidations(uint32_t sheet, PastedValidations& pasted);
+  void PasteEachTile(uint32_t sheet, uint32_t r, uint32_t c, uint32_t tile_r, uint32_t tile_c, const ClipData& clip, PasteMode mode, bool transpose,
+                     bool skip_blanks, PasteOp op);
   bool copy_without_rules_ = false;  // RunsRules (lanes): a copy takes no conditional formats, Done writes them
   // a rule's formula written for one first cell, written for another (relative references move with it)
   std::string MovedRuleFormula(const std::string& f, core::CellPos from, core::CellPos to) const;

@@ -112,6 +112,9 @@ class Run:
         self.step("fill down", lambda: self.inp(f"g:G2:G{last}|k:c-D"))
         self.step("fill a formula", lambda: self.inp(f"g:G2:G{last}|t:=D2+1|k:c-Enter"))
         self.step("paste a cell over a column", lambda: self.inp(f"g:D2|k:c-C|g:D2:D{last}|k:c-V|w:2|k:Escape"))
+        # (beside a count and a balance for each row every column it changes is calculated again: macro_speed times the
+        # paste alone)
+        self.step("paste a row over the list", lambda: self.inp(f"g:A2:G2|k:c-C|g:A3:G{last}|k:c-V|w:2|k:Escape"), limit=max(8, self.a.limit))
         if filtered:  # (beside it: a table is asked whether it grows, once for all the runs the filter leaves)
             self.step("a formula beside it with Ctrl+Enter", lambda: self.inp(f"g:H2:H{last}|t:=D2*2|k:c-Enter"))
         self.step("sort", lambda: self.inp("g:E3|x:SortAscending"), limit=max(5, self.a.limit))

@@ -117,6 +117,7 @@ def calls(n):
         ("FillDown", lambda w, X: (setattr(w.Range("H2"), "Formula", "=D2+1"), w.Range(f"H2:H{last}").FillDown()), False),
         ("AutoFill", lambda w, X: (setattr(w.Range("H2"), "Formula", "=D2+1"), w.Range("H2").AutoFill(w.Range(f"H2:H{last}"))), False),
         ("Copy to a range beside", lambda w, X: w.Range(f"F2:F{last}").Copy(w.Range("J2")), False),
+        ("a row copied over the list", lambda w, X: w.Range("A2:G2").Copy(w.Range(f"A3:G{last}")), False),
         ("Copy, PasteSpecial values", paste_values, False),
         ("Copy to a new sheet", copy_out, False),
         ("Replace", lambda w, X: w.Range(f"B2:B{last}").Replace("S3", "Z3"), False),

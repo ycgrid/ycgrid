@@ -588,6 +588,40 @@ class LongListTest(unittest.TestCase):
         self.assertLess(time.perf_counter() - t, 8.0)
         self.assertLessEqual(sum(ws.Cells.FormatConditions(k).AppliesTo.Areas.Count for k in range(1, ws.Cells.FormatConditions.Count + 1)), 4)
 
+    def test_a_row_pasted_over_its_list_with_rules_and_over_the_rows_a_filter_shows(self):
+        # a paste a row: each made the validation rules go under its row and took them in again, and asked the
+        # conditional formats. A row of a list with a conditional format and a validation rule pasted over its 300,000
+        # rows took 4 s; over the rows a filter shows of them it never ended (the rules were left a range for every
+        # run of rows, which every later row's paste walked)
+        from yc import excel
+
+        n, ws = 100000, self.ws
+        side = lambda i: ("Buy", "Sell")[i % 5 in (2, 4)]  # noqa: E731
+        ws.Range(f"A1:D{n + 1}").Value = [["Id", "Side", "Qty", "Px"]] + [[i, side(i), i % 50, 1.5 + i % 9] for i in range(n)]
+        ws.Range(f"A2:D{n + 1}").FormatConditions.Add(excel.xlExpression, Formula1="=$C2>40").Interior.Color = 255
+        ws.Range(f"B2:B{n + 1}").Validation.Add(excel.xlValidateList, excel.xlValidAlertStop, excel.xlBetween, "Buy,Sell")
+        rules = ws.Cells.FormatConditions
+        t = time.perf_counter()
+        self.keys(f"g:B2:D2|k:c-C|g:B3:D{n + 1}|k:c-V|w:3|k:Escape|w:2")  # every row
+        self.assertEqual(ws.Range(f"C{n + 1}").Value2, 0)
+        self.assertLess(time.perf_counter() - t, 5.0)
+        self.assertEqual((rules.Count, rules(1).AppliesTo.Address, rules(1).Formula1), (1, f"$A$2:$D${n + 1}", "=$C2>40"))
+        self.assertEqual(ws.Range(f"B{n + 1}").Validation.Type, excel.xlValidateList)
+        self.keys("k:c-Z|w:3")
+        self.assertEqual(ws.Range(f"C{n + 1}").Value2, (n - 1) % 50)
+        ws.Range(f"A1:D{n + 1}").AutoFilter(2, "Buy")
+        t = time.perf_counter()
+        self.keys(f"g:B2:D2|k:c-C|g:B3:D{n + 1}|k:c-V|w:3|k:Escape|w:2")  # the rows the filter shows
+        ws.Range("A1").Value2
+        self.assertLess(time.perf_counter() - t, 6.0)
+        buy = next(i for i in range(500, n) if side(i) == "Buy") + 2
+        sell = next(i for i in range(500, n) if side(i) != "Buy") + 2
+        self.assertEqual((ws.Range(f"C{buy}").Value2, ws.Range(f"C{sell}").Value2), (0, (sell - 2) % 50))
+        self.assertEqual((rules.Count, rules(1).AppliesTo.Address), (1, f"$A$2:$D${n + 1}"))
+        self.assertEqual((ws.Range(f"B{buy}").Validation.Type, ws.Range(f"B{sell}").Validation.Type), (excel.xlValidateList, excel.xlValidateList))
+        self.keys("k:c-Z|w:3")
+        self.assertEqual(ws.Range(f"C{buy}").Value2, (buy - 2) % 50)
+
     def test_a_conditional_format_reads_the_same_cells_after_a_clear_and_takes_a_filters_rows(self):
         # the rule's formulas are written for its first cell: =$B2>5 over A2:B10 stayed =$B2>5 over A4:B10 once A2:B3
         # had made way, so row 4 read row 2 and the rows that were red weren't
