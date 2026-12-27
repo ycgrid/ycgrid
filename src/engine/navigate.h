@@ -67,6 +67,23 @@ bool Has3DRef(std::string_view formula_text, const formula::SheetResolver* sheet
 bool UsedArea(const model::Sheet& s, core::Rect* out, bool records = true);
 // Ctrl+End: bottom-right corner of the used range (the keys' doesn't shrink until the workbook is saved, as Excel's)
 core::CellPos LastCell(const model::Sheet& s);
+// Whether a cell is in one of many areas: the runs of rows a filter shows are 120,000 for a list of 300,000 rows, and
+// asking each of them for every cell is the square of that. The areas are taken by their first rows, with how far down
+// those up to each one reach: a cell asks the few that can hold its row. The areas outlive the lookup.
+class AreaLookup {
+ public:
+  AreaLookup() = default;
+  explicit AreaLookup(const std::vector<core::Rect>& areas);
+  bool Contains(uint32_t r, uint32_t c) const;
+  bool Holds(const core::Rect& cells) const;  // one of the areas holds all of them
+  bool Meets(const core::Rect& cells) const;  // one of the areas holds some of them
+
+ private:
+  const std::vector<core::Rect>* areas_ = nullptr;
+  std::vector<uint32_t> by_row_;  // the areas by their first rows; empty when they are few, or come in that order
+  std::vector<uint32_t> reach_;   // the last row the areas up to each one hold; empty when they are few
+};
+
 // A range cut to the used range for work on its cells (whole rows and columns copied, charted, filled). Sheet::used
 // only grows and keeps what Excel's last cell keeps, so a cell typed in XFD3 by mistake and cleared leaves every whole
 // row 16,384 cells wide: where the cut leaves more than 100,000 cells and the tiles in it could hold a quarter of them

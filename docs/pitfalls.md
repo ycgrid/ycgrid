@@ -23,6 +23,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - A limit on an operation's size counts the cells it writes, not the cells it copies (`AutoFill`: one row copied, 17
   billion cells written). A command over many selected lines makes one call for a run of them, not one a line: each
   structural call moves the cells under it and builds again what reads the sheet (`TableInsertRows`).
+- A list people keep has a conditional format, a validation rule and a filter at once. What makes way in a rule's
+  ranges does it for all its areas in one pass (`ClearAreas`, `RunsRules`), and asks many ranges through `AreaLookup`.
 - What runs every frame stays linear and small: draw only what is on screen, keep statistics across snapshots
   (`KeepStatsFrom`), thin a chart to its pixels (`LinePixels`, `PointPixels`), drop collinear points of a filled polygon
   (one whose points all lie on a line is its two ends: ImGui looks through it for a triangle without end). A lambda

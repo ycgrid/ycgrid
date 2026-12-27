@@ -152,31 +152,9 @@ std::vector<std::pair<uint32_t, int32_t>> RowsToFit(AppState& s, uint32_t sheet,
   // grows them (Excel 16, measured by keys 2026-12-13: x, Alt+Enter, y typed into an unlocked cell)
   if (!sh || (sh->protection->on && !sh->protection->format_rows && !entry)) return out;
   const model::StyleTable& styles = *s.snap->wb.styles;
-  // (many areas, the rows a filter shows of a long list: by their first rows, and how far down the areas up to each
-  // reach. Every area asked for every cell measured was a second of a frame with 120,000 of them)
-  std::vector<uint32_t> by_row;
-  std::vector<uint32_t> reach;
-  if (areas.size() > 16) {
-    by_row.resize(areas.size());
-    for (uint32_t i = 0; i < by_row.size(); ++i) by_row[i] = i;
-    std::sort(by_row.begin(), by_row.end(), [&](uint32_t a, uint32_t b) { return areas[a].r0 < areas[b].r0; });
-    reach.resize(areas.size());
-    uint32_t deepest = 0;
-    for (size_t k = 0; k < by_row.size(); ++k) reach[k] = deepest = std::max(deepest, areas[by_row[k]].r1);
-  }
-  auto in_areas = [&](uint32_t r, uint32_t c) {
-    if (by_row.empty()) {
-      for (const Rect& a : areas) {
-        if (a.Contains(r, c)) return true;
-      }
-      return false;
-    }
-    size_t k = static_cast<size_t>(std::upper_bound(by_row.begin(), by_row.end(), r, [&](uint32_t row, uint32_t i) { return row < areas[i].r0; }) - by_row.begin());
-    while (k-- > 0 && reach[k] >= r) {
-      if (areas[by_row[k]].Contains(r, c)) return true;
-    }
-    return false;
-  };
+  // (every area asked for every cell measured was a second of a frame with the 120,000 areas a filter shows of a list)
+  const engine::AreaLookup lookup(areas);
+  auto in_areas = [&](uint32_t r, uint32_t c) { return lookup.Contains(r, c); };
   int cells = 0;  // cells measured: a big selection stops early (the rows done so far still fit)
   // the columns' styles by style, a few columns each (one of them empty in a row is enough to measure the style there)
   std::vector<std::pair<uint32_t, std::vector<uint32_t>>> col_groups;
@@ -2548,11 +2526,7 @@ void ClearSelection(AppState& s, int what) {
         for (const Rect& a : selected) d.ClearTablesIn(g, a);  // a whole table cleared goes away (Excel)
       }
       if (has_first) d.ClearFilterIn(g, first_area);
-      for (const Rect& a : areas) {
-        if (what == 0) d.ClearContents(g, a);
-        else if (what == 1) d.ClearFormats(g, a);
-        else d.ClearAll(g, a, engine::kSrcUser, /*everything=*/true);
-      }
+      d.ClearAreas(g, areas, what);
     }
     for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
   });
@@ -4177,7 +4151,18 @@ void FillSelection(AppState& s, int dir) {
       // a filtered list: each run of rows it shows filled on its own, the hidden rows left; one column over two runs nothing
       // (Excel 16, measured through ExecuteMso 2026-12-01); the hidden rows were written over
       if (a.c0 < a.c1 || runs.size() == 1) {
+        // (the cells filled: their conditional formats stay where each run is under its source's already, else they
+        // make way together)
+        std::vector<Rect> dest;
+        std::vector<std::pair<Rect, Rect>> pairs;
+        const uint32_t from = a.c0 == a.c1 ? std::min(a.c1 + 1, core::kMaxCols - 1) : a.c1;
+        for (const Rect& r : runs) {
+          dest.push_back(Rect{r.r0, a.c0, r.r1, a.c0 == a.c1 ? a.c0 : a.c1 - 1});
+          pairs.emplace_back(Rect{r.r0, from, r.r1, from}, dest.back());
+        }
+        Document::RunsRules rules(d, sheet, dest, /*lanes=*/true, /*formats_stay=*/dest.size() > 16 && d.SameFormatsAcross(sheet, pairs));
         for (const Rect& r : runs) d.FillEdge(sheet, Rect{r.r0, r.c0, r.r1, a.c0 == a.c1 ? std::min(a.c1 + 1, core::kMaxCols - 1) : r.c1}, dir);
+        rules.Done();
       }
     } else if (dir == 3 && a.c0 == a.c1 && a.c1 + 1 < core::kMaxCols) {
       if (!d.CutsMerge(sheet, Rect{a.r0, a.c0, a.r1, a.c1 + 1})) d.FillEdge(sheet, Rect{a.r0, a.c0, a.r1, a.c1 + 1}, dir);

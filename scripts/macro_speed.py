@@ -187,6 +187,9 @@ class Run:
         if table:
             w.ListObjects.Add(1, w.Range(f"A1:G{n + 1}"), None, 1)
         w.Range(f"F2:F{n + 1}").Formula = "=[@Qty]*[@Price]" if table else "=D2*E2"
+        # (a conditional format and a list validation, as the lists people keep have)
+        w.Range(f"A2:G{n + 1}").FormatConditions.Add(X.xlExpression, Formula1="=$D2>40").Interior.Color = 255
+        w.Range(f"C2:C{n + 1}").Validation.Add(X.xlValidateList, X.xlValidAlertStop, X.xlBetween, "Buy,Sell")
         if state.startswith("filtered"):
             w.Range(f"A1:G{n + 1}").AutoFilter(3, "Buy")
         self.w = w

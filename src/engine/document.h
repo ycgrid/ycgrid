@@ -899,6 +899,48 @@ class Document : public formula::SheetResolver {
   bool UpdateCondFormat(uint32_t sheet, uint32_t id, const std::function<void(model::CfRule&)>& fn);
   bool DeleteCondFormat(uint32_t sheet, uint32_t id);
   void ClearCondFormats(uint32_t sheet, const Rect& area);  // subtract area from the rules' ranges; rules that become empty are deleted
+  // ... many areas in one pass over the rules' ranges: each area's own pass cut the ranges the others had left, the
+  // square of the runs a filter shows
+  void ClearCondFormats(uint32_t sheet, const std::vector<Rect>& areas);
+  void ClearValidation(uint32_t sheet, const std::vector<Rect>& areas);
+  // A fill over many runs of rows (the rows a filter shows), a paste for each run: in its scope the conditional formats
+  // under all of dest make way together, and the rule each copied rule joins is found at the first paste. Each paste
+  // made way on its own, cutting the ranges the others had left: Ctrl+D over a filtered list of 300,000 rows with a
+  // conditional format never ended. Nothing where a paste may be refused on its own (protection, arrays, a report).
+  // The validation rules a fill carries wait in the scope too, and Done writes them for all the runs in one pass (a
+  // fill a run cleared its cells out of the rules and looked its source up in them, each time through every range).
+  struct ValidationFill {
+    Rect src, target;
+    bool vertical = false, reverse = false;
+  };
+  class RunsRules {
+   public:
+    // lanes: each run is filled along its rows from one column (FillEdge), so the conditional formats go as the
+    // validation rules do, written at Done: the rule a row's source cell is under takes the cells filled in that row. A
+    // copy of the source for each run took every range of a rule the runs before had cut
+    // formats_stay: the conditional formats under dest are the fill's own already and are left alone (the validation
+    // rules still wait for Done)
+    RunsRules(Document& d, uint32_t sheet, const std::vector<Rect>& dest, bool lanes = false, bool formats_stay = false);
+    ~RunsRules();
+    RunsRules(const RunsRules&) = delete;
+    RunsRules& operator=(const RunsRules&) = delete;
+    void Done();  // the fills are made: their validation rules
+
+   private:
+    Document& d_;
+    uint32_t sheet_ = 0;
+    bool on_ = false, waits_ = false, lanes_ = false, stay_ = false, kept_before_ = false;
+    std::unordered_map<uint32_t, uint32_t> made_;
+    std::vector<ValidationFill> fills_;
+  };
+  // the cells of each dest are under the conditional formats their src is under, whole, and under no other: a fill
+  // from src over dest leaves the rules as they are (asked before the fills over the runs a filter shows: made to go
+  // and taken in again for each run, a rule filled across its own list was left a range for every run)
+  bool SameFormatsAcross(uint32_t sheet, const std::vector<std::pair<Rect, Rect>>& src_dest) const;
+  void FillValidationsMany(uint32_t sheet, const std::vector<ValidationFill>& fills);
+  void FillCondFormatsMany(uint32_t sheet, const std::vector<ValidationFill>& fills);
+  // Clear Contents (what 0), Clear Formats (1) or Clear All (2) over each of the areas, their rules made to go together
+  void ClearAreas(uint32_t sheet, const std::vector<Rect>& areas, int what, uint8_t src = kSrcUser);
   // every rule of the sheet at once, in priority order (the Rules Manager's OK / Apply); id 0 gets a new id
   void SetCondFormats(uint32_t sheet, std::vector<model::CfRule> rules);
   void SetValidation(uint32_t sheet, const Rect& area, const model::DvRule& rule);  // replaces the old rules inside area
@@ -1751,6 +1793,10 @@ class Document : public formula::SheetResolver {
   bool block_too_large_ = false;
   bool merges_cleared_ = false;  // PasteRepeated took the merged areas under all its tiles out already
   bool keep_rules_ = false;      // ... and found the conditional formats under them the copy's own: each tile leaves them
+  bool rules_cleared_ = false;   // ClearAreas took the rules of all its areas out already
+  bool cf_made_way_ = false;     // RunsRules took the conditional formats under all the pastes out: each only adds the copy's
+  std::vector<ValidationFill>* validation_fills_ = nullptr;  // RunsRules: what FillValidations is asked waits here
+  bool copy_without_rules_ = false;  // RunsRules (lanes): a copy takes no conditional formats, Done writes them
   // a rule's formula written for one first cell, written for another (relative references move with it)
   std::string MovedRuleFormula(const std::string& f, core::CellPos from, core::CellPos to) const;
   // one copied cell's conditional formats hold every cell of its tiles from (r, c) already, each as the copy would

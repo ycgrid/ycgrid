@@ -644,21 +644,95 @@ void Document::SetCondFormats(uint32_t sheet, std::vector<model::CfRule> rules) 
   wb_.dirty = true;
 }
 
-void Document::ClearCondFormats(uint32_t sheet, const Rect& area) {
-  if (RefuseReadOnly(sheet)) return;
+namespace {
+
+// ranges without the cells of areas. A few areas: each taken out of every range in turn. Many (the runs of rows a filter
+// shows): the areas by their first rows, and for each range the areas that meet its rows, the pieces an area leaves
+// above it done with: the pieces of a range stay a handful where a pass an area walked every piece the others had left
+std::vector<Rect> WithoutAreas(const std::vector<Rect>& ranges, const std::vector<Rect>& areas) {
+  std::vector<Rect> out;
+  if (areas.size() <= 16) {
+    out = ranges;
+    for (const Rect& a : areas) {
+      std::vector<Rect> next;
+      for (const Rect& x : out) {
+        for (const Rect& y : SubtractRect(x, a)) next.push_back(y);
+      }
+      out = std::move(next);
+    }
+    return out;
+  }
+  std::vector<Rect> sorted = areas;
+  std::sort(sorted.begin(), sorted.end(), [](const Rect& a, const Rect& b) { return a.r0 < b.r0; });
+  std::vector<uint32_t> reach(sorted.size());  // the last row the areas up to each one hold
+  uint32_t deepest = 0;
+  for (size_t k = 0; k < sorted.size(); ++k) reach[k] = deepest = std::max(deepest, sorted[k].r1);
+  std::vector<Rect> open, next;
+  for (const Rect& x : ranges) {
+    open.assign(1, x);
+    for (size_t k = static_cast<size_t>(std::lower_bound(reach.begin(), reach.end(), x.r0) - reach.begin()); k < sorted.size() && sorted[k].r0 <= x.r1; ++k) {
+      const Rect& a = sorted[k];
+      next.clear();
+      for (const Rect& piece : open) {
+        if (piece.r1 < a.r0) {
+          out.push_back(piece);  // (no later area reaches up to it)
+        } else {
+          for (const Rect& y : SubtractRect(piece, a)) next.push_back(y);
+        }
+      }
+      open.swap(next);
+    }
+    out.insert(out.end(), open.begin(), open.end());
+  }
+  return out;
+}
+
+}  // namespace
+
+void Document::ClearCondFormats(uint32_t sheet, const Rect& area) { ClearCondFormats(sheet, std::vector<Rect>{area}); }
+
+void Document::ClearCondFormats(uint32_t sheet, const std::vector<Rect>& areas) {
+  if (rules_cleared_ || areas.empty() || RefuseReadOnly(sheet)) return;
   Sheet* s = M(sheet);
   if (!s || s->cond_formats->empty()) return;
   NoteTouched();
   auto& v = s->cond_formats.mut();
   for (auto& r : v) {
-    std::vector<Rect> next;
-    for (const Rect& x : r.ranges) {
-      for (const Rect& y : SubtractRect(x, area)) next.push_back(y);
+    std::vector<Rect> next = WithoutAreas(r.ranges, areas);
+    // the rule's formulas are written for its first cell: a new first cell gets them rewritten for it, so the cells left
+    // read what they read, as a validation rule's (below). =$B2>5 over A2:B10 with the formats of A2:B3 cleared stayed
+    // =$B2>5 over A4:B10: row 4 read row 2, and rows that were red weren't
+    if (!r.ranges.empty() && !next.empty() && (next.front().r0 != r.ranges.front().r0 || next.front().c0 != r.ranges.front().c0)) {
+      const core::CellPos from{r.ranges.front().r0, r.ranges.front().c0}, to{next.front().r0, next.front().c0};
+      model::ForEachCfRefText(r, [&](std::string& text) { text = MovedRuleFormula(text, from, to); });
     }
     r.ranges = std::move(next);
   }
   v.erase(std::remove_if(v.begin(), v.end(), [](const model::CfRule& r) { return r.ranges.empty(); }), v.end());
   wb_.dirty = true;
+}
+
+void Document::ClearAreas(uint32_t sheet, const std::vector<Rect>& areas, int what, uint8_t src) {
+  // the rules of every area first, together, where no area can be refused on its own (a protected sheet, a PivotTable
+  // report or an array a part of which an area holds): Clear Formats over the rows a filter shows of a 300,000-row
+  // list with a conditional format never ended
+  const Sheet* s = S(sheet);
+  const bool together = what != 0 && areas.size() > 16 && s && !ProtectionApplies(sheet) && s->pivots->empty() &&
+                        std::none_of(s->spills->begin(), s->spills->end(), [](const auto& x) { return x.second.cse; });
+  struct Cleared {  // (put back whatever a clear throws: left on, no rule would ever be cleared again)
+    bool& on;
+    ~Cleared() { on = false; }
+  } cleared{rules_cleared_};
+  if (together) {
+    ClearCondFormats(sheet, areas);
+    if (what == 2) ClearValidation(sheet, areas);
+    rules_cleared_ = true;
+  }
+  for (const Rect& a : areas) {
+    if (what == 0) ClearContents(sheet, a, src);
+    else if (what == 1) ClearFormats(sheet, a);
+    else ClearAll(sheet, a, src, /*everything=*/true);
+  }
 }
 
 // ---- Data validation ----
@@ -684,68 +758,180 @@ void Document::SetValidation(uint32_t sheet, const Rect& area, const model::DvRu
 // rule's first cell), and the lanes that take it join. src: the source lines; target: the cells filled, beyond src
 // along the fill (reverse: up or left); n source cells a lane.
 void Document::FillValidations(uint32_t sheet, const Rect& src_in, const Rect& target_in, bool vertical, bool reverse) {
-  const Sheet* s0 = S(sheet);
-  if (!s0 || s0->validations->empty()) return;
-  // whole columns (rows) end at the sheet's last row (column): the end marker made 2^32 lanes, which wrapped to 0, and
-  // B:B filled right to D took no validation (Excel 16 repeats it, measured 2026-11-29 by excel_diff's rules state)
-  Rect src = src_in, target = target_in;
-  for (Rect* x : {&src, &target}) {
-    x->r1 = std::min(x->r1, s0->row_limit - 1);
-    x->c1 = std::min<uint32_t>(x->c1, core::kMaxCols - 1);
+  if (validation_fills_) {  // (a fill over many runs: written for all of them at its end, RunsRules)
+    validation_fills_->push_back(ValidationFill{src_in, target_in, vertical, reverse});
+    return;
   }
-  if (target.r0 > target.r1 || target.c0 > target.c1 || src.r0 > src.r1 || src.c0 > src.c1) return;
-  ClearValidation(sheet, target);
+  FillValidationsMany(sheet, {ValidationFill{src_in, target_in, vertical, reverse}});
+}
+
+void Document::FillCondFormatsMany(uint32_t sheet, const std::vector<ValidationFill>& fills_in) {
+  // every filled cell takes the rules of the source cell it repeats: the rule grows by it, its formulas being written
+  // for each cell from the rule's first (the cells have made way already, RunsRules)
   Sheet* s = M(sheet);
-  if (!s || s->validations->empty()) return;
-  const uint32_t n = vertical ? static_cast<uint32_t>(src.Rows()) : static_cast<uint32_t>(src.Cols());
-  const uint32_t lanes = vertical ? static_cast<uint32_t>(src.Cols()) : static_cast<uint32_t>(src.Rows());
-  const auto& rules = *s->validations;
-  auto rule_at = [&](uint32_t r, uint32_t c) -> int {
-    for (size_t i = 0; i < rules.size(); ++i) {
-      for (const Rect& x : rules[i].ranges) {
-        if (x.Contains(r, c)) return static_cast<int>(i);
-      }
-    }
-    return -1;
-  };
-  // the span of the target a lane covers, along the fill
-  const uint32_t t0 = vertical ? target.r0 : target.c0, t1 = vertical ? target.r1 : target.c1;
+  if (!s || s->cond_formats->empty()) return;
+  const auto& rules = *s->cond_formats;
+  std::vector<AreaLookup> where;
+  where.reserve(rules.size());
+  for (const model::CfRule& r : rules) where.emplace_back(r.ranges);
   std::vector<std::vector<Rect>> grown(rules.size());
-  uint64_t cells = 0;
-  for (uint32_t l = 0; l < lanes; ++l) {
-    std::vector<int> ri(n);
-    bool one = true;
-    for (uint32_t k = 0; k < n; ++k) {
-      ri[k] = vertical ? rule_at(src.r0 + k, src.c0 + l) : rule_at(src.r0 + l, src.c0 + k);
-      one = one && ri[k] == ri[0];
+  bool vertical = false;
+  for (ValidationFill f : fills_in) {
+    for (Rect* x : {&f.src, &f.target}) {
+      x->r1 = std::min(x->r1, s->row_limit - 1);
+      x->c1 = std::min<uint32_t>(x->c1, core::kMaxCols - 1);
     }
-    auto lane_rect = [&](uint32_t a, uint32_t b) {
-      return vertical ? Rect{a, src.c0 + l, b, src.c0 + l} : Rect{src.r0 + l, a, src.r0 + l, b};
-    };
-    if (one) {  // the whole lane takes one rule (one source cell, or a source all under the same rule)
-      if (ri[0] >= 0) grown[static_cast<size_t>(ri[0])].push_back(lane_rect(t0, t1));
-      continue;
-    }
-    // a pattern: each cell the rule of the source cell it repeats, counted from the source outward
-    for (uint32_t p = t0; p <= t1 && cells < 1'000'000; ++p) {
-      const uint32_t t = reverse ? t1 - p : p - t0;
-      const uint32_t k = reverse ? (n - 1) - (t % n) : t % n;
-      if (ri[k] < 0) continue;
-      auto& v = grown[static_cast<size_t>(ri[k])];
-      const Rect cell = lane_rect(p, p);
-      Rect* last = v.empty() ? nullptr : &v.back();
-      if (last && (vertical ? (last->c0 == cell.c0 && uint64_t{last->r1} + 1 == cell.r0) : (last->r0 == cell.r0 && uint64_t{last->c1} + 1 == cell.c0))) {
-        if (vertical) last->r1 = cell.r1;
-        else last->c1 = cell.c1;
-      } else {
-        v.push_back(cell);
-        ++cells;
+    if (f.target.r0 > f.target.r1 || f.target.c0 > f.target.c1 || f.src.r0 > f.src.r1 || f.src.c0 > f.src.c1) continue;
+    vertical = f.vertical;
+    const uint32_t n = vertical ? static_cast<uint32_t>(f.src.Rows()) : static_cast<uint32_t>(f.src.Cols());
+    const uint32_t lanes = vertical ? static_cast<uint32_t>(f.src.Cols()) : static_cast<uint32_t>(f.src.Rows());
+    const uint32_t t0 = vertical ? f.target.r0 : f.target.c0, t1 = vertical ? f.target.r1 : f.target.c1;
+    for (uint32_t l = 0; l < lanes; ++l) {
+      for (uint32_t p = t0; p <= t1; ++p) {
+        const uint32_t t = f.reverse ? t1 - p : p - t0;
+        const uint32_t k = f.reverse ? (n - 1) - (t % n) : t % n;
+        const uint32_t sr = vertical ? f.src.r0 + k : f.src.r0 + l, sc = vertical ? f.src.c0 + l : f.src.c0 + k;
+        const Rect cell = vertical ? Rect{p, f.src.c0 + l, p, f.src.c0 + l} : Rect{f.src.r0 + l, p, f.src.r0 + l, p};
+        for (size_t i = 0; i < where.size(); ++i) {
+          if (!where[i].Contains(sr, sc)) continue;
+          auto& v = grown[i];
+          Rect* last = v.empty() ? nullptr : &v.back();
+          if (last && vertical && last->c0 == cell.c0 && last->c1 == cell.c1 && uint64_t{last->r1} + 1 == cell.r0) last->r1 = cell.r1;
+          else if (last && !vertical && last->r0 == cell.r0 && last->r1 == cell.r1 && uint64_t{last->c1} + 1 == cell.c0) last->c1 = cell.c1;
+          else v.push_back(cell);
+        }
       }
     }
   }
   bool any = false;
   for (const auto& v : grown) any = any || !v.empty();
   if (!any) return;
+  where.clear();  // (they read the ranges written below)
+  NoteTouched();
+  auto& mv = s->cond_formats.mut();
+  for (size_t i = 0; i < grown.size(); ++i) {
+    auto& v = grown[i];
+    // lanes side by side with the same span join (rows of a run filled right: one range a run)
+    std::sort(v.begin(), v.end(), [&](const Rect& a, const Rect& b) {
+      return vertical ? std::tie(a.r0, a.r1, a.c0) < std::tie(b.r0, b.r1, b.c0) : std::tie(a.c0, a.c1, a.r0) < std::tie(b.c0, b.c1, b.r0);
+    });
+    for (const Rect& x : v) {
+      Rect* last = mv[i].ranges.empty() ? nullptr : &mv[i].ranges.back();
+      if (last && vertical && last->r0 == x.r0 && last->r1 == x.r1 && uint64_t{last->c1} + 1 == x.c0) last->c1 = x.c1;
+      else if (last && !vertical && last->c0 == x.c0 && last->c1 == x.c1 && uint64_t{last->r1} + 1 == x.r0) last->r1 = x.r1;
+      else mv[i].ranges.push_back(x);
+    }
+  }
+  wb_.dirty = true;
+}
+
+void Document::FillValidationsMany(uint32_t sheet, const std::vector<ValidationFill>& fills_in) {
+  const Sheet* s0 = S(sheet);
+  if (!s0 || s0->validations->empty()) return;
+  // whole columns (rows) end at the sheet's last row (column): the end marker made 2^32 lanes, which wrapped to 0, and
+  // B:B filled right to D took no validation (Excel 16 repeats it, measured 2026-11-29 by excel_diff's rules state)
+  std::vector<ValidationFill> fills;
+  std::vector<Rect> targets;
+  for (ValidationFill f : fills_in) {
+    for (Rect* x : {&f.src, &f.target}) {
+      x->r1 = std::min(x->r1, s0->row_limit - 1);
+      x->c1 = std::min<uint32_t>(x->c1, core::kMaxCols - 1);
+    }
+    if (f.target.r0 > f.target.r1 || f.target.c0 > f.target.c1 || f.src.r0 > f.src.r1 || f.src.c0 > f.src.c1) continue;
+    fills.push_back(f);
+  }
+  if (fills.empty()) return;
+  {
+    // a fill whose cells are under their source's rule already, or under none as their source, changes nothing and is
+    // left out: filled down its own list, a rule stays the range it is (made to go and taken in again for each run of
+    // rows a filter shows, it was left a range for every run, which every later copy of a cell under it took)
+    std::vector<AreaLookup> held;
+    held.reserve(s0->validations->size());
+    for (const model::DvRule& r : *s0->validations) held.emplace_back(r.ranges);
+    const auto as_it_is = [&](const ValidationFill& f) {
+      if ((f.vertical ? f.src.Rows() : f.src.Cols()) != 1) return false;  // (a pattern of several source cells)
+      const uint32_t lanes = f.vertical ? static_cast<uint32_t>(f.src.Cols()) : static_cast<uint32_t>(f.src.Rows());
+      for (uint32_t l = 0; l < lanes; ++l) {
+        const uint32_t sr = f.vertical ? f.src.r0 : f.src.r0 + l, sc = f.vertical ? f.src.c0 + l : f.src.c0;
+        const Rect lane = f.vertical ? Rect{f.target.r0, sc, f.target.r1, sc} : Rect{sr, f.target.c0, sr, f.target.c1};
+        bool ruled = false;
+        for (const AreaLookup& h : held) {
+          if (h.Contains(sr, sc)) {
+            if (!h.Holds(lane)) return false;
+            ruled = true;
+            break;
+          }
+        }
+        if (!ruled && std::any_of(held.begin(), held.end(), [&](const AreaLookup& h) { return h.Meets(lane); })) return false;
+      }
+      return true;
+    };
+    fills.erase(std::remove_if(fills.begin(), fills.end(), as_it_is), fills.end());
+  }
+  if (fills.empty()) return;
+  for (const ValidationFill& f : fills) targets.push_back(f.target);
+  ClearValidation(sheet, targets);
+  Sheet* s = M(sheet);
+  if (!s || s->validations->empty()) return;
+  const auto& rules = *s->validations;
+  // (the rule a source cell is under: each rule's ranges by their first rows. The fills of the runs a filter shows
+  // asked every range for every source cell, and cleared their cells out of every range, the square of the runs)
+  std::vector<AreaLookup> where;
+  where.reserve(rules.size());
+  for (const model::DvRule& r : rules) where.emplace_back(r.ranges);
+  auto rule_at = [&](uint32_t r, uint32_t c) -> int {
+    for (size_t i = 0; i < where.size(); ++i) {
+      if (where[i].Contains(r, c)) return static_cast<int>(i);
+    }
+    return -1;
+  };
+  const bool vertical = fills.front().vertical;
+  std::vector<std::vector<Rect>> grown(rules.size());
+  uint64_t cells = 0;
+  for (const ValidationFill& f : fills) {
+    const Rect& src = f.src;
+    const Rect& target = f.target;
+    const bool reverse = f.reverse;
+    const uint32_t n = vertical ? static_cast<uint32_t>(src.Rows()) : static_cast<uint32_t>(src.Cols());
+    const uint32_t lanes = vertical ? static_cast<uint32_t>(src.Cols()) : static_cast<uint32_t>(src.Rows());
+    // the span of the target a lane covers, along the fill
+    const uint32_t t0 = vertical ? target.r0 : target.c0, t1 = vertical ? target.r1 : target.c1;
+    for (uint32_t l = 0; l < lanes; ++l) {
+      std::vector<int> ri(n);
+      bool one = true;
+      for (uint32_t k = 0; k < n; ++k) {
+        ri[k] = vertical ? rule_at(src.r0 + k, src.c0 + l) : rule_at(src.r0 + l, src.c0 + k);
+        one = one && ri[k] == ri[0];
+      }
+      auto lane_rect = [&](uint32_t a, uint32_t b) {
+        return vertical ? Rect{a, src.c0 + l, b, src.c0 + l} : Rect{src.r0 + l, a, src.r0 + l, b};
+      };
+      if (one) {  // the whole lane takes one rule (one source cell, or a source all under the same rule)
+        if (ri[0] >= 0) grown[static_cast<size_t>(ri[0])].push_back(lane_rect(t0, t1));
+        continue;
+      }
+      // a pattern: each cell the rule of the source cell it repeats, counted from the source outward
+      for (uint32_t p = t0; p <= t1 && cells < 1'000'000; ++p) {
+        const uint32_t t = reverse ? t1 - p : p - t0;
+        const uint32_t k = reverse ? (n - 1) - (t % n) : t % n;
+        if (ri[k] < 0) continue;
+        auto& v = grown[static_cast<size_t>(ri[k])];
+        const Rect cell = lane_rect(p, p);
+        Rect* last = v.empty() ? nullptr : &v.back();
+        if (last && (vertical ? (last->c0 == cell.c0 && uint64_t{last->r1} + 1 == cell.r0) : (last->r0 == cell.r0 && uint64_t{last->c1} + 1 == cell.c0))) {
+          if (vertical) last->r1 = cell.r1;
+          else last->c1 = cell.c1;
+        } else {
+          v.push_back(cell);
+          ++cells;
+        }
+      }
+    }
+  }
+  bool any = false;
+  for (const auto& v : grown) any = any || !v.empty();
+  if (!any) return;
+  where.clear();  // (they read the ranges written below)
   NoteTouched();
   auto& mv = s->validations.mut();
   for (size_t i = 0; i < grown.size(); ++i) {
@@ -766,17 +952,16 @@ void Document::FillValidations(uint32_t sheet, const Rect& src_in, const Rect& t
   wb_.dirty = true;
 }
 
-void Document::ClearValidation(uint32_t sheet, const Rect& area) {
-  if (RefuseReadOnly(sheet)) return;
+void Document::ClearValidation(uint32_t sheet, const Rect& area) { ClearValidation(sheet, std::vector<Rect>{area}); }
+
+void Document::ClearValidation(uint32_t sheet, const std::vector<Rect>& areas) {
+  if (rules_cleared_ || areas.empty() || RefuseReadOnly(sheet)) return;
   Sheet* s = M(sheet);
   if (!s || s->validations->empty()) return;
   NoteTouched();
   auto& v = s->validations.mut();
   for (auto& r : v) {
-    std::vector<Rect> next;
-    for (const Rect& x : r.ranges) {
-      for (const Rect& y : SubtractRect(x, area)) next.push_back(y);
-    }
+    std::vector<Rect> next = WithoutAreas(r.ranges, areas);
     // the rule's formulas are written for its first cell: a new first cell gets them rewritten for it, so the cells left
     // read what they read (Excel 16, measured 2026-12-12, finder f34-11: =E1>0 over D1:D6 with D1:D3 pasted over had D6
     // read E3)

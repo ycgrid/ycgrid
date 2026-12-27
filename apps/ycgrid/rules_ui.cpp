@@ -1652,9 +1652,7 @@ void RegisterRuleCommands(AppState& s) {
   Rg.Add(make("CfClearSelection", TR("Clear rules from selected cells"))).execute = [&s](ui::Command&) {
     const uint32_t sheet = s.focus_sheet;
     const auto areas = SelectionAreasClipped(s);
-    s.engine->PostUser(TR("Clear Rules"), [sheet, areas](Document& d) {
-      for (const Rect& a : areas) d.ClearCondFormats(sheet, a);
-    });
+    s.engine->PostUser(TR("Clear Rules"), [sheet, areas](Document& d) { d.ClearCondFormats(sheet, areas); });
   };
   Rg.Add(make("CfClearSheet", TR("Clear rules from the entire sheet"))).execute = [&s](ui::Command&) {
     const uint32_t sheet = s.focus_sheet;

@@ -279,6 +279,7 @@ CondFormatEval::CondFormatEval(model::Workbook wb, uint32_t sheet) : wb_(std::mo
     Prepared p;
     p.rule = r;
     p.bounds = Bounds(r->ranges);
+    p.cells = AreaLookup(r->ranges);
     const core::CellPos base{r->ranges.front().r0, r->ranges.front().c0};
     auto parse = [&](const std::string& f) -> std::optional<formula::ParseResult> {
       if (f.empty()) return std::nullopt;
@@ -750,7 +751,7 @@ bool CondFormatEval::Eval(uint32_t r, uint32_t c, CfVisual* out) {
   bool any = false;
   const Value& v = sh_->GetValue(r, c);
   for (Prepared& p : rules_) {
-    if (!p.bounds.Contains(r, c) || !InRanges(p.rule->ranges, r, c)) continue;
+    if (!p.bounds.Contains(r, c) || !p.cells.Contains(r, c)) continue;
     if (Match(p, r, c, v, out)) {
       any = true;
       if (p.rule->stop_if_true) break;

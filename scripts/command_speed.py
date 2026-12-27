@@ -59,6 +59,10 @@ class Run:
             w.ListObjects.Add(1, w.Range(f"A1:G{n + 1}"), XlListObjectHasHeaders=1)
         w.Range(f"F2:F{n + 1}").Formula = "=[@Qty]*[@Price]" if self.a.shape == "table" else "=D2*E2"
         w.Range("I1").Formula = f"=SUM(F2:F{n + 1})"
+        # (a conditional format that reads its own row and a list validation, as the lists people keep have: what makes
+        # way in a rule's ranges for each cell or run of rows shows with them)
+        w.Range(f"A2:G{n + 1}").FormatConditions.Add(X.xlExpression, Formula1="=$D2>40").Interior.Color = 255
+        w.Range(f"C2:C{n + 1}").Validation.Add(X.xlValidateList, X.xlValidAlertStop, X.xlBetween, "Buy,Sell")
         if self.a.filtered:
             w.Range(f"A1:G{n + 1}").AutoFilter(3, "Buy")
         self.w = w

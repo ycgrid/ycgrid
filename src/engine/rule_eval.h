@@ -6,6 +6,7 @@
 // compute them on first use and cache them in the evaluator (one evaluator per snapshot version).
 #pragma once
 
+#include "engine/navigate.h"
 #include "formula/eval.h"
 #include "formula/parser.h"
 #include "formula/range_cache.h"
@@ -132,6 +133,7 @@ class CondFormatEval {
   struct Prepared {
     const model::CfRule* rule = nullptr;
     core::Rect bounds{};
+    AreaLookup cells;  // the rule's ranges (Clear Formats over the rows a filter shows leaves a rule 120,000 of them)
     std::optional<formula::ParseResult> f1, f2;
     std::shared_ptr<Stats> stats = std::make_shared<Stats>();
   };

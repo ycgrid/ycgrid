@@ -84,6 +84,16 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Ctrl+- in the table): what stands beside those rows goes with them, and a range over them shrinks. YCGrid took the
   table's cells only, a run of shown rows at a time: 200 rows of a 300,000-row table took 39 s, and a whole column's
   shown rows never ended.
+- A conditional format reads the same cells after its first cells are cleared of formats, pasted over or taken out of
+  the rule. The rule kept the formula written for its old first cell: `=$B2>5` over A2:B10 stayed `=$B2>5` once A2:B3
+  were cleared, so row 4 read row 2, and rows that were highlighted no longer were.
+- Clear Formats and Clear All over the rows a filter shows of a list with a conditional format answer at once (a list of
+  300,000 rows never did), and so does Clear Rules from Selected Cells. The rule that is left, a range for every run of
+  hidden rows, no longer slows the window: every frame asked each of its 120,000 ranges for every cell (10 ms, 1 ms now).
+- Ctrl+D, Ctrl+R, Fill Up and Fill Left over the rows a filter shows of a list with a conditional format or a
+  validation rule take a second for 300,000 rows; they never answered (Fill Right over 200 whole rows took 12 s).
+  Filled within its own list a rule stays the one range it was, and Fill Down brings the filled row's validation rule
+  to the rows the filter shows, as in Excel (it brought none).
 - A cell copied and pasted over a column of a list with a conditional format is pasted in half a second for 300,000
   rows. Each pasted cell made way in the rule and was taken in again, which cut the rule's range around it: 20,000
   rows took 14 s, 30,000 took 36 s, and a long list didn't answer for an hour. The rule is one range afterwards, as it

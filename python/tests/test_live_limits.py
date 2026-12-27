@@ -588,6 +588,98 @@ class LongListTest(unittest.TestCase):
         self.assertLess(time.perf_counter() - t, 8.0)
         self.assertLessEqual(sum(ws.Cells.FormatConditions(k).AppliesTo.Areas.Count for k in range(1, ws.Cells.FormatConditions.Count + 1)), 4)
 
+    def test_a_conditional_format_reads_the_same_cells_after_a_clear_and_takes_a_filters_rows(self):
+        # the rule's formulas are written for its first cell: =$B2>5 over A2:B10 stayed =$B2>5 over A4:B10 once A2:B3
+        # had made way, so row 4 read row 2 and the rows that were red weren't
+        from yc import excel
+
+        def red(ws):
+            return [r for r in range(2, 11) if ws.Range(f"A{r}").DisplayFormat.Interior.Color == 255]
+
+        for how in ("Range.ClearFormats", "FormatConditions.Delete", "Clear Formats", "a plain cell pasted"):
+            ws = excel.Worksheets.Add()
+            ws.Activate()
+            ws.Range("A1:B10").Value = [["n", "v"]] + [[f"r{i}", i] for i in range(1, 10)]
+            ws.Range("A2:B10").FormatConditions.Add(excel.xlExpression, Formula1="=$B2>5").Interior.Color = 255
+            self.assertEqual(red(ws), [7, 8, 9, 10])
+            if how == "Range.ClearFormats":
+                ws.Range("A2:B3").ClearFormats()
+            elif how == "FormatConditions.Delete":
+                ws.Range("A2:B3").FormatConditions.Delete()
+            elif how == "Clear Formats":
+                self.keys("g:A2:B3|w:2|x:ClearFormats|w:4")
+            else:
+                ws.Range("D1").Value = 0
+                self.keys("g:D1|k:c-C|g:A2:B3|k:c-V|w:4|k:Escape|w:2")
+            rules = ws.Cells.FormatConditions
+            self.assertEqual((red(ws), rules.Count, rules(1).AppliesTo.Address, rules(1).Formula1), ([7, 8, 9, 10], 1, "$A$4:$B$10", "=$B4>5"), how)
+        # Clear Formats over the rows a filter shows: each run's pass cut the ranges the others had left, and a list of
+        # 300,000 rows never answered; the rule it leaves has a range for every run, and a frame asked each of them
+        n, ws = 100000, excel.Worksheets.Add()
+        ws.Activate()
+        side = lambda i: ("Buy", "Sell")[i * 7 % 5 < 2]  # noqa: E731
+        ws.Range(f"A1:C{n + 1}").Value = [["Id", "Side", "Qty"]] + [[i, side(i), i % 50] for i in range(n)]
+        ws.Range(f"A2:C{n + 1}").FormatConditions.Add(excel.xlExpression, Formula1="=$C2>40").Interior.Color = 255
+        ws.Range(f"A1:C{n + 1}").AutoFilter(2, "Buy")
+        t = time.perf_counter()
+        self.keys(f"g:A2:C{n + 1}|w:2|x:ClearFormats|w:4")
+        ws.Range("A1").Value2
+        self.assertLess(time.perf_counter() - t, 5.0)
+        ws.AutoFilterMode = False
+        buy = next(i for i in range(500, n) if side(i) == "Buy" and i % 50 > 40) + 2
+        sell = next(i for i in range(500, n) if side(i) != "Buy" and i % 50 > 40) + 2
+        self.assertEqual((ws.Range(f"A{buy}").DisplayFormat.Interior.Color == 255, ws.Range(f"A{sell}").DisplayFormat.Interior.Color == 255), (False, True))
+        self.keys(f"g:A{sell}|w:6")
+        self.conn.request("perf.stats", {})
+        self.keys("W:-3|w:3|W:-3|w:3|k:PageDown|w:3|k:PageUp|w:3|W:3|w:6")
+        frames = sorted(self.conn.request("perf.stats", {"last": 20, "each": True})["frame_cpu_each_ms"])
+        self.assertLess(frames[len(frames) // 2], 6.0)  # 10 ms with every range asked for every cell
+
+    def test_fills_over_the_rows_a_filter_shows_of_a_list_with_rules(self):
+        # Excel 16 (measured 2026-12-27, an Excel of the probe's own): B2:B9.FillDown with rows 3, 6 and 9 filtered out
+        # fills B4:B5 and B7:B8 and gives them B2's validation list and its conditional format. YCGrid brought no
+        # validation, and on a long list with a conditional format the fill made way in the rule for each run of rows:
+        # Ctrl+D, Ctrl+R and Fill Left over a filtered list of 300,000 rows never ended
+        from yc import excel
+
+        ws = excel.Worksheets.Add()
+        ws.Range("A1:C9").Value = [["Name", "Qty", "Side"]] + [[f"n{i}", i, "Buy" if i % 3 else "Sell"] for i in range(2, 10)]
+        ws.Range("B2").Validation.Add(excel.xlValidateList, excel.xlValidAlertStop, excel.xlBetween, "1,2,3")
+        ws.Range("B2").FormatConditions.Add(excel.xlExpression, Formula1="=$B2>0").Interior.Color = 255
+        ws.Range("A1:C9").AutoFilter(3, "Buy")
+        ws.Range("B2:B9").FillDown()
+        self.assertEqual([r[0] for r in ws.Range("B2:B9").Value2], [2, 3, 2, 2, 6, 2, 2, 9])
+        def listed(r):
+            try:
+                return ws.Range(f"B{r}").Validation.Type == excel.xlValidateList
+            except excel.ApplicationDefinedError:  # (no rule there)
+                return False
+
+        self.assertEqual([r for r in range(2, 10) if listed(r)], [2, 4, 5, 7, 8])
+        self.assertEqual(ws.Cells.FormatConditions(1).AppliesTo.Address, "$B$2,$B$4:$B$5,$B$7:$B$8")
+        # a long list: a conditional format over it, a list in a column
+        n, ws = 100000, excel.Worksheets.Add()
+        ws.Activate()
+        side = lambda i: ("Buy", "Sell")[i * 7 % 5 < 2]  # noqa: E731
+        ws.Range(f"A1:D{n + 1}").Value = [["Id", "Side", "Qty", "Px"]] + [[i, side(i), i % 50, 1.5 + i % 9] for i in range(n)]
+        ws.Range(f"A2:D{n + 1}").FormatConditions.Add(excel.xlExpression, Formula1="=$C2>40").Interior.Color = 255
+        ws.Range(f"C2:C{n + 1}").Validation.Add(excel.xlValidateList, excel.xlValidAlertStop, excel.xlBetween, "1,2,3")
+        ws.Range(f"A1:D{n + 1}").AutoFilter(2, "Buy")
+        t = time.perf_counter()
+        self.keys(f"g:C3:D{n + 1}|k:c-D|w:4")  # down its own columns: the rule stays the range it is
+        ws.Range("A1").Value2
+        rules = ws.Cells.FormatConditions
+        self.assertEqual((rules.Count, rules(1).AppliesTo.Address), (1, f"$A$2:$D${n + 1}"))
+        self.keys(f"g:C3:D{n + 1}|k:c-R|w:4")  # across: D takes C's values and C's list in the rows shown
+        ws.Range("A1").Value2
+        self.keys(f"g:A1:D{n + 1}|k:c-D|w:4")  # and from the header row, which no rule holds
+        ws.Range("A1").Value2
+        self.assertLess(time.perf_counter() - t, 9.0)
+        buy = next(i for i in range(500, n) if side(i) == "Buy") + 2
+        sell = next(i for i in range(500, n) if side(i) != "Buy") + 2
+        self.assertEqual((ws.Range(f"D{buy}").Value2, ws.Range(f"D{sell}").Value2), ("Px", 1.5 + (sell - 2) % 9))
+        self.assertEqual(ws.Range(f"D{sell}").DisplayFormat.Interior.Color == 255, (sell - 2) % 50 > 40)
+
     def test_runs_of_rows_written_beside_a_table_grow_it_as_in_excel(self):
         # Excel 16 (measured through Range.Value 2026-12-27, an Excel of the probe's own): one run of rows written beside
         # A1:C9 grows the table, the several runs a filter leaves of the entry don't. YCGrid grew it at the first run

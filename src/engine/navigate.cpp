@@ -643,6 +643,74 @@ bool SearchCorner(const model::Sheet& s, core::CellPos* out) {
   return any;
 }
 
+AreaLookup::AreaLookup(const std::vector<core::Rect>& areas) : areas_(&areas) {
+  if (areas.size() <= 16) return;
+  if (!std::is_sorted(areas.begin(), areas.end(), [](const core::Rect& a, const core::Rect& b) { return a.r0 < b.r0; })) {
+    by_row_.resize(areas.size());
+    for (uint32_t i = 0; i < by_row_.size(); ++i) by_row_[i] = i;
+    std::sort(by_row_.begin(), by_row_.end(), [&](uint32_t a, uint32_t b) { return areas[a].r0 < areas[b].r0; });
+  }
+  reach_.resize(areas.size());
+  uint32_t deepest = 0;
+  for (size_t k = 0; k < reach_.size(); ++k) reach_[k] = deepest = std::max(deepest, areas[by_row_.empty() ? k : by_row_[k]].r1);
+}
+
+bool AreaLookup::Contains(uint32_t r, uint32_t c) const {
+  if (!areas_) return false;
+  const std::vector<core::Rect>& areas = *areas_;
+  if (reach_.empty()) {
+    for (const core::Rect& a : areas) {
+      if (a.Contains(r, c)) return true;
+    }
+    return false;
+  }
+  const auto at = [&](size_t k) -> const core::Rect& { return areas[by_row_.empty() ? k : by_row_[k]]; };
+  size_t lo = 0, hi = areas.size();  // the areas that begin at or above the row: [0, lo)
+  while (lo < hi) {
+    const size_t mid = (lo + hi) / 2;
+    if (at(mid).r0 <= r) lo = mid + 1;
+    else hi = mid;
+  }
+  while (lo-- > 0 && reach_[lo] >= r) {
+    if (at(lo).Contains(r, c)) return true;
+  }
+  return false;
+}
+
+bool AreaLookup::Holds(const core::Rect& cells) const {
+  if (!areas_) return false;
+  const std::vector<core::Rect>& areas = *areas_;
+  if (reach_.empty()) return std::any_of(areas.begin(), areas.end(), [&](const core::Rect& a) { return a.Contains(cells); });
+  const auto at = [&](size_t k) -> const core::Rect& { return areas[by_row_.empty() ? k : by_row_[k]]; };
+  size_t lo = 0, hi = areas.size();  // the areas that begin at or above its first row: [0, lo)
+  while (lo < hi) {
+    const size_t mid = (lo + hi) / 2;
+    if (at(mid).r0 <= cells.r0) lo = mid + 1;
+    else hi = mid;
+  }
+  while (lo-- > 0 && reach_[lo] >= cells.r1) {
+    if (at(lo).Contains(cells)) return true;
+  }
+  return false;
+}
+
+bool AreaLookup::Meets(const core::Rect& cells) const {
+  if (!areas_) return false;
+  const std::vector<core::Rect>& areas = *areas_;
+  if (reach_.empty()) return std::any_of(areas.begin(), areas.end(), [&](const core::Rect& a) { return a.Intersects(cells); });
+  const auto at = [&](size_t k) -> const core::Rect& { return areas[by_row_.empty() ? k : by_row_[k]]; };
+  size_t lo = 0, hi = areas.size();  // the areas that begin at or above its last row: [0, lo)
+  while (lo < hi) {
+    const size_t mid = (lo + hi) / 2;
+    if (at(mid).r0 <= cells.r1) lo = mid + 1;
+    else hi = mid;
+  }
+  while (lo-- > 0 && reach_[lo] >= cells.r0) {
+    if (at(lo).Intersects(cells)) return true;
+  }
+  return false;
+}
+
 core::Rect CutToUsed(const model::Sheet& s, core::Rect r) {
   if (!s.has_used) return core::Rect{r.r0, r.c0, r.r0, r.c0};
   r.r1 = std::max(r.r0, std::min(r.r1, s.used.r1));

@@ -3491,6 +3491,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           if (d.RefuseCells(sheet, r)) return;
         }
       }
+      std::vector<Rect> clamped;
       for (const Rect& r0 : areas) {
         const model::Sheet* s = d.S(sheet);
         if (!s) break;
@@ -3499,10 +3500,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         // and an AutoFilter whose whole header row is cleared, as a person's Delete (Excel 16's object model alike,
         // measured 2026-12-10: Range("A1:E1").ClearContents ends it and shows its rows; feature walk f2-19)
         if (what != 1) d.ClearFilterIn(sheet, r);
-        if (what == 0) d.ClearContents(sheet, r, engine::kSrcPython);
-        else if (what == 1) d.ClearFormats(sheet, r);
-        else d.ClearAll(sheet, r, engine::kSrcPython, /*everything=*/true);
+        clamped.push_back(r);
       }
+      d.ClearAreas(sheet, clamped, what, engine::kSrcPython);  // (the areas' rules together: a filter's runs are thousands)
       for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
       if (!events) d.RecalcWithoutEvents();  // (as range.set)
       d.extra_src_bits = 0;
