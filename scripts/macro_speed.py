@@ -135,6 +135,7 @@ def calls(n):
         ("visible cells: FormatConditions.Delete, then Copy", lambda w, X: longest(
             w, lambda: vis(w, X).FormatConditions.Delete(), lambda: vis(w, X).Copy(X.Worksheets.Add(After=w).Range("A1"))), False),
         ("visible cells: EntireRow.Delete", lambda w, X: vis(w, X, "A2:A").EntireRow.Delete(), False),
+        ("visible cells: Delete", lambda w, X: vis(w, X).Delete(X.xlShiftUp), False),
         ("Copy, PasteSpecial values", paste_values, False),
         ("Copy to a new sheet", copy_out, False),
         ("Replace", lambda w, X: w.Range(f"B2:B{last}").Replace("S3", "Z3"), False),

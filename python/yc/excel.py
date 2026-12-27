@@ -9873,6 +9873,15 @@ class Range:
         if len(areas) > 1 and (meets or all(self._shift_mode(a, Shift, False, first) in ("rows", "cols") for a in areas)):
             for a in areas:
                 _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False, first), check=True)
+        # the cells a filter shows of one block (SpecialCells(xlCellTypeVisible)), shifted up: one deletion of the block,
+        # which takes the rows shown. A request an area, each a shift of the cells under it, never ended over the
+        # 120,000 runs of a long list
+        if len(areas) > 16 and not meets and len({(a[1], a[3]) for a in areas}) == 1 and self.Worksheet._filtered() \
+                and all(self._shift_mode(a, Shift, False, first) in ("up", "up_auto") for a in areas):
+            box = (min(a[0] for a in areas), areas[0][1], max(a[2] for a in areas), areas[0][3])
+            if sorted(tuple(x) for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(box))) == sorted(tuple(a) for a in areas):
+                _rq("range.delete", sheet=self._sheet, rect=list(box), mode="up")
+                return
         # areas over the same rows of a filtered list, shifted up: one deletion of the rows it shows, as Excel 16 does
         # (measured 2026-11-28: B2:B4,D2:D4 with row 2 filtered out deletes rows 3 and 4 once; each area deleted them)
         if len(areas) > 1 and len({(a[0], a[2]) for a in areas}) == 1 and self.Worksheet.AutoFilterMode and all(self._shift_mode(a, Shift, False, first) not in ("rows", "cols", "left") for a in areas):

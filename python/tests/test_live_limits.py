@@ -700,6 +700,28 @@ class LongListTest(unittest.TestCase):
         self.assertLess(time.perf_counter() - t, 25.0)
         self.assertTrue(ws.Rows(buy).Hidden)
 
+    def test_a_macro_deletes_the_cells_a_filter_shows(self):
+        # SpecialCells(xlCellTypeVisible).Delete, the usual way a macro drops what a filter shows: a request for each
+        # run of rows, each shifting the cells under it, never ended over the 120,000 runs of a 300,000-row list
+        from yc import excel
+
+        side = lambda i: ("Buy", "Sell")[i * 7 % 5 < 2]  # noqa: E731
+        for n in (30, 100000):  # a request an area (up to 16 of them), and one for the block
+            ws = excel.Worksheets.Add()
+            rows = [[i, side(i), i % 50] for i in range(n)]
+            ws.Range(f"A1:D{n + 1}").Value = [["Id", "Side", "Qty", "Kept"]] + [r + [f"k{i}"] for i, r in enumerate(rows)]
+            ws.Range(f"A1:D{n + 1}").AutoFilter(2, "Buy")
+            t = time.perf_counter()
+            ws.Range(f"A2:C{n + 1}").SpecialCells(excel.xlCellTypeVisible).Delete(excel.xlShiftUp)
+            ws.Range("A1").Value2
+            self.assertLess(time.perf_counter() - t, 8.0, n)
+            ws.AutoFilterMode = False
+            # the rows the filter hid are left, whole: on a filtered list the cells shown go with their rows
+            left = [r + [f"k{i}"] for i, r in enumerate(rows) if r[1] != "Buy"]
+            got = ws.Range(f"A2:D{n + 1}").Value2
+            self.assertEqual([list(r) for r in got[:len(left)]], left, n)
+            self.assertEqual(list(got[len(left)]), [None, None, None, None], n)
+
     def test_the_validation_dialog_over_the_cells_a_filter_shows_selected(self):
         # the dialog wrote a rule for each area of the selection, each clearing its cells out of every rule the areas
         # before had made: over the cells a filter shows of a long list (Select Visible Cells) that is their square
