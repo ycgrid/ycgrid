@@ -18,6 +18,21 @@ def _rq(method: str, **params) -> Any:
     return current().request(method, params)
 
 
+def _many_areas(method: str, sheet, areas, **params):
+    """A request over many areas at once (the cells a filter shows of a long list are 120,000 of them): [its answer],
+    or None when the areas are few, or YCGrid is an older one that takes a request an area."""
+    if len(areas) <= 16:
+        return None
+    from ._conn import YcError
+
+    try:
+        return [_rq(method, sheet=sheet, areas=[list(a) for a in areas], **params)]
+    except YcError as e:
+        if e.Code != "E_UNSUPPORTED":
+            raise
+        return None
+
+
 def _areas(rng) -> list:
     return [list(a) for a in rng._areas]
 
@@ -1028,6 +1043,8 @@ class FormatConditions:
         return self.Count
 
     def Delete(self):  # noqa: N802
+        if _many_areas("cf.clear_areas", self._sheet, self._rng._areas):
+            return
         for a in self._rng._areas:
             _rq("cf.clear", sheet=self._sheet, rect=list(a))
 
@@ -1066,6 +1083,9 @@ class Validation:
 
     def _has_any(self) -> bool:
         """Whether any cell of the range has data validation."""
+        any_of_many = _many_areas("dv.any", self._sheet, self._rng._areas)
+        if any_of_many is not None:
+            return bool(any_of_many[0])
         for a in self._rng._areas:
             if a[0] == a[2] and a[1] == a[3]:
                 if self._at(a[0], a[1]) is not None:
@@ -1099,6 +1119,8 @@ class Validation:
         if self._has_any():
             raise ApplicationDefinedError("The range already has data validation (use Validation.Delete or Modify)")
         # the formulas are written for the first area's first cell; each area gets them for its own (finder f34-12)
+        if _many_areas("dv.set_areas", self._sheet, self._rng._areas, rule=rule):
+            return
         first = self._rng._areas[0]
         for a in self._rng._areas:
             _rq("dv.set", sheet=self._sheet, rect=list(a), rule=rule, base=[first[0], first[1]])
@@ -1137,6 +1159,8 @@ class Validation:
                 raise ApplicationDefinedError("The formula currently evaluates to an error: " + f)
 
     def Delete(self):  # noqa: N802
+        if _many_areas("dv.clear_areas", self._sheet, self._rng._areas):
+            return
         for a in self._rng._areas:
             _rq("dv.clear", sheet=self._sheet, rect=list(a))
 

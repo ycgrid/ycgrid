@@ -667,6 +667,18 @@ std::vector<Rect> WithoutAreas(const std::vector<Rect>& ranges, const std::vecto
   std::vector<uint32_t> reach(sorted.size());  // the last row the areas up to each one hold
   uint32_t deepest = 0;
   for (size_t k = 0; k < sorted.size(); ++k) reach[k] = deepest = std::max(deepest, sorted[k].r1);
+  // a piece under the last one of its columns makes that one longer: the cells left beside areas that lie under each
+  // other (Merge Across's rows, each row's cells after the first) are one range a side, not one a row
+  std::unordered_map<uint64_t, size_t> last_of;
+  const auto keep = [&](const Rect& piece) {
+    const auto [it, fresh] = last_of.try_emplace(uint64_t{piece.c0} << 32 | piece.c1, out.size());
+    if (!fresh && uint64_t{out[it->second].r1} + 1 == piece.r0) {
+      out[it->second].r1 = piece.r1;
+      return;
+    }
+    it->second = out.size();
+    out.push_back(piece);
+  };
   std::vector<Rect> open, next;
   for (const Rect& x : ranges) {
     open.assign(1, x);
@@ -675,14 +687,14 @@ std::vector<Rect> WithoutAreas(const std::vector<Rect>& ranges, const std::vecto
       next.clear();
       for (const Rect& piece : open) {
         if (piece.r1 < a.r0) {
-          out.push_back(piece);  // (no later area reaches up to it)
+          keep(piece);  // (no later area reaches up to it)
         } else {
           for (const Rect& y : SubtractRect(piece, a)) next.push_back(y);
         }
       }
       open.swap(next);
     }
-    out.insert(out.end(), open.begin(), open.end());
+    for (const Rect& piece : open) keep(piece);
   }
   return out;
 }
@@ -746,6 +758,18 @@ void Document::SetValidation(uint32_t sheet, const Rect& area, const model::DvRu
   NoteTouched();
   model::DvRule r = rule;
   r.ranges = {area};
+  s->validations.mut().push_back(std::move(r));
+  wb_.dirty = true;
+}
+
+void Document::SetValidationAreas(uint32_t sheet, const std::vector<Rect>& areas, const model::DvRule& rule) {
+  if (areas.empty() || RefuseReadOnly(sheet) || Refuse(sheet, nullptr, Allow::Never)) return;
+  ClearValidation(sheet, areas);
+  Sheet* s = M(sheet);
+  if (!s) return;
+  NoteTouched();
+  model::DvRule r = rule;
+  r.ranges = areas;
   s->validations.mut().push_back(std::move(r));
   wb_.dirty = true;
 }

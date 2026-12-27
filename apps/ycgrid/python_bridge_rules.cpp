@@ -70,6 +70,14 @@ Rect RectFromMV(const MV& a) {
   if (a.a.size() < 4) return Rect{};
   return Rect{static_cast<uint32_t>(a.a[0].i), static_cast<uint32_t>(a.a[1].i), static_cast<uint32_t>(a.a[2].i), static_cast<uint32_t>(a.a[3].i)};
 }
+// the areas of a request over many of them ("areas")
+std::vector<Rect> AreasFromMV(const MV& p) {
+  std::vector<Rect> out;
+  if (const MV* a = p.Get("areas"); a && a->t == MV::T::Array) {
+    for (const MV& x : a->a) out.push_back(RectFromMV(x));
+  }
+  return out;
+}
 // a rectangle from Python inside the sheet: whole rows and columns come with an end marker (0xFFFFFFFF)
 Rect ClampToSheet(const model::Sheet& s, Rect r) {
   r.r1 = std::min(r.r1, s.row_limit - 1);
@@ -462,6 +470,56 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
       d.ClearCondFormats(sheet, rr ? RectFromMV(*rr) : Rect{0, 0, s ? s->row_limit - 1 : 0, core::kMaxCols - 1});
       d.ForeignWrite();
     });
+    return MV::Bool(true);
+  }
+  if (m == "cf.clear_areas") {  // FormatConditions.Delete over many areas: their cells leave the rules in one pass
+    const std::vector<Rect> areas = AreasFromMV(p);
+    eng.Call([&](Document& d) {
+      if (d.RefuseProtectedSheet(sheet)) return;
+      d.ClearCondFormats(sheet, areas);
+      d.ForeignWrite();
+    });
+    return MV::Bool(true);
+  }
+  if (m == "dv.clear_areas") {  // Validation.Delete over many areas
+    const std::vector<Rect> areas = AreasFromMV(p);
+    eng.Call([&](Document& d) {
+      d.ClearValidation(sheet, areas);
+      d.ForeignWrite();
+    });
+    return MV::Bool(true);
+  }
+  if (m == "dv.any") {  // whether a cell of the areas has a validation rule
+    const std::vector<Rect> areas = AreasFromMV(p);
+    return MV::Bool(eng.Call([&](Document& d) {
+      const model::Sheet* s = d.S(sheet);
+      if (!s || areas.empty()) return false;
+      const engine::AreaLookup where(areas);
+      for (const model::DvRule& rule : *s->validations) {
+        if (std::any_of(rule.ranges.begin(), rule.ranges.end(), [&](const Rect& x) { return where.Meets(x); })) return true;
+      }
+      return false;
+    }));
+  }
+  if (m == "dv.set_areas") {
+    // Validation.Add over many areas: one rule over all of them, its formulas written for the first area's first cell
+    // (each area reads from its own first cell what that one reads from its own, as a rule an area made it). A rule and
+    // a clear an area walked every rule the areas before had made: 120,000 areas never ended
+    const std::vector<Rect> areas = AreasFromMV(p);
+    if (areas.empty()) return err("E_ARG", "areas is required");
+    bool refused_table_ref = false;
+    eng.Call([&](Document& d) {
+      model::DvRule rule;
+      if (const MV* props = p.Get("rule")) ApplyDv(rule, *props);
+      const core::CellPos at{areas.front().r0, areas.front().c0};
+      if (names_table(d, rule.formula1, at) || names_table(d, rule.formula2, at)) {
+        refused_table_ref = true;
+        return;
+      }
+      d.SetValidationAreas(sheet, areas, rule);
+      d.ForeignWrite();
+    });
+    if (refused_table_ref) return err("E_APP", "This type of reference can't be used in a data validation formula: use a cell reference, or a function such as INDIRECT");
     return MV::Bool(true);
   }
   if (m == "dv.get") {

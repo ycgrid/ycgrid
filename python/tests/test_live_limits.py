@@ -622,6 +622,84 @@ class LongListTest(unittest.TestCase):
         self.keys("k:c-Z|w:3")
         self.assertEqual(ws.Range(f"C{buy}").Value2, (buy - 2) % 50)
 
+    def test_the_fill_handle_and_merge_across_on_a_long_list_with_rules(self):
+        # each filled cell was a paste of its own with its source's conditional formats: two rows of a list filled down
+        # its 300,000 rows took 15 s. Merge Across took the rules off a row at a time: 30,000 rows took 21 s
+        from yc import excel
+
+        n, ws = 100000, self.ws
+        ws.Range(f"A1:D{n + 1}").Value = [["Id", "Side", "Qty", "Px"]] + [[i, ("Buy", "Sell")[i % 2], i % 50, 1.5 + i % 9] for i in range(n)]
+        ws.Range(f"A2:D{n + 1}").FormatConditions.Add(excel.xlExpression, Formula1="=$C2>40").Interior.Color = 255
+        ws.Range(f"B2:B{n + 1}").Validation.Add(excel.xlValidateList, excel.xlValidAlertStop, excel.xlBetween, "Buy,Sell")
+        rules = ws.Cells.FormatConditions
+        t = time.perf_counter()
+        ws.Range("A2:D3").AutoFill(ws.Range(f"A2:D{n + 1}"))
+        # (each column of numbers goes on as a series, the texts repeat)
+        self.assertEqual(ws.Range(f"A{n}:D{n + 1}").Value2, [[n - 2, "Buy", n - 2, n - 0.5], [n - 1, "Sell", n - 1, n + 0.5]])
+        self.assertLess(time.perf_counter() - t, 5.0)
+        self.assertEqual((rules.Count, rules(1).AppliesTo.Address, rules(1).Formula1), (1, f"$A$2:$D${n + 1}", "=$C2>40"))
+        self.assertEqual(ws.Range(f"B{n + 1}").Validation.Type, excel.xlValidateList)
+        # out of the list: the cells filled take the rule in, a block of it
+        t = time.perf_counter()
+        ws.Range(f"D2:D{n + 1}").AutoFill(ws.Range(f"D2:F{n + 1}"), excel.xlFillCopy)
+        self.assertEqual(ws.Range(f"F{n + 1}").Value2, n + 0.5)
+        self.assertLess(time.perf_counter() - t, 5.0)
+        self.assertEqual((rules.Count, rules(1).AppliesTo.Address), (1, f"$A$2:$F${n + 1}"))
+        m = 30000
+        t = time.perf_counter()
+        ws.Range(f"A3:D{m}").Merge(True)
+        self.assertEqual(ws.Range(f"C{m}").MergeArea.Address, f"$A${m}:$D${m}")
+        self.assertLess(time.perf_counter() - t, 5.0)
+        # the rule holds the first cell of each merged row, and the cells around them
+        self.assertEqual(rules(1).AppliesTo.Address, f"$A$2:$F$2,$A$3:$A${m},$E$3:$F${m},$A${m + 1}:$F${n + 1}")
+
+    def test_a_macro_on_the_cells_a_filter_shows_of_a_long_list(self):
+        # SpecialCells(xlCellTypeVisible) of a filtered list is an area for each run of rows, 120,000 for 300,000 rows,
+        # and what a macro did to them went an area at a time: a value took 9 s, Locked and ClearFormats 5 s, the rows
+        # hidden 13 s; Validation.Add, Validation.Delete and FormatConditions.Delete never ended, and neither did a
+        # copy of the rows once a rule had been left a range for every run
+        from yc import excel
+
+        n, ws = 100000, self.ws
+        side = lambda i: ("Buy", "Sell")[i * 7 % 5 < 2]  # noqa: E731
+        ws.Range(f"A1:E{n + 1}").Value = [["Id", "Side", "Qty", "Px", "Note"]] + [[i, side(i), i % 50, 1.5 + i % 9, None] for i in range(n)]
+        ws.Range(f"A2:E{n + 1}").FormatConditions.Add(excel.xlExpression, Formula1="=$C2>40").Interior.Color = 255
+        ws.Range(f"B2:B{n + 1}").Validation.Add(excel.xlValidateList, excel.xlValidAlertStop, excel.xlBetween, "Buy,Sell")
+        ws.Range(f"A1:E{n + 1}").AutoFilter(2, "Buy")
+        buy = next(i for i in range(500, n) if side(i) == "Buy") + 2
+        sell = next(i for i in range(500, n) if side(i) != "Buy") + 2
+        vis = lambda cols: ws.Range(f"{cols}{n + 1}").SpecialCells(excel.xlCellTypeVisible)  # noqa: E731
+
+        def rule(cell):
+            try:
+                return ws.Range(cell).Validation.Type
+            except excel.ApplicationDefinedError:  # (no rule there)
+                return None
+
+        t = time.perf_counter()
+        self.assertGreater(vis("C2:C").Areas.Count, 20000)
+        vis("C2:C").Value = 7
+        first = next(i for i in range(n) if side(i) == "Buy") + 2
+        vis("E2:E").Formula = f"=C{first}*2"  # (written for the first cell shown, as Excel takes one formula for several areas)
+        self.assertEqual((ws.Range(f"C{buy}").Value2, ws.Range(f"C{sell}").Value2), (7, (sell - 2) % 50))
+        self.assertEqual((ws.Range(f"E{buy}").Formula, ws.Range(f"E{sell}").Value2), (f"=C{buy}*2", None))
+        vis("A2:E").Locked = False
+        self.assertEqual((ws.Range(f"A{buy}").Locked, ws.Range(f"A{sell}").Locked), (False, True))
+        vis("B2:B").Validation.Delete()
+        vis("C2:C").Validation.Add(excel.xlValidateWholeNumber, excel.xlValidAlertStop, excel.xlBetween, "0", "100")
+        self.assertEqual([rule(f"B{buy}"), rule(f"B{sell}"), rule(f"C{buy}"), rule(f"C{sell}")],
+                         [None, excel.xlValidateList, excel.xlValidateWholeNumber, None])
+        vis("A2:E").FormatConditions.Delete()
+        self.assertEqual((ws.Range(f"A{buy}").FormatConditions.Count, ws.Range(f"A{sell}").FormatConditions.Count), (0, 1))
+        other = excel.Worksheets.Add(After=ws)
+        vis("A1:E").Copy(other.Range("A1"))  # (the rules hold a range for every run by now)
+        self.assertEqual(other.UsedRange.Rows.Count, sum(1 for i in range(n) if side(i) == "Buy") + 1)
+        self.assertEqual((other.Range("A1").Value2, other.Range("C2").Value2), ("Id", 7))
+        vis("A2:E").ClearFormats()
+        vis("A2:A").EntireRow.Hidden = True
+        self.assertLess(time.perf_counter() - t, 25.0)
+        self.assertTrue(ws.Rows(buy).Hidden)
+
     def test_a_conditional_format_reads_the_same_cells_after_a_clear_and_takes_a_filters_rows(self):
         # the rule's formulas are written for its first cell: =$B2>5 over A2:B10 stayed =$B2>5 over A4:B10 once A2:B3
         # had made way, so row 4 read row 2 and the rows that were red weren't

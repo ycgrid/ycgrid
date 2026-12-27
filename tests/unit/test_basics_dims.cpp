@@ -1946,6 +1946,281 @@ TEST_CASE("A copied row pasted over a list gives each row its rules, however man
   CHECK(t.d.S(sh)->cond_formats->front().ranges == std::vector<Rect>{Rect{1, 0, rows, 5}});
 }
 
+TEST_CASE("The fill handle gives each filled cell its source cell's rules, a few cells or a long list") {
+  // each filled cell was a paste of its own with its source cell's conditional formats, which asked every rule and
+  // wrote its formulas for that cell: two rows of a list with a rule filled down its 300,000 rows took 15 s
+  using yc::core::Rect;
+  const auto build = [&](yctest::Doc& t, uint32_t n) {
+    const uint32_t sh = t.sheet();
+    std::vector<yc::core::Value> v;
+    for (uint32_t r = 0; r <= n; ++r) {
+      v.push_back(yc::core::Value::String(r == 0 ? "Side" : r % 2 ? "Buy" : "Sell"));
+      for (uint32_t c = 1; c < 6; ++c) v.push_back(r ? yc::core::Value::Number(r % 9 + c) : yc::core::Value::String(std::string(1, static_cast<char>('a' + c))));
+    }
+    t.d.SetValues(sh, Rect{0, 0, n, 5}, v);
+    yc::model::CfRule all, part;
+    all.type = part.type = yc::model::CfType::Expression;
+    all.ranges = {Rect{1, 0, n, 5}};
+    all.formula1 = "$B2>5";
+    part.ranges = {Rect{1, 2, 30, 3}};  // C2:D31
+    part.formula1 = "C2>1";
+    t.d.SetCondFormats(sh, {all, part});
+    yc::model::DvRule list, custom;
+    list.type = yc::model::DvType::List;
+    list.formula1 = "1,2,3";
+    custom.type = yc::model::DvType::Custom;
+    custom.formula1 = "=$A2<>\"\"";
+    t.d.SetValidation(sh, Rect{1, 1, 20, 2}, list);   // B2:C21
+    t.d.SetValidation(sh, Rect{1, 4, n, 4}, custom);  // E2:E(n+1)
+    t.d.Recalc();
+  };
+  const auto rules_of = [&](const yctest::Doc& t) {
+    std::map<std::pair<uint32_t, uint32_t>, std::set<std::string>> out;
+    const auto* s = t.d.S(t.sheet());
+    for (const auto& r : *s->cond_formats) {
+      const std::string name = r.formula1.find("$B") != std::string::npos ? "all" : "part";
+      for (const Rect& x : r.ranges) {
+        for (uint32_t rr = x.r0; rr <= x.r1; ++rr) {
+          for (uint32_t cc = x.c0; cc <= x.c1; ++cc) out[{rr, cc}].insert(name);
+        }
+      }
+    }
+    for (const auto& r : *s->validations) {
+      const std::string name = r.type == yc::model::DvType::List ? "list" : "custom";
+      for (const Rect& x : r.ranges) {
+        for (uint32_t rr = x.r0; rr <= x.r1; ++rr) {
+          for (uint32_t cc = x.c0; cc <= x.c1; ++cc) out[{rr, cc}].insert(name);
+        }
+      }
+    }
+    return out;
+  };
+  struct Fill {
+    const char* what;
+    Rect src;
+    bool down;       // else to the right
+    uint32_t reach;  // the last row (column) filled, counted from the list's end: 0 = its last row
+  };
+  // 40 rows: a paste a cell (up to 256 cells); 150 and 700: the rules once for the fill
+  for (const uint32_t n : {40u, 150u, 700u}) {
+    const Fill fills[] = {
+        {"a row down its list", Rect{1, 0, 1, 5}, true, 0},
+        {"two rows down their list", Rect{1, 0, 2, 5}, true, 0},
+        {"two rows under different rules", Rect{30, 0, 31, 5}, true, 0},  // (C31:D31 is the last row of the second rule)
+        {"two columns to the right", Rect{1, 0, n, 1}, false, 0},
+        {"a column out of the list", Rect{1, 5, n, 5}, false, 3},  // F into G:I, where no rule is
+    };
+    for (const Fill& f : fills) {
+      for (const int type : {0, 1, 3, 4}) {  // the default, Copy Cells, Formatting Only, Without Formatting
+        yctest::Doc t;
+        build(t, n);
+        const uint32_t sh = t.sheet();
+        const auto before = rules_of(t);
+        const std::vector<yc::model::CfRule> rules_before = *t.d.S(sh)->cond_formats;
+        const Rect dest = f.down ? Rect{f.src.r0, f.src.c0, n, f.src.c1} : Rect{f.src.r0, f.src.c0, f.src.r1, f.reach ? f.src.c1 + f.reach : 5};
+        t.d.Begin("fill");
+        t.d.AutoFill(sh, f.src, dest, type);
+        t.d.Commit();
+        t.d.Recalc();
+        auto want = before;
+        for (uint32_t r = dest.r0; r <= dest.r1; ++r) {
+          for (uint32_t c = dest.c0; c <= dest.c1; ++c) {
+            if (f.src.Contains(r, c)) continue;
+            const uint32_t sr = f.down ? f.src.r0 + (r - f.src.r0) % f.src.Rows() : r;
+            const uint32_t sc = f.down ? c : f.src.c0 + (c - f.src.c0) % f.src.Cols();
+            // Formatting Only brings the conditional formats, Without Formatting the validation, the others both
+            std::set<std::string> now;
+            const auto under = before.find({r, c}), from = before.find({sr, sc});
+            for (const char* name : {"all", "part", "list", "custom"}) {
+              const bool cf = name[0] == 'a' || name[0] == 'p';
+              const auto& taken = (cf ? type != 4 : type != 3) ? from : under;
+              if (taken != before.end() && taken->second.count(name)) now.insert(name);
+            }
+            if (now.empty()) want.erase({r, c});
+            else want[{r, c}] = now;
+          }
+        }
+        INFO(n << " rows, " << f.what << ", type " << type);
+        CHECK(rules_of(t) == want);
+        for (const auto& r : *t.d.S(sh)->cond_formats) {
+          const Rect& first = r.ranges.front();
+          if (r.formula1.find("$B") != std::string::npos) CHECK(r.formula1 == "$B" + std::to_string(first.r0 + 1) + ">5");
+          else CHECK(r.formula1 == yc::core::ColumnName(first.c0) + std::to_string(first.r0 + 1) + ">1");
+        }
+        // down its own list every lane is under its source's rules already: they are the ranges they were
+        if (f.src.r0 == 1 && f.down && f.src.Rows() == 1 && n > 64 && type != 4) {
+          // (the first rule; the second one's C2:D31 takes the rows under it)
+          CHECK(t.d.S(sh)->cond_formats->front().ranges == rules_before.front().ranges);
+        }
+        REQUIRE(t.d.Undo());
+        CHECK(rules_of(t) == before);
+        CHECK(*t.d.S(sh)->cond_formats == rules_before);
+      }
+    }
+  }
+  // and a long list in a moment
+  yctest::Doc t;
+  const uint32_t rows = 100000, sh = t.sheet();
+  build(t, rows);
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("fill");
+  t.d.AutoFill(sh, Rect{1, 0, 2, 5}, Rect{1, 0, rows, 5}, 0);
+  t.d.Commit();
+  CHECK(Seconds(t0) < Limit(3.0));
+  CHECK(std::string(t.d.S(sh)->GetValue(rows, 0).str()) == (rows % 2 ? "Buy" : "Sell"));
+}
+
+TEST_CASE("Merge Across over many rows takes the rules off its cells at once") {
+  // a clear a row cut the rules' ranges around each row and walked what the rows before had left: 30,000 rows of a
+  // list with a conditional format and a validation rule took 21 s, 300,000 never ended
+  using yc::core::Rect;
+  for (const uint32_t n : {8u, 300u, 30000u}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    std::vector<yc::core::Value> v;
+    for (uint32_t r = 0; r < n; ++r) {
+      for (uint32_t c = 0; c < 3; ++c) v.push_back(yc::core::Value::Number(r % 9 + c));
+    }
+    t.d.SetValues(sh, Rect{1, 0, n, 2}, v);
+    yc::model::CfRule all;
+    all.type = yc::model::CfType::Expression;
+    all.ranges = {Rect{1, 0, n, 2}};
+    all.formula1 = "$A2>5";
+    t.d.SetCondFormats(sh, {all});
+    yc::model::DvRule list;
+    list.type = yc::model::DvType::List;
+    list.formula1 = "1,2,3";
+    t.d.SetValidation(sh, Rect{1, 0, n, 1}, list);  // A2:B(n+1)
+    const auto t0 = std::chrono::steady_clock::now();
+    t.d.Begin("merge");
+    REQUIRE(t.d.Merge(sh, Rect{2, 0, n - 1, 2}, /*across=*/true));  // rows 3 to n
+    t.d.Commit();
+    INFO(n << " rows");
+    CHECK(Seconds(t0) < Limit(3.0));
+    CHECK(t.d.S(sh)->merges->size() == n - 2);
+    // the first cell of each row keeps its rules, the others lose theirs; the rows around are as they were
+    uint64_t cf = 0, dv = 0;
+    for (const auto& r : *t.d.S(sh)->cond_formats) {
+      for (const Rect& x : r.ranges) cf += x.Count();
+      CHECK(r.formula1 == "$A" + std::to_string(r.ranges.front().r0 + 1) + ">5");
+    }
+    for (const auto& r : *t.d.S(sh)->validations) {
+      for (const Rect& x : r.ranges) dv += x.Count();
+    }
+    CHECK(cf == 3 + 3 + (n - 2));  // A2:C2, the last row, and A3:A(n)
+    CHECK(dv == 2 + 2 + (n - 2));
+    REQUIRE(t.d.Undo());
+    REQUIRE(t.d.S(sh)->cond_formats->size() == 1);
+    CHECK(t.d.S(sh)->cond_formats->front().ranges == all.ranges);
+  }
+}
+
+TEST_CASE("A copy of the rows a filter shows brings each row's rules, taken once for all its runs") {
+  // each run's copy asked every rule for its ranges: the rows a filter shows of a list whose rules had been left a
+  // range a run (their cells cleared, or given a rule of their own, on the rows shown) were never copied
+  using yc::core::Rect;
+  const auto shown_row = [](uint32_t r) { return r >= 1 && r % 5 != 0 && r % 5 != 3; };  // (rows by their index: 0 is the header)
+  const auto runs_of = [&](uint32_t n) {
+    std::vector<Rect> runs;
+    for (uint32_t r = 1; r <= n; ++r) {
+      if (!shown_row(r)) continue;
+      if (!runs.empty() && runs.back().r1 + 1 == r) runs.back().r1 = r;
+      else runs.push_back(Rect{r, 0, r, 5});
+    }
+    return runs;
+  };
+  const auto names_at = [](const yc::model::Sheet& s, uint32_t r, uint32_t c) {
+    std::set<std::string> out;
+    for (const auto& x : *s.cond_formats) {
+      if (std::any_of(x.ranges.begin(), x.ranges.end(), [&](const Rect& a) { return a.Contains(r, c); })) out.insert(x.formula1.find("$B") != std::string::npos ? "all" : "part");
+    }
+    for (const auto& x : *s.validations) {
+      if (std::any_of(x.ranges.begin(), x.ranges.end(), [&](const Rect& a) { return a.Contains(r, c); })) out.insert(x.type == yc::model::DvType::List ? "list" : "custom");
+    }
+    return out;
+  };
+  for (const uint32_t n : {30u, 300u}) {  // a copy a run (up to 16 runs), and the rules once for all
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    std::vector<yc::core::Value> v;
+    for (uint32_t r = 0; r <= n; ++r) {
+      for (uint32_t c = 0; c < 6; ++c) v.push_back(yc::core::Value::Number(r * 10 + c));
+    }
+    t.d.SetValues(sh, Rect{0, 0, n, 5}, v);
+    yc::model::CfRule all, part;
+    all.type = part.type = yc::model::CfType::Expression;
+    all.ranges = {Rect{1, 0, n, 5}};
+    all.formula1 = "$B2>5";
+    part.ranges = {Rect{1, 2, 25, 3}, Rect{28, 2, n, 2}};  // C2:D26 and C29:C(n+1)
+    part.formula1 = "C2>1";
+    t.d.SetCondFormats(sh, {all, part});
+    yc::model::DvRule list, custom;
+    list.type = yc::model::DvType::List;
+    list.formula1 = "1,2,3";
+    custom.type = yc::model::DvType::Custom;
+    custom.formula1 = "=$A2<>\"\"";
+    t.d.SetValidation(sh, Rect{1, 1, 20, 2}, list);
+    t.d.SetValidation(sh, Rect{1, 4, n, 4}, custom);
+    const std::vector<Rect> runs = runs_of(n);
+    yc::engine::ClipData clip = t.d.CopyRuns(sh, runs);
+    clip.carry_notes = true;
+    const uint32_t other = t.d.AddSheet("Other");
+    t.d.Begin("paste");
+    t.d.Paste(other, 0, 0, clip);
+    t.d.Commit();
+    INFO(n << " rows, " << runs.size() << " runs");
+    uint32_t k = 0;  // the row of the copy
+    for (const Rect& run : runs) {
+      for (uint32_t r = run.r0; r <= run.r1; ++r, ++k) {
+        for (uint32_t c = 0; c < 6; ++c) {
+          if (names_at(*t.d.S(other), k, c) != names_at(*t.d.S(sh), r, c)) FAIL("row " << r << " column " << c << " pasted in row " << k);
+        }
+        CHECK(t.d.S(other)->GetValue(k, 1).AsDouble() == r * 10 + 1);
+      }
+    }
+    CHECK(names_at(*t.d.S(other), k, 0).empty());  // (nothing under the copy)
+    // each rule's formulas are written for its first cell there
+    for (const auto& x : *t.d.S(other)->cond_formats) {
+      const Rect& first = x.ranges.front();
+      if (x.formula1.find("$B") != std::string::npos) CHECK(x.formula1 == "$B" + std::to_string(first.r0 + 1) + ">5");
+      else CHECK(x.formula1 == yc::core::ColumnName(first.c0) + std::to_string(first.r0 + 1) + ">1");
+    }
+  }
+  // a long list whose rule holds a range for every run the filter hides: its shown rows are copied in a moment
+  yctest::Doc t;
+  const uint32_t rows = 100000, sh = t.sheet();
+  std::vector<yc::core::Value> v;
+  for (uint32_t r = 0; r <= rows; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) v.push_back(yc::core::Value::Number(r % 9 + c));
+  }
+  t.d.SetValues(sh, Rect{0, 0, rows, 2}, v);
+  yc::model::CfRule all;
+  all.type = yc::model::CfType::Expression;
+  all.ranges = {Rect{1, 0, rows, 2}};
+  all.formula1 = "$B2>5";
+  t.d.SetCondFormats(sh, {all});
+  std::vector<Rect> runs = runs_of(rows);
+  for (Rect& run : runs) run.c1 = 2;
+  yc::model::DvRule whole;
+  whole.type = yc::model::DvType::WholeNumber;
+  whole.formula1 = "0";
+  whole.formula2 = "100";
+  t.d.Begin("rules");
+  t.d.ClearCondFormats(sh, runs);          // the rule stays on the rows between the runs
+  t.d.SetValidationAreas(sh, runs, whole);  // and a rule of the runs' own
+  t.d.Commit();
+  REQUIRE(t.d.S(sh)->cond_formats->size() == 1);
+  CHECK(t.d.S(sh)->cond_formats->front().ranges.size() > 30000);
+  REQUIRE(t.d.S(sh)->validations->size() == 1);
+  CHECK(t.d.S(sh)->validations->front().ranges.size() == runs.size());
+  const auto t0 = std::chrono::steady_clock::now();
+  const yc::engine::ClipData clip = t.d.CopyRuns(sh, runs);
+  CHECK(Seconds(t0) < Limit(3.0));
+  CHECK(clip.rules.empty());
+  REQUIRE(clip.validations.size() == 1);
+  CHECK(clip.validations.front().rule.ranges == std::vector<Rect>{Rect{0, 0, clip.rows - 1, 2}});
+}
+
 TEST_CASE("Paste: a merged cell pasted over 100,000 cells is done in a moment") {
   // each tile's paste removed the merged areas under it by walking every merged area, and added its own: the list
   // grew a tile at a time (the same shape as the rules' ranges)

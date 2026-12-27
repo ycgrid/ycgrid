@@ -944,6 +944,8 @@ class Document : public formula::SheetResolver {
   // every rule of the sheet at once, in priority order (the Rules Manager's OK / Apply); id 0 gets a new id
   void SetCondFormats(uint32_t sheet, std::vector<model::CfRule> rules);
   void SetValidation(uint32_t sheet, const Rect& area, const model::DvRule& rule);  // replaces the old rules inside area
+  // one rule over many areas, its formulas written for the first area's first cell
+  void SetValidationAreas(uint32_t sheet, const std::vector<Rect>& areas, const model::DvRule& rule);
   // a rule's formulas written for the cell `from` written again for `to` (a part of the rule that becomes a rule of its own)
   void RebaseValidation(model::DvRule& r, core::CellPos from, core::CellPos to);
   void ClearValidation(uint32_t sheet, const Rect& area);
@@ -1809,9 +1811,15 @@ class Document : public formula::SheetResolver {
   void WritePastedValidations(uint32_t sheet, PastedValidations& pasted);
   void PasteEachTile(uint32_t sheet, uint32_t r, uint32_t c, uint32_t tile_r, uint32_t tile_c, const ClipData& clip, PasteMode mode, bool transpose,
                      bool skip_blanks, PasteOp op);
-  bool copy_without_rules_ = false;  // RunsRules (lanes): a copy takes no conditional formats, Done writes them
+  // RunsRules (lanes): a copy takes no conditional formats, Done writes them. A copy of many runs: taken once for all
+  mutable bool copy_without_rules_ = false;
+  // the conditional formats and validation rules of many copied runs of rows (in row order), placed as the runs lie in
+  // the copy, one under the other; false when the runs aren't in order (each run's copy then brings its own)
+  bool CopyRulesOfRuns(const model::Sheet& s, const std::vector<Rect>& runs, ClipData* out) const;
   // a rule's formula written for one first cell, written for another (relative references move with it)
   std::string MovedRuleFormula(const std::string& f, core::CellPos from, core::CellPos to) const;
+  // a rule's areas as Excel lists them (B2:B10, not B2,B3:B10), its formulas following its first cell; up to 64 areas
+  void TidyRuleAreas(model::CfRule& rule) const;
   // one copied cell's conditional formats hold every cell of its tiles from (r, c) already, each as the copy would
   // have it, and no other rule does: pasted there, the rules stay as they are
   bool RulesHoldAlready(uint32_t sheet, const ClipData& clip, uint32_t r, uint32_t c, uint32_t tile_r, uint32_t tile_c) const;

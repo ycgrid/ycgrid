@@ -2586,6 +2586,24 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       return false;
     }));
   }
+  if (m == "range.cuts_merge_any") {  // range.cuts_merge of many areas, in one request
+    const std::vector<Rect> wants = AreasOf(p);
+    const bool arrays = p.GetBool("arrays", false), merges = p.GetBool("merges", true);
+    return MV::Bool(eng.Call([&](Document& d) {
+      const model::Sheet* s = d.S(sheet);
+      if (!s || wants.empty()) return false;
+      const engine::AreaLookup where(wants);
+      for (const Rect& mr : *s->merges) {
+        if (merges && !mr.IsCell() && where.Meets(mr) && !where.Holds(mr)) return true;
+      }
+      if (arrays) {
+        for (const auto& [k, sp] : *s->spills) {
+          if (sp.cse && where.Meets(sp.rect) && !where.Holds(sp.rect)) return true;
+        }
+      }
+      return false;
+    }));
+  }
   if (m == "range.merge_state") {
     const MV* rv = p.Get("rect");
     if (!rv) return MV::Int(0);
@@ -3008,6 +3026,34 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   }
 
   // ---- Range: write (Python writes don't go on the undo stack, like Excel clears undo after running a macro) ----
+  if (m == "range.set_moved") {
+    // one formula over many areas, written for `base` (the first area's first cell): each area gets it moved to its own
+    // first cell. The client's text for each, 240,000 conversions in Python for the cells a filter shows of a long
+    // list, took 2.5 s. Asked only where no reference leaves the sheet in any area (the client looks at the outermost)
+    const auto& rects = Need(p, "rects").a;
+    const MV& b = Need(p, "base");
+    const std::string text = p.GetStr("values");
+    if (b.a.size() < 2 || text.size() < 2 || text[0] != '=') return Err(ec, em, "E_UNSUPPORTED", "range.set_moved takes a formula and its base"), MV();
+    const core::CellPos base{static_cast<uint32_t>(b.a[0].i), static_cast<uint32_t>(b.a[1].i)};
+    MV texts = MV::Array();
+    bool read = false;
+    eng.Call([&](Document& d) {
+      const formula::ParseResult pr = formula::Parse(std::string_view(text).substr(1), base, &d);
+      if (!pr.ok) return;
+      read = true;
+      for (const MV& x : rects) {
+        const Rect r = RectOf(x);
+        texts.Push(MV::Str("=" + formula::ToA1(pr.root, core::CellPos{r.r0, r.c0}, &d)));
+      }
+    });
+    if (!read) return Err(ec, em, "E_UNSUPPORTED", "the formula is one the areas take one by one"), MV();  // (they report it)
+    MV q = MV::Map();
+    for (const char* k : {"sheet", "kind", "events", "one_of_areas", "rects"}) {
+      if (const MV* v = p.Get(k)) q.Set(k, *v);
+    }
+    q.Set("texts", std::move(texts));
+    return Dispatch(c, "range.set", q, ec, em);
+  }
   if (m == "range.set" && p.Has("rects")) {
     // one value over many areas, or a formula with its text for each: one request, the areas written in order up to one
     // refused (a request an area took 3 s over 2,900 areas; feature walk f37-22)
@@ -3017,16 +3063,74 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     }
     const MV* texts = p.Get("texts");
     const auto& rects = Need(p, "rects").a;
-    for (size_t i = 0; i < rects.size(); ++i) {
-      q.Set("rect", rects[i]);
-      if (texts && i < texts->a.size()) q.Set("values", texts->a[i]);
-      Dispatch(c, m, q, ec, em);
-      if (ec && !ec->empty()) return MV();
+    // very many of them (the cells a filter shows of a long list: SpecialCells(xlCellTypeVisible).Value = 5) are
+    // written in one call of the engine, below: a call an area, each waiting for the engine twice, took 9 s for
+    // 120,000 areas. One value, or a formula's text for each; rows that are too many to have their heights fitted
+    const MV* one_value = p.Get("values");
+    uint64_t row_count = 0;
+    for (const MV& x : rects) {
+      const Rect r = RectOf(x);
+      row_count += r.r1 >= r.r0 ? uint64_t{r.r1} - r.r0 + 1 : 0;
     }
-    return {};
+    const bool together = rects.size() > 16 && row_count > 2000 && !p.Has("all_rows") &&
+                          (texts ? texts->a.size() == rects.size() : !one_value || one_value->t != MV::T::Array);
+    if (!together) {
+      for (size_t i = 0; i < rects.size(); ++i) {
+        q.Set("rect", rects[i]);
+        if (texts && i < texts->a.size()) q.Set("values", texts->a[i]);
+        Dispatch(c, m, q, ec, em);
+        if (ec && !ec->empty()) return MV();
+      }
+      return {};
+    }
   }
   if (m == "range.set") {
-    const Rect asked = RectOf(Need(p, "rect"));
+    // (several areas written together: `rects`, see above)
+    std::vector<Rect> given;
+    std::vector<MV> given_texts;
+    if (const MV* rs = p.Get("rects")) {
+      for (const MV& x : rs->a) given.push_back(RectOf(x));
+      if (const MV* ts = p.Get("texts")) given_texts = ts->a;
+      // the rows a filter hides inside an area stay as they are, as for one area; a formula's areas go as they are
+      // given when the filter cuts none of them, else area by area
+      bool cut = false;
+      eng.Call([&](Document& d) {
+        const model::Sheet* s = d.S(sheet);
+        if (!s) return;
+        std::vector<Rect> tall, shown;
+        for (const Rect& r : given) {
+          if (r.r1 > r.r0) tall.push_back(r);
+        }
+        if (tall.empty()) return;
+        shown = engine::FilterShownRuns(*s, tall);
+        if (shown == tall) return;
+        if (!given_texts.empty()) {
+          cut = true;
+          return;
+        }
+        std::vector<Rect> next;
+        for (const Rect& r : given) {
+          if (r.r1 == r.r0) next.push_back(r);
+        }
+        next.insert(next.end(), shown.begin(), shown.end());
+        given = std::move(next);
+      });
+      if (cut) {
+        MV q = MV::Map();
+        for (const char* k : {"sheet", "kind", "events", "values", "one_of_areas"}) {
+          if (const MV* v = p.Get(k)) q.Set(k, *v);
+        }
+        for (size_t i = 0; i < given.size(); ++i) {
+          q.Set("rect", p.Get("rects")->a[i]);
+          q.Set("values", given_texts[i]);
+          Dispatch(c, m, q, ec, em);
+          if (ec && !ec->empty()) return MV();
+        }
+        return {};
+      }
+      if (given.empty()) return {};
+    }
+    const Rect asked = given.empty() ? RectOf(Need(p, "rect")) : given.front();
     // one value written over rows of a filtered list goes into the rows the filter shows, as Excel 16's Range.Value
     // does (measured: "z" into E2:E9 under Side = Buy left E3, E6, E7); an array of values, or a formula, as it is
     // (a formula too: each run of rows gets it as the cells there would, its relative references moved to them:
@@ -3035,7 +3139,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     // many as the filter's gaps, not the column's rows
     std::vector<Rect> many;      // the runs of rows a filter shows, written in one call of the engine
     std::vector<MV> many_texts;  // a formula: its text for each run
-    if (!p.GetBool("all_rows") && asked.r1 > asked.r0) {
+    if (!given.empty()) {
+      many = std::move(given);
+      many_texts = std::move(given_texts);
+    } else if (!p.GetBool("all_rows") && asked.r1 > asked.r0) {
       const MV* v0 = p.Get("values");
       const bool formula = v0 && v0->t == MV::T::Str && !v0->s.empty() && v0->s[0] == '=';
       const bool one = !v0 || v0->t != MV::T::Array;
@@ -3073,7 +3180,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     // height: a text with a line break, or a row of the range that isn't at the standard height; a script streaming
     // numbers into standard rows waits for nothing
     std::vector<std::pair<uint32_t, int32_t>> fit;
-    if (kind != "formula" && asked.r1 != kRowEnd && asked.r1 >= asked.r0 && asked.c1 >= asked.c0 && asked.Rows() <= 2000 && asked.Count() <= 20000) {
+    if (kind != "formula" && !p.Has("rects") && asked.r1 != kRowEnd && asked.r1 >= asked.r0 && asked.c1 >= asked.c0 && asked.Rows() <= 2000 &&
+        asked.Count() <= 20000) {
       const bool scalar0 = !asked_vals || asked_vals->t != MV::T::Array;
       auto at = [&](uint32_t i, uint32_t j) -> const MV* {
         if (scalar0) return asked_vals;
@@ -5101,6 +5209,32 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       } else {
         d.SetRowHeight(sheet, first, std::min<uint32_t>(last, d.S(sheet) ? d.S(sheet)->row_limit - 1 : last), static_cast<int32_t>(std::lround(p.GetDouble("points") / 0.75)));
       }
+    });
+    return {};
+  }
+  if (m == "dims.hide_rows") {
+    // Range.EntireRow.Hidden over many areas (the rows a filter shows): dims.set for each was a request and a pass over
+    // the rows' sizes an area, 13 s for 120,000
+    const std::vector<Rect> areas = AreasOf(p);
+    const bool hidden = p.GetBool("hidden");
+    eng.Call([&](Document& d) {
+      d.ForeignWrite();
+      const model::Sheet* s = d.S(sheet);
+      if (!s) return;
+      std::vector<std::pair<int64_t, bool>> lines;
+      for (const Rect& a : areas) {
+        if (a.r0 >= s->row_limit) continue;
+        const Rect rows{a.r0, 0, std::min(a.r1, s->row_limit - 1), 0};
+        if (hidden) {
+          for (uint32_t row = rows.r0; row <= rows.r1; ++row) lines.emplace_back(row, true);
+          continue;
+        }
+        // shown on a filtered list: the rows it shows of each area, as dims.set
+        for (const Rect& run : engine::FilterShownRuns(*s, {rows}, true)) {
+          for (uint32_t row = run.r0; row <= run.r1; ++row) lines.emplace_back(row, false);
+        }
+      }
+      d.HideLineRuns(sheet, true, lines);
     });
     return {};
   }

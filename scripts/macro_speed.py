@@ -57,6 +57,9 @@ def calls(n):
     def table(w, X):
         return w.ListObjects(1) if w.ListObjects.Count else w.ListObjects.Add(1, w.Range(whole), None, 1)
 
+    def vis(w, X, cols="A2:G"):
+        return w.Range(f"{cols}{last}").SpecialCells(X.xlCellTypeVisible)
+
     def longest(w, *steps):
         """The steps one after another: the seconds the longest took (a macro's line each, not one call)."""
         worst = 0.0
@@ -118,6 +121,20 @@ def calls(n):
         ("AutoFill", lambda w, X: (setattr(w.Range("H2"), "Formula", "=D2+1"), w.Range("H2").AutoFill(w.Range(f"H2:H{last}"))), False),
         ("Copy to a range beside", lambda w, X: w.Range(f"F2:F{last}").Copy(w.Range("J2")), False),
         ("a row copied over the list", lambda w, X: w.Range("A2:G2").Copy(w.Range(f"A3:G{last}")), False),
+        ("AutoFill two rows down the list", lambda w, X: w.Range("A2:G3").AutoFill(w.Range(f"A2:G{last}")), False),
+        ("Merge across the list's rows", lambda w, X: w.Range(f"A2:G{last}").Merge(True), False),
+        # ---- the cells a filter shows as SpecialCells(xlCellTypeVisible) gives them: an area for each run of rows
+        ("visible cells: a value", lambda w, X: setattr(vis(w, X, "D2:D"), "Value", 5), False),
+        ("visible cells: a formula", lambda w, X: setattr(vis(w, X, "G2:G"), "Formula", "=D2*2"), False),
+        ("visible cells: Interior.Color", lambda w, X: setattr(vis(w, X).Interior, "Color", 65535), False),
+        ("visible cells: Locked", lambda w, X: setattr(vis(w, X), "Locked", False), False),
+        ("visible cells: ClearFormats", lambda w, X: vis(w, X).ClearFormats(), False),
+        ("visible cells: Validation.Delete, then Add", lambda w, X: longest(
+            w, lambda: vis(w, X, "C2:C").Validation.Delete(),
+            lambda: vis(w, X, "D2:D").Validation.Add(X.xlValidateWholeNumber, X.xlValidAlertStop, X.xlBetween, "0", "100")), False),
+        ("visible cells: FormatConditions.Delete, then Copy", lambda w, X: longest(
+            w, lambda: vis(w, X).FormatConditions.Delete(), lambda: vis(w, X).Copy(X.Worksheets.Add(After=w).Range("A1"))), False),
+        ("visible cells: EntireRow.Delete", lambda w, X: vis(w, X, "A2:A").EntireRow.Delete(), False),
         ("Copy, PasteSpecial values", paste_values, False),
         ("Copy to a new sheet", copy_out, False),
         ("Replace", lambda w, X: w.Range(f"B2:B{last}").Replace("S3", "Z3"), False),

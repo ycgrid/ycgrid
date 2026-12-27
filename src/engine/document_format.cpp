@@ -829,14 +829,21 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
   // the cells after the first lose their conditional formats, data validation and notes, the first keeps its own
   // (Excel 16, measured 2026-11-29: B2:C3 merged over validation on B2:B6, a rule on C2:C6 and a note on B3 leaves
   // validation on B2 and B4:B6, the rule on C4:C6 and no note; an UnMerge brings none back)
-  for (const Rect& b : blocks) {
-    auto meets = [&](const auto& rules) {
-      return std::any_of(rules.begin(), rules.end(), [&](const auto& r) {
-        return std::any_of(r.ranges.begin(), r.ranges.end(), [&](const Rect& x) { return x.Intersects(b); });
-      });
-    };
-    if (meets(*S(sheet)->cond_formats)) ClearCondFormats(sheet, b);
-    if (meets(*S(sheet)->validations)) ClearValidation(sheet, b);
+  // (all the blocks at once: a clear a block, Merge Across's every row, cut the rules' ranges around each and walked
+  // what the rows before had left: 30,000 rows of a list with a rule took 21 s, 300,000 never ended)
+  if (blocks.size() > 16) {
+    ClearCondFormats(sheet, blocks);
+    ClearValidation(sheet, blocks);
+  } else {
+    for (const Rect& b : blocks) {
+      auto meets = [&](const auto& rules) {
+        return std::any_of(rules.begin(), rules.end(), [&](const auto& r) {
+          return std::any_of(r.ranges.begin(), r.ranges.end(), [&](const Rect& x) { return x.Intersects(b); });
+        });
+      };
+      if (meets(*S(sheet)->cond_formats)) ClearCondFormats(sheet, b);
+      if (meets(*S(sheet)->validations)) ClearValidation(sheet, b);
+    }
   }
   if (Sheet* ns = M(sheet); ns && !ns->notes->empty()) {
     auto in_blocks = [&](uint64_t k) {
