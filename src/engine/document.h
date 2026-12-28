@@ -2078,20 +2078,24 @@ class Document : public formula::SheetResolver {
   // it is calculated (SetDynamicDeps); one whose names stand for the same cells until a name, a table or a sheet
   // changes then leaves volatile_ for steady_, and waits for those cells like a formula that names them itself.
   // (Every formula with a name was calculated at every edit: 300,000 lookups in a named list, a second each time.)
-  std::unordered_set<uint64_t> steady_;
+  // (true: one of its names follows the tables too, so it waits when a table changes; the others only when a name or
+  // a sheet does: a row typed under any table calculated every lookup in a named list again)
+  std::unordered_map<uint64_t, bool> steady_;
   // the formula whose reads SetDynamicDeps has just registered, until its result is stored: a steady formula whose
   // result is stored without that (a circular reference's rounds, arrays settled together) may have read other cells
   // than those it waits for, and waits at every calculation again
   uint64_t recorded_ = ~0ull;
   struct NameInfo {
     bool steady = false;                         // nothing but its cells' values changes what it gives
+    bool by_table = false;                       // ... and the tables: a table's name, a structured reference, no such name yet
     std::vector<std::pair<uint32_t, Rect>> refs;  // the cells its text names
   };
   std::unordered_map<std::string, NameInfo> name_info_;  // by the sheet asked on and the name, for names_state_
-  uint64_t names_state_ = 0;        // the names, tables and sheets as steady_ and name_info_ took them
+  uint64_t names_state_ = 0;        // the names and sheets as steady_ and name_info_ took them,
+  uint64_t tables_state_ = 0;       // and the tables
   bool names_state_known_ = false;  // (not worked out while no formula could be steady)
   bool name_formulas_ = false;      // a formula that is dynamic by its names alone was registered
-  uint64_t NamesState() const;
+  std::pair<uint64_t, uint64_t> NamesState() const;  // (the names and sheets, the tables)
   void FollowNames();
   const NameInfo& NameInfoOf(std::string_view name, uint32_t scope, int depth = 0);
   void ForgetDynamic(uint64_t key) {  // its registrations go: it waits at every calculation again until it is calculated

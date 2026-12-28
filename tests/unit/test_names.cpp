@@ -573,6 +573,7 @@ TEST_CASE("A formula that reads cells through a name waits for those cells, not 
     t.d.Recalc();
     REQUIRE(t.d.S(sh)->tables->front().range == yctest::Doc::Range("P1:Q5"));
     CHECK(t.N("F1") == 2 + 3 + 4 + 5 + 20 + 300 + 40);
+    CHECK(evaluated() < 5);  // the formula that names the table: the lookups in the named list follow no table
     t.Set("Q5", "1000");
     CHECK(t.N("F1") == 2 + 3 + 4 + 5 + 20 + 300 + 40 + 1000);
     full();

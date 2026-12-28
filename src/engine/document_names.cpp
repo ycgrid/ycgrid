@@ -167,34 +167,37 @@ std::string ShownNameUnion(const std::string& refers_to, const formula::SheetRes
 // name may read one) and the sheets. Asked at every calculation while a formula is steady, so everything that changes
 // one of them is followed whatever path made the change (a name defined or deleted, rows inserted through its range,
 // a table grown, Undo, a sheet deleted).
-uint64_t Document::NamesState() const {
-  uint64_t h = 1469598103934665603ull;
-  const auto bytes = [&](const void* p, size_t n) {
-    const auto* b = static_cast<const unsigned char*>(p);
-    for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
-  };
-  const auto text = [&](std::string_view s) {
-    bytes(s.data(), s.size());
-    bytes("", 1);
-  };
-  const auto number = [&](uint64_t v) { bytes(&v, sizeof v); };
+std::pair<uint64_t, uint64_t> Document::NamesState() const {
+  struct Hash {
+    uint64_t h = 1469598103934665603ull;
+    void bytes(const void* p, size_t n) {
+      const auto* b = static_cast<const unsigned char*>(p);
+      for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
+    }
+    void text(std::string_view s) {
+      bytes(s.data(), s.size());
+      bytes("", 1);
+    }
+    void number(uint64_t v) { bytes(&v, sizeof v); }
+  } names, tables;
   for (const NameDef& d : *wb_.names) {
-    text(d.name);
-    number(static_cast<uint64_t>(static_cast<int64_t>(d.sheet_scope)));
-    text(d.refers_to);
+    names.text(d.name);
+    names.number(static_cast<uint64_t>(static_cast<int64_t>(d.sheet_scope)));
+    names.text(d.refers_to);
   }
   for (const auto& sc : wb_.sheets) {
-    number(sc->id);
-    text(sc->name);
+    names.number(sc->id);
+    names.text(sc->name);
     for (const model::Table& t : *sc->tables) {
-      text(t.name);
-      number((uint64_t{t.range.r0} << 32) | t.range.r1);
-      number((uint64_t{t.range.c0} << 32) | t.range.c1);
-      number((t.header ? 1u : 0u) | (t.totals ? 2u : 0u));
-      for (const auto& col : t.columns) text(col.name);
+      tables.number(sc->id);
+      tables.text(t.name);
+      tables.number((uint64_t{t.range.r0} << 32) | t.range.r1);
+      tables.number((uint64_t{t.range.c0} << 32) | t.range.c1);
+      tables.number((t.header ? 1u : 0u) | (t.totals ? 2u : 0u));
+      for (const auto& col : t.columns) tables.text(col.name);
     }
   }
-  return h;
+  return {names.h, tables.h};
 }
 
 void Document::FollowNames() {
@@ -202,17 +205,24 @@ void Document::FollowNames() {
     names_state_known_ = false;
     return;
   }
-  const uint64_t now = NamesState();
-  if (names_state_known_ && now == names_state_) return;
-  names_state_ = now;
+  const auto [names, tables] = NamesState();
+  if (names_state_known_ && names == names_state_ && tables == tables_state_) return;
+  // a table changed and nothing else: the formulas whose names follow no table keep what they wait for
+  const bool all = !names_state_known_ || names != names_state_;
+  names_state_ = names;
+  tables_state_ = tables;
   names_state_known_ = true;
   name_info_.clear();
   // the formulas that read through names wait, and wait at every calculation again until they are calculated
-  for (const uint64_t k : steady_) {
-    volatile_.insert(k);
-    AddPending(k);
+  for (auto it = steady_.begin(); it != steady_.end();) {
+    if (!all && !it->second) {
+      ++it;
+      continue;
+    }
+    volatile_.insert(it->first);
+    AddPending(it->first);
+    it = steady_.erase(it);
   }
-  steady_.clear();
 }
 
 const Document::NameInfo& Document::NameInfoOf(std::string_view name, uint32_t scope, int depth) {
@@ -237,10 +247,10 @@ const Document::NameInfo& Document::NameInfoOf(std::string_view name, uint32_t s
     } else if (const model::Table* t = model::FindTable(wb_, name, &ts)) {
       Rect r = t->Data();
       if (r.r0 > r.r1) r.r1 = r.r0;
-      info.steady = true;
+      info.steady = info.by_table = true;
       info.refs.emplace_back(ts, r);
     } else {
-      info.steady = true;  // no such name: #NAME? until the names change
+      info.steady = info.by_table = true;  // no such name: #NAME? until a name or a table of that name comes
     }
   } else if (depth < 32) {
     std::string_view body = found->refers_to;
@@ -266,12 +276,14 @@ const Document::NameInfo& Document::NameInfoOf(std::string_view name, uint32_t s
         std::vector<std::pair<std::string, int32_t>> inner;
         const std::function<void(const formula::Node&)> walk = [&](const formula::Node& x) {
           if (x.kind == formula::NK::Name) inner.emplace_back(x.str, x.ref.sheet);
+          if (x.kind == formula::NK::StructRef) info.by_table = true;
           for (const formula::Node& k : x.kids) walk(k);
         };
         walk(pr.root);
         for (size_t i = 0; info.steady && i < inner.size(); ++i) {
           const NameInfo& sub = NameInfoOf(inner[i].first, inner[i].second >= 0 ? static_cast<uint32_t>(inner[i].second) : scope, depth + 1);
           info.steady = sub.steady;
+          info.by_table = info.by_table || sub.by_table;
           info.refs.insert(info.refs.end(), sub.refs.begin(), sub.refs.end());
         }
         if (!info.steady) info.refs.clear();

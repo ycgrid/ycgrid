@@ -954,7 +954,7 @@ void Document::RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, b
   MarkLate();
   deps_.RemoveSheet(sheet);
   for (auto it = volatile_.begin(); it != volatile_.end();) it = KeySheet(*it) == sheet ? volatile_.erase(it) : std::next(it);
-  for (auto it = steady_.begin(); it != steady_.end();) it = KeySheet(*it) == sheet ? steady_.erase(it) : std::next(it);
+  for (auto it = steady_.begin(); it != steady_.end();) it = KeySheet(it->first) == sheet ? steady_.erase(it) : std::next(it);
   if (mark_pending) {  // what waits elsewhere still waits; this sheet's formulas are all marked below
     std::vector<uint64_t> here;
     for (const uint64_t k : pending_) {
@@ -2357,7 +2357,7 @@ void Document::Recalc() {
       AddPending(k);
       any = true;
     }
-    for (const uint64_t k : steady_) AddPending(k);  // (they read through names too)
+    for (const auto& kv : steady_) AddPending(kv.first);  // (they read through names too)
     any = any || !steady_.empty();
     if (!any) break;
     for (int pass = 0; pass < 64 && !Settled(); ++pass) {
@@ -3544,10 +3544,12 @@ void Document::SetDynamicDeps(uint64_t key, std::vector<std::pair<int32_t, Rect>
   constexpr uint32_t kAlways = model::FormulaDef::kVolatile | model::FormulaDef::kUdf | model::FormulaDef::kStream;
   bool steady = all && !(f->flags & kAlways) && !info.names.empty() && names_state_known_;
   std::vector<std::pair<uint32_t, Rect>> named;
+  bool by_table = false;
   for (size_t i = 0; steady && i < info.names.size(); ++i) {
     const int32_t on = info.names[i].second;
     const NameInfo& ni = NameInfoOf(info.names[i].first, on >= 0 ? static_cast<uint32_t>(on) : sheet);
     steady = ni.steady;
+    by_table = by_table || ni.by_table;
     named.insert(named.end(), ni.refs.begin(), ni.refs.end());
   }
   if (!steady) {
@@ -3562,7 +3564,7 @@ void Document::SetDynamicDeps(uint64_t key, std::vector<std::pair<int32_t, Rect>
     }
   }
   volatile_.erase(key);
-  steady_.insert(key);
+  steady_[key] = by_table;
 }
 
 const formula::RunSoFar* CalcHost::RunDown(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) {
