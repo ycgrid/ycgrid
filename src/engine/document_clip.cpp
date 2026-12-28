@@ -638,9 +638,11 @@ void Document::PasteEachTile(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
                             (!clip.rules.empty() || !s->cond_formats->empty());
       std::optional<RunsRules> rules;
       if (make_way) {
-        const bool as_they_are = shown.size() > 16 && !clip.rules.empty() && std::all_of(shown.begin(), shown.end(), [&](const Rect& x) {
-          return RulesHoldAlready(sheet, clip, x.r0, c, x.r1 - x.r0 + 1, tile_c);
-        });
+        // (the block the runs lie in is asked first: a rule that holds all of it as the copy gives it holds each run so,
+        // and asking each run moved the rule's formula there and back 120,000 times, half the time of the paste)
+        const bool as_they_are = shown.size() > 16 && !clip.rules.empty() &&
+                                 (RulesHoldAlready(sheet, clip, shown.front().r0, c, shown.back().r1 - shown.front().r0 + 1, tile_c) ||
+                                  std::all_of(shown.begin(), shown.end(), [&](const Rect& x) { return RulesHoldAlready(sheet, clip, x.r0, c, x.r1 - x.r0 + 1, tile_c); }));
         rules.emplace(*this, sheet, shown, /*lanes=*/false, /*formats_stay=*/as_they_are);
       }
       std::unordered_map<uint32_t, uint32_t> made;
@@ -1615,8 +1617,10 @@ bool Document::FillDownShown(uint32_t sheet, const Rect& a_in, bool up) {
   // the conditional formats under the runs: left as they are where every run holds the filled row's rules already (a
   // fill down its own list), else made to go for all the runs together. A paste a run, each making way on its own, cut
   // the ranges the others had left, and Ctrl+D over a filtered list of 300,000 rows never ended
+  // (the block the runs lie in first, as PasteRepeated asks)
   const bool as_they_are = dest.size() > 16 && !top.rules.empty() && !keep_rules_ &&
-                           std::all_of(dest.begin(), dest.end(), [&](const Rect& x) { return RulesHoldAlready(sheet, top, x.r0, x.c0, x.r1 - x.r0 + 1, 1); });
+                           (RulesHoldAlready(sheet, top, dest.front().r0, a.c0, dest.back().r1 - dest.front().r0 + 1, 1) ||
+                            std::all_of(dest.begin(), dest.end(), [&](const Rect& x) { return RulesHoldAlready(sheet, top, x.r0, x.c0, x.r1 - x.r0 + 1, 1); }));
   {
     RunsRules rules(*this, sheet, dest, /*lanes=*/false, /*formats_stay=*/as_they_are);
     const std::vector<char> unmerged = ClearMergesUnderRuns(sheet, dest, !top.merges.empty());
