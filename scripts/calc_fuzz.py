@@ -2,7 +2,7 @@
 r"""Random edits against a hidden YCGrid, checked against what the answer must be (see
 docs/random-testing.md).
 
-    <YCGrid>\runtime\python\python.exe -E -s scripts\calc_fuzz.py --mode recalc|undo|files [--names] [--tables] [--data] [--seed N] [--steps S] [--exe path]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\calc_fuzz.py --mode recalc|undo|files [--names] [--tables] [--data] [--lists] [--manual] [--seed N] [--steps S] [--exe path]
 
 recalc: Python writes values and formulas (sums, lookups, whole columns and rows, OFFSET, ROW(), dynamic arrays,
         other sheets) and inserts / deletes rows, columns and cells, cuts, copies, clears, copies and deletes sheets.
@@ -13,6 +13,11 @@ recalc: Python writes values and formulas (sums, lookups, whole columns and rows
         what is written under or beside them, resized, filtered, sorted and removed between the steps.
         --data: SUBTOTAL and AGGREGATE over the rows shown, and ranges sorted, filtered, cleared of duplicates, rows
         and columns hidden and shown between the steps.
+        --lists: 150 rows with columns of formulas filled down (this row's cells, the list so far, the whole list
+        looked up and counted), filled again, sorted, pasted over and filled by the handle: enough formulas that a
+        full calculation goes in parallel waves, which the steps' own calculations mostly don't.
+        --manual: calculation is manual and several steps wait together for Calculate (F9), so what waits has to
+        move with the rows, columns and cells that are inserted, deleted, cut and sorted meanwhile.
 undo:   the same kinds of changes made in the UI (typing, Insert / Delete rows and columns, Ctrl+D, Delete, copy and
         cut with paste, sorting); Ctrl+Z must give back exactly the cells before each step, Ctrl+Y the cells after
         it, and the calculated values must equal CalculateFull's. Ends with save / reopen: the same cells.
@@ -44,16 +49,17 @@ class Fuzz:
         self.rnd = random.Random(a.seed)
         self.problems = 0
         self.log = []
+        self.rows = 150 if a.lists else 30
         self.p = yc.launch(hidden=True, exe=a.exe, lang="en", size=(1600, 900))
         self.conn = yc.connect(target=self.p.pid)
 
     # ---- what to write ----
     def cell(self):
-        return f"{self.rnd.choice(COLS)}{self.rnd.randint(1, 30)}"
+        return f"{self.rnd.choice(COLS)}{self.rnd.randint(1, self.rows)}"
 
     def rng(self):
         c1, c2 = sorted(self.rnd.sample(range(len(COLS)), 2))
-        r1, r2 = sorted(self.rnd.sample(range(1, 31), 2))
+        r1, r2 = sorted(self.rnd.sample(range(1, self.rows + 1), 2))
         return f"{COLS[c1]}{r1}:{COLS[c2]}{r2}"
 
     def col(self):
@@ -76,10 +82,10 @@ class Fuzz:
         n = r.randint(0, 17)
         s = f"'{r.choice([w.Name for w in X.Worksheets])}'!" if r.random() < 0.3 else ""
         return [f"={s}{self.cell()}+{self.cell()}", f"=SUM({s}{self.rng()})", f"=AVERAGE({s}{self.rng()})*2",
-                f"=IFERROR(MATCH({r.randint(1, 50)},{s}{self.col()},1),-1)", f"=IFERROR(INDEX({s}{self.col()},{r.randint(1, 30)}),0)",
+                f"=IFERROR(MATCH({r.randint(1, 50)},{s}{self.col()},1),-1)", f"=IFERROR(INDEX({s}{self.col()},{r.randint(1, self.rows)}),0)",
                 "=ROW()*10+COLUMN()", f"=SUMIF({s}{self.rng()},\">10\")", f"=COUNTIF({s}{self.col()},\">5\")",
                 f"=IFERROR(VLOOKUP({r.randint(1, 50)},{s}{self.rng()},1,TRUE),-1)", f"=OFFSET({s}{self.cell()},1,1)",
-                f"=SUM({s}{r.randint(1, 30)}:{r.randint(1, 30)})", f"=SEQUENCE({r.randint(1, 3)},{r.randint(1, 3)},{r.randint(1, 9)})",
+                f"=SUM({s}{r.randint(1, self.rows)}:{r.randint(1, self.rows)})", f"=SEQUENCE({r.randint(1, 3)},{r.randint(1, 3)},{r.randint(1, 9)})",
                 f"=MAX({s}{self.rng()})-MIN({s}{self.rng()})",
                 f"=SUMPRODUCT({s}{r.choice(COLS)}1:{r.choice(COLS)}5,{s}{r.choice(COLS)}6:{r.choice(COLS)}10)",
                 f"=ROWS({s}{self.rng()})+COLUMNS({s}{self.rng()})",
@@ -92,7 +98,7 @@ class Fuzz:
 
         out = {}
         for ws in X.Worksheets:
-            r = ws.Range("A1:L45")
+            r = ws.Range(f"A1:L{self.rows + 15}")
             out[ws.Name] = (r.Value2, r.Formula)
         return out
 
@@ -140,11 +146,19 @@ class Fuzz:
     def no_cycles(self):
         from yc import excel as X
 
-        for w in X.Worksheets:
-            cr = w.CircularReference
-            if cr is not None:
-                self.log[-1] += f" (circular at {w.Name}!{cr.Address()}: cleared)"
-                cr.ClearContents()
+        for n in range(300):   # a column filled down can be in one with all its rows
+            found = False
+            for w in X.Worksheets:
+                cr = w.CircularReference
+                if cr is not None:
+                    if n < 3:
+                        self.log[-1] += f" (circular at {w.Name}!{cr.Address()}: cleared)"
+                    cr.ClearContents()
+                    found = True
+            if not found:
+                return
+            if self.a.manual:
+                X.Application.Calculate()
 
     def full_equals_incremental(self):
         from yc import excel as X
@@ -163,7 +177,7 @@ class Fuzz:
         X.Application.DisplayAlerts = False
         X.Worksheets.Add()
         for ws in X.Worksheets:
-            ws.Range("A1:H30").Value = [[self.rnd.randint(0, 50) for _ in range(8)] for _ in range(30)]
+            ws.Range(f"A1:H{self.rows}").Value = [[self.rnd.randint(0, 50) for _ in range(8)] for _ in range(self.rows)]
         # names and a table on each sheet from the start (the undo mode makes none of its own)
         if self.a.names:
             first, names = X.Worksheets(1).Name, X.ActiveWorkbook.Names
@@ -176,6 +190,10 @@ class Fuzz:
                 ws.Range("J2:L2").Value = [["qa", "qb", "qc"]]
                 ws.Range("J3:L8").Value = [[self.rnd.randint(0, 50) for _ in range(3)] for _ in range(6)]
                 ws.ListObjects.Add(1, ws.Range("J2:L8"), None, 1)
+        if self.a.lists:
+            for ws in X.Worksheets:
+                for c in COLS[4:]:
+                    ws.Range(f"{c}1:{c}{self.rows}").Formula = self.family(c, 1)
 
     # ---- recalc: Python changes ----
     def name_step(self, ws):
@@ -187,12 +205,12 @@ class Fuzz:
         names, at = X.ActiveWorkbook.Names, f"'{ws.Name}'!"
         k = r.randint(0, 6)
         if k == 0:
-            ref = f"${r.choice(COLS)}${r.randint(1, 30)}"
+            ref = f"${r.choice(COLS)}${r.randint(1, self.rows)}"
             names.Add("Rate", f"={at}{ref}")
             return f"name Rate = {ws.Name}!{ref}"
         if k in (1, 2):
             c1, c2 = sorted(r.sample(range(len(COLS)), 2))
-            r1, r2 = sorted(r.sample(range(1, 31), 2))
+            r1, r2 = sorted(r.sample(range(1, self.rows + 1), 2))
             ref = f"${COLS[c1]}${r1}:${COLS[c2]}${r2}"
             names.Add("Band", f"={at}{ref}")
             return f"name Band = {ws.Name}!{ref}"
@@ -204,7 +222,7 @@ class Fuzz:
             names.Add("Fixed", f"={v}")
             return f"name Fixed = {v}"
         if k == 5:
-            ref = f"${r.choice(COLS)}${r.randint(1, 30)}"
+            ref = f"${r.choice(COLS)}${r.randint(1, self.rows)}"
             ws.Names.Add("Rate", f"={at}{ref}")
             return f"name {ws.Name}!Rate = {ws.Name}!{ref}"
         n = r.choice(["Rate", "Band", "Twice", "Fixed"])
@@ -327,10 +345,10 @@ class Fuzz:
                 ws.AutoFilterMode = False
                 return f"{ws.Name} filter off"
             field, v = r.randint(1, len(COLS)), r.randint(0, 40)
-            ws.Range(f"A1:{COLS[-1]}30").AutoFilter(field, f">{v}")
+            ws.Range(f"A1:{COLS[-1]}{self.rows}").AutoFilter(field, f">{v}")
             return f"{ws.Name} filter column {field} > {v}"
         if k in (5, 6):
-            a, n = r.randint(1, 30), r.randint(1, 4)
+            a, n = r.randint(1, self.rows), r.randint(1, 4)
             hide = r.random() < 0.6
             ws.Rows(f"{a}:{a + n - 1}").Hidden = hide
             return f"{ws.Name} rows {a}:{a + n - 1} {'hidden' if hide else 'shown'}"
@@ -343,8 +361,76 @@ class Fuzz:
             g = self.rng()
             ws.Range(g).RemoveDuplicates(1, X.xlNo)
             return f"{ws.Name} remove duplicates of {g}"
-        ws.Rows("1:45").Hidden = False
+        ws.Rows(f"1:{self.rows + 15}").Hidden = False
         return f"{ws.Name} every row shown"
+
+    def family(self, c, a):
+        """--lists: the formula of row a of a column filled down from there, as people write them: this row's cells, the
+        list so far, the whole list looked up or counted. It reads the columns to its left."""
+        r, n = self.rnd, self.rows
+        left = COLS[:COLS.index(c)]
+        x, y = r.choice(left), r.choice(left)
+        k = r.randint(0, 21)
+        if k == 0 and a > 1:
+            return f"=IFERROR({c}{a - 1}+{x}{a},0)"
+        return [f"={x}{a}+{y}{a}*2", f"=SUM({x}${a}:{x}{a})", f"=COUNTIF({x}${a}:{x}{a},{x}{a})",
+                f"=IFERROR(VLOOKUP({x}{a},$A$1:$D${n},{r.randint(2, 4)},FALSE),-1)", f"=SUMIFS({y}:{y},{x}:{x},{x}{a})",
+                f"=IFERROR(INDEX({y}:{y},MATCH({x}{a},{y}:{y},0)),0)", f"=AVERAGE({x}${a}:{x}{a})",
+                f"=MAX({x}${a}:{x}{a})-MIN({y}${a}:{y}{a})", f"=IFERROR(RANK({x}{a},{x}$1:{x}${n}),0)",
+                f"=IF({x}{a}>AVERAGE({x}:{x}),1,0)", f"=COUNTIFS({x}:{x},\">\"&{x}{a},{y}:{y},\"<=\"&{y}{a})",
+                f"=IFERROR(XLOOKUP({x}{a},{y}:{y},{x}:{x}),0)", f"=SUMPRODUCT(({x}$1:{x}${n}={x}{a})*({y}$1:{y}${n}))",
+                f"=IFERROR(STDEV({x}${a}:{x}{a}),0)", f"=IFERROR(MEDIAN({x}${a}:{x}{a}),0)", f"=SUMSQ({x}${a}:{x}{a})",
+                f"=COUNT({x}${a}:{x}{a})", f"=IFERROR(MATCH({x}{a},{y}$1:{y}${n},0),0)", f"=COUNTIF({x}:{x},{x}{a})",
+                f"=SUM({x}${a}:{x}{a})-SUM({y}${a}:{y}{a})", f"=IFERROR(SUBTOTAL(109,{x}${a}:{x}{a}),0)",
+                f"=IFERROR(AVERAGEIFS({y}:{y},{x}:{x},{x}{a}),0)"][k]
+
+    def list_step(self, ws):
+        """--lists: what is done to a list a column or a block at a time: a column of formulas filled again, rows of
+        data written, the list sorted, a block filled down, by the handle, copied or cleared."""
+        from yc import excel as X
+
+        r, n = self.rnd, self.rows
+        a, b = sorted(r.sample(range(1, n + 1), 2))
+        k = r.randint(0, 9)
+        if k in (0, 1, 2):
+            c = r.choice(COLS[2:])
+            if r.random() < 0.5:
+                a, b = 1, n
+            f = self.family(c, a)
+            ws.Range(f"{c}{a}:{c}{b}").Formula = f
+            return f"{ws.Name} {c}{a}:{c}{b} filled with {f}"
+        if k == 3:
+            b = min(b, a + 40)
+            ws.Range(f"A{a}:B{b}").Value = [[r.randint(0, 50) for _ in range(2)] for _ in range(b - a + 1)]
+            return f"{ws.Name} A{a}:B{b} written"
+        if k == 4:
+            x = r.choice(COLS)
+            order = r.choice([X.xlAscending, X.xlDescending])
+            ws.Range(f"A1:{COLS[-1]}{n}").Sort(Key1=ws.Range(f"{x}1"), Order1=order, Header=X.xlNo)
+            return f"{ws.Name} the list sorted by {x} {'down' if order == X.xlDescending else 'up'}"
+        if k == 5:
+            c1, c2 = sorted(r.sample(range(len(COLS)), 2))
+            g = f"{COLS[c1]}{a}:{COLS[c2]}{b}"
+            ws.Range(g).FillDown()
+            return f"{ws.Name} fill down {g}"
+        if k == 6:
+            x = r.choice(COLS)
+            b = min(b, a + 20)
+            ws.Range(f"{x}{a}:{x}{b}").ClearContents()
+            return f"{ws.Name} clear {x}{a}:{x}{b}"
+        if k == 7:
+            x, v = r.choice("AB"), r.randint(0, 50)
+            ws.Range(f"{x}{a}:{x}{b}").Value = v
+            return f"{ws.Name} {x}{a}:{x}{b} = {v}"
+        if k == 8:
+            c = r.choice(COLS)
+            b = max(b, a + 2)
+            ws.Range(f"{c}{a}:{c}{a + 1}").AutoFill(ws.Range(f"{c}{a}:{c}{b}"))
+            return f"{ws.Name} {c}{a}:{c}{a + 1} filled by the handle to row {b}"
+        d = r.randint(1, n)
+        b = min(b, a + 30)
+        ws.Range(f"A{a}:{COLS[-1]}{b}").Copy(Destination=ws.Range(f"A{d}"))
+        return f"{ws.Name} rows {a}:{b} copied to row {d}"
 
     def py_step(self):
         from yc import excel as X
@@ -357,6 +443,8 @@ class Fuzz:
             return self.data_step(ws)
         if self.a.tables and r.random() < 0.22:
             return self.table_step(ws)
+        if self.a.lists and r.random() < 0.2:
+            return self.list_step(ws)
         k = r.random()
         if k < 0.25:
             c, v = self.cell(), r.randint(-5, 50)
@@ -367,11 +455,11 @@ class Fuzz:
             ws.Range(c).Formula = f
             return f"{ws.Name}!{c} := {f}"
         if k < 0.58:
-            a, n = r.randint(1, 30), r.randint(1, 3)
+            a, n = r.randint(1, self.rows), r.randint(1, 3)
             ws.Range(f"{a}:{a + n - 1}").EntireRow.Insert()
             return f"{ws.Name} insert rows {a} x{n}"
         if k < 0.66:
-            a, n = r.randint(1, 30), r.randint(1, 3)
+            a, n = r.randint(1, self.rows), r.randint(1, 3)
             ws.Range(f"{a}:{a + n - 1}").EntireRow.Delete()
             return f"{ws.Name} delete rows {a} x{n}"
         if k < 0.71:
@@ -413,6 +501,11 @@ class Fuzz:
         return "add sheet"
 
     def run_recalc(self):
+        from yc import excel as X
+
+        if self.a.manual:
+            X.Application.Calculation = X.xlCalculationManual
+        waiting = 0
         for i in range(self.a.steps):
             try:
                 what = self.py_step()
@@ -422,6 +515,12 @@ class Fuzz:
             if self.p.poll() is not None:
                 self.problem("CRASH", [])
                 return
+            if self.a.manual:
+                waiting += 1
+                if waiting < 8 and i + 1 < self.a.steps and self.rnd.random() < 0.7:
+                    continue
+                waiting = 0
+                X.Application.Calculate()
             self.no_cycles()
             self.full_equals_incremental()
             if self.problems > 3:
@@ -447,11 +546,11 @@ class Fuzz:
             self.inp(f"g:{c}|t:{f}|k:Enter|w:2")
             return f"{ws.Name} type {c} {f}"
         if k < 0.58:
-            a, n = r.randint(1, 30), r.randint(1, 3)
+            a, n = r.randint(1, self.rows), r.randint(1, 3)
             self.inp(f"g:{a}:{a + n - 1}|w:2|x:InsertRows|w:3")
             return f"{ws.Name} insert rows {a} x{n}"
         if k < 0.66:
-            a, n = r.randint(1, 30), r.randint(1, 3)
+            a, n = r.randint(1, self.rows), r.randint(1, 3)
             self.inp(f"g:{a}:{a + n - 1}|w:2|x:DeleteRows|w:3")
             return f"{ws.Name} delete rows {a} x{n}"
         if k < 0.71:
@@ -478,7 +577,7 @@ class Fuzz:
             g, d = self.rng(), self.cell()
             self.inp(f"g:{g}|w:2|k:c-X|w:2|g:{d}|w:2|k:c-V|w:3")
             return f"{ws.Name} cut {g}, paste at {d}"
-        g = f"A{r.randint(1, 10)}:{r.choice(COLS)}{r.randint(12, 30)}"
+        g = f"A{r.randint(1, 10)}:{r.choice(COLS)}{r.randint(12, self.rows)}"
         self.inp(f"g:{g}|w:2|x:SortAscending|w:4|k:Escape")
         return f"{ws.Name} sort {g}"
 
@@ -660,6 +759,8 @@ def main() -> int:
     ap.add_argument("--names", action="store_true", help="defined names too; recalc: defined again and deleted along the way")
     ap.add_argument("--tables", action="store_true", help="tables too; recalc: grown, resized, filtered, sorted and removed along the way")
     ap.add_argument("--data", action="store_true", help="recalc: ranges sorted, filtered and cleared of duplicates, rows and columns hidden and shown")
+    ap.add_argument("--lists", action="store_true", help="recalc: 150 rows with columns of formulas filled down, filled again, sorted and pasted over")
+    ap.add_argument("--manual", action="store_true", help="recalc: calculation is manual, several steps wait together for Calculate")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     a = ap.parse_args()
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(a.exe)), "python"))

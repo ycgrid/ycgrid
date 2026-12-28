@@ -3042,6 +3042,7 @@ uint32_t Document::CopySheet(uint32_t id, int32_t new_index) {
   const Sheet* src = S(id);
   if (!src) return 0;
   NoteStructural();
+  MarkLate();  // (what reads the cells written so far waits: the copy's formulas wait with the source's, below)
   Sheet copy = *src;  // COW: tiles are shared and copied on the next write
   copy.id = wb_.next_sheet_id++;
   std::string base = src->name;
@@ -3273,6 +3274,20 @@ uint32_t Document::CopySheet(uint32_t id, int32_t new_index) {
       if (KeySheet(k) == id) waiting.emplace_back(Key(nid, KeyRow(k), KeyCol(k)), want);
     }
     for (const auto& [k, want] : waiting) spill_blocked_[k] = want;
+    // what waits on the source waits on the copy: with manual calculation the copy holds the values the source
+    // shows, which F9 is still to replace (the formulas reading cells changed since, those entered, the arrays still
+    // to spill). The copy's kept them, since nothing it reads changes when the source is calculated
+    if (!pending_.empty()) {
+      std::vector<uint64_t> twins;
+      for (const uint64_t k : pending_) {
+        if (KeySheet(k) == id) twins.push_back(Key(nid, KeyRow(k), KeyCol(k)));
+      }
+      for (const uint64_t k : twins) AddPending(k);
+    }
+    for (size_t i = 0, n = entered_.size(); i < n; ++i) {
+      const uint64_t k = entered_[i];
+      if (KeySheet(k) == id) entered_.push_back(Key(nid, KeyRow(k), KeyCol(k)));
+    }
   }
   MarkAllVolatileDirty();
   wb_.dirty = true;

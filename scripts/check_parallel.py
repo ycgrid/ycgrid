@@ -110,6 +110,8 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
     par.append(("fuzz:names", py + [fz, "--mode", "recalc", "--names", "--seed", "3", "--steps", "400", "--exe", EXE], ROOT))
     par.append(("fuzz:tables", py + [fz, "--mode", "recalc", "--tables", "--seed", "5", "--steps", "400", "--exe", EXE], ROOT))
     par.append(("fuzz:data", py + [fz, "--mode", "recalc", "--data", "--seed", "6", "--steps", "400", "--exe", EXE], ROOT))
+    par.append(("fuzz:lists", py + [fz, "--mode", "recalc", "--lists", "--seed", "8", "--steps", "400", "--exe", EXE], ROOT))
+    par.append(("fuzz:manual", py + [fz, "--mode", "recalc", "--manual", "--names", "--tables", "--data", "--seed", "9", "--steps", "800", "--exe", EXE], ROOT))
     par.append(("fuzz:undo", py + [fz, "--mode", "undo", "--seed", "7", "--steps", "200", "--exe", EXE], ROOT))
     par.append(("fuzz:files", py + [fz, "--mode", "files", "--seed", "2", "--steps", "40", "--exe", EXE], ROOT))
     par.append(("formula_fuzz", py + [os.path.join(ROOT, "scripts", "formula_fuzz.py"), "--seed", "1", "--n", "500", "--exe", EXE], ROOT))

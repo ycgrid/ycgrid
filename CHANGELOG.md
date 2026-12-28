@@ -11,6 +11,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - Rows deleted through the header row of a filtered list show the rows the filter hid, and `SUBTOTAL` and `AGGREGATE`
   over them count them: they kept what they gave while the rows were hidden, and so did the formulas that read them,
   until the workbook was calculated in full.
+- With manual calculation, a sheet copied while formulas wait for F9 is calculated by F9 as the sheet it came from.
+  The copy's formulas kept the values the sheet showed when it was copied, and its arrays their old sizes, until the
+  cells they read changed again or the workbook was calculated in full (Ctrl+Alt+F9).
 
 ## 0.18.4 (2026-12-29)
 

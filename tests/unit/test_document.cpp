@@ -677,6 +677,38 @@ TEST_CASE("manual calculation: an entered formula is computed, its dependents wa
   CHECK_FALSE(t.d.has_pending());
 }
 
+TEST_CASE("manual calculation: a sheet copied while its formulas wait is calculated by F9 as the sheet it came from") {
+  yctest::Doc t;
+  const uint32_t src = t.sheet();
+  auto input = [&](uint32_t r, uint32_t c, const std::string& text) { t.d.SetInput(src, r, c, text); };
+  input(0, 0, "5");              // A1
+  input(0, 1, "=A1*2");          // B1
+  input(0, 2, "=B1+1");          // C1 reads the formula that reads the changed cell
+  input(2, 0, "=SEQUENCE(A1)");  // A3: an array as long as A1 says
+  for (uint32_t r = 0; r < 100; ++r) input(r, 6, "=F" + std::to_string(r + 1) + "+1");  // G1:G100 read F
+  t.d.Recalc();
+  t.d.auto_calc = false;
+  input(0, 0, "7");
+  for (uint32_t r = 0; r < 100; ++r) input(r, 5, "1");  // more cells written than are marked one by one
+  input(0, 3, "=A1+100");        // D1: entered, not calculated yet
+  const uint32_t cp = t.d.CopySheet(src);
+  REQUIRE(cp != 0);
+  t.d.CalcEntered();
+  CHECK(t.N("D1") == 107);
+  CHECK(t.N("D1", cp) == 107);   // entered on the copy as on the source
+  CHECK(t.N("B1", cp) == 10);    // what waits shows what it showed
+  CHECK(t.N("G100", cp) == 1);
+  t.d.CalculateNow();
+  for (const uint32_t s : {src, cp}) {
+    CHECK(t.N("B1", s) == 14);
+    CHECK(t.N("C1", s) == 15);
+    CHECK(t.N("A9", s) == 7);    // the array spilled to its new length
+    CHECK(t.N("G1", s) == 2);
+    CHECK(t.N("G100", s) == 2);
+  }
+  CHECK_FALSE(t.d.has_pending());
+}
+
 TEST_CASE("manual calculation: typed and array formulas are computed as they are entered, pasted and filled ones at F9") {
   yctest::Doc t;
   t.d.auto_calc = false;
