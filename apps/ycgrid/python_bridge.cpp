@@ -4145,19 +4145,25 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     // Range.Merge and UnMerge over many areas (the cells a filter shows, an area a run of rows): one call of the engine,
     // which asks the sheet's merged cells and rules once for all of them (MergeAreas)
     const std::vector<Rect> areas = AreasOf(p);
+    bool whole_columns = false;
     eng.Call([&](Document& d) {
-      d.ForeignWrite();
       const model::Sheet* s = d.S(sheet);
       if (!s) return;
       std::vector<Rect> in;
       for (Rect a : areas) {
+        // whole columns merged across are the rows of the used range only, worked out for each (range.merge): the
+        // caller sends those an area at a time
+        whole_columns = whole_columns || (m == "range.merge_areas" && p.GetBool("across") && a.r0 == 0 && a.r1 >= s->row_limit - 1);
         a.r1 = std::min(a.r1, s->row_limit - 1);
         a.c1 = std::min(a.c1, core::kMaxCols - 1);
         if (a.r0 <= a.r1 && a.c0 <= a.c1) in.push_back(a);
       }
+      if (whole_columns) return;
+      d.ForeignWrite();
       if (m == "range.merge_areas") d.MergeAreas(sheet, in, p.GetBool("across"), false, p.GetBool("property"));
       else d.UnmergeAreas(sheet, in);
     });
+    if (whole_columns) return Err(ec, em, "E_UNSUPPORTED", "range.merge_areas: whole columns go an area at a time"), MV();
     if (m == "range.merge_areas") {
       OnUi([sheet](AppState& s) {
         if (s.engine) {
