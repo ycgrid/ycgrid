@@ -2079,6 +2079,10 @@ class Document : public formula::SheetResolver {
   // changes then leaves volatile_ for steady_, and waits for those cells like a formula that names them itself.
   // (Every formula with a name was calculated at every edit: 300,000 lookups in a named list, a second each time.)
   std::unordered_set<uint64_t> steady_;
+  // the formula whose reads SetDynamicDeps has just registered, until its result is stored: a steady formula whose
+  // result is stored without that (a circular reference's rounds, arrays settled together) may have read other cells
+  // than those it waits for, and waits at every calculation again
+  uint64_t recorded_ = ~0ull;
   struct NameInfo {
     bool steady = false;                         // nothing but its cells' values changes what it gives
     std::vector<std::pair<uint32_t, Rect>> refs;  // the cells its text names

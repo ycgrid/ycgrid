@@ -3514,6 +3514,7 @@ void Document::SetDynamicDeps(uint64_t key, std::vector<std::pair<int32_t, Rect>
   const uint32_t fid = s ? s->GetFormula(r, c) : 0;
   const formula::CompiledFormula* f = Formula(fid);
   if (!f) return;
+  recorded_ = key;
   deps_.Remove(key);
   const RefInfo& info = RefInfoOf(fid, f);
   const core::CellPos at{r, c};
@@ -3790,6 +3791,8 @@ void Document::EvaluatePendingSerial(int64_t only_sheet, bool light) {
 
 void Document::StoreResult(uint64_t key, Value v, std::shared_ptr<formula::Array> arr) {
   const uint32_t sheet = KeySheet(key), r = KeyRow(key), c = KeyCol(key);
+  if (key != recorded_ && !steady_.empty() && steady_.erase(key)) volatile_.insert(key);  // (recorded_: its reads aren't known)
+  recorded_ = ~0ull;
   // an array that spills over cells it reads is a circular reference: its spill marks the anchor itself pending, and
   // it stays pending so the next pass meets the cycle. Taken off at the end of this function, the first calculation
   // spilled as if nothing read the cells, and Redo (where the spill came back first) found the cycle: two results
