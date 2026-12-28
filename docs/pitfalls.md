@@ -95,6 +95,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - A circular reference keeps the values shown and is found by what a calculation reads; an array is one formula with
   many values. Bound the work per calculation, not per cell or per call.
 - A volatile or dynamic read (OFFSET, INDIRECT, a name) records its dependencies when calculated.
+- What a name stands for is decided by the names, the sheets and the tables (`Document::NamesState`): a name that comes
+  to depend on anything else is not steady (`NameInfoOf`), or its formulas keep an old value.
 - Compare numbers at 15 digits (`Compare15`), text without case through `FoldCase`; wildcards step by UTF-8 character.
 - Statistics and lookups pass on an error in their range; keeping only numeric cells hides a missing price.
 - Clamp a number before it becomes an index or a count (1E+300, NaN, negative), and check it is finite before
