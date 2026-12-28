@@ -136,6 +136,15 @@ def calls(n):
             w, lambda: vis(w, X).FormatConditions.Delete(), lambda: vis(w, X).Copy(X.Worksheets.Add(After=w).Range("A1"))), False),
         ("visible cells: EntireRow.Delete", lambda w, X: vis(w, X, "A2:A").EntireRow.Delete(), False),
         ("visible cells: Delete", lambda w, X: vis(w, X).Delete(X.xlShiftUp), False),
+        ("visible cells: FillDown", lambda w, X: vis(w, X, "D2:E").FillDown(), False),
+        ("visible cells: Merge across, FillDown beside, UnMerge", lambda w, X: longest(
+            w, lambda: vis(w, X, "F2:G").Merge(True), lambda: vis(w, X, "D2:E").FillDown(), lambda: vis(w, X, "F2:G").UnMerge()), False),
+        ("visible cells: NumberFormat, HasFormula and Text read", lambda w, X: longest(
+            w, lambda: vis(w, X, "E2:E").NumberFormat, lambda: vis(w, X, "F2:F").HasFormula, lambda: vis(w, X, "C2:C").Text), True),
+        ("visible cells: Calculate", lambda w, X: vis(w, X, "F2:F").Calculate(), True),
+        ("visible cells: ClearComments, then ClearHyperlinks", lambda w, X: longest(
+            w, lambda: vis(w, X).ClearComments(), lambda: vis(w, X).ClearHyperlinks()), False),
+        ("visible cells: EntireRow.Hidden", lambda w, X: setattr(vis(w, X, "A2:A").EntireRow, "Hidden", True), False),
         ("Copy, PasteSpecial values", paste_values, False),
         ("Copy to a new sheet", copy_out, False),
         ("Replace", lambda w, X: w.Range(f"B2:B{last}").Replace("S3", "Z3"), False),

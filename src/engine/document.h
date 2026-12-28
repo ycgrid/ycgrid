@@ -696,6 +696,10 @@ class Document : public formula::SheetResolver {
   // a merged area as a file saved it (importers): the cells keep their values and formats, unlike Merge
   void AddMergedArea(uint32_t sheet, const Rect& rect);
   void Unmerge(uint32_t sheet, const Rect& rect);
+  // Merge and Unmerge over many areas (the cells a filter shows, an area a run of rows): what each merge asked of every
+  // merged cell and every rule is asked once for all of them
+  bool MergeAreas(uint32_t sheet, const std::vector<Rect>& areas, bool across = false, bool center = false, bool property = false);
+  void UnmergeAreas(uint32_t sheet, const std::vector<Rect>& areas);
   // a row that sizes itself fits its text: one hidden since the height was worked out stays hidden
   void FitRowHeight(uint32_t sheet, uint32_t row, int32_t px) {
     if (const model::Sheet* s = S(sheet); s && !s->rows->IsHidden(row)) SetRowHeight(sheet, row, row, px);
@@ -1798,6 +1802,14 @@ class Document : public formula::SheetResolver {
   mutable const Rect* copy_bound_ = nullptr;
   bool block_too_large_ = false;
   bool merges_cleared_ = false;  // PasteRepeated took the merged areas under all its tiles out already
+  // The merged cells under many runs about to be pasted over go in one pass: each paste looks through all the sheet's
+  // merged cells for those under it, and the ones it brings make them more at every run. Which runs they went from
+  // (one that is refused, or holds more than max_cells, keeps its own and its paste looks as before); empty when the
+  // runs are few, or the merged cells are and the pastes bring none
+  std::vector<char> ClearMergesUnderRuns(uint32_t sheet, const std::vector<Rect>& runs, bool brings, uint64_t max_cells = UINT64_MAX);
+  // MergeAreas: no merged cell meets its areas, and the cells each merge empties are kept here, their rules, notes and
+  // links taken away once after all of them
+  std::vector<Rect>* merge_batch_ = nullptr;
   bool keep_rules_ = false;      // ... and found the conditional formats under them the copy's own: each tile leaves them
   bool rules_cleared_ = false;   // ClearAreas took the rules of all its areas out already
   bool cf_made_way_ = false;     // RunsRules took the conditional formats under all the pastes out: each only adds the copy's

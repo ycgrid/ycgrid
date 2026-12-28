@@ -1046,6 +1046,23 @@ void RegisterCommands(AppState& s) {
       const model::Sheet* sh = s.FocusSheet();
       auto run = [&s, areas, sheet, across, center, unmerge] {
         s.engine->PostUser(unmerge ? TR("Unmerge") : TR("Merge"), [=](Document& d) {
+          // very many areas (the cells a filter shows, selected) that are merged across or unmerged: together, the
+          // sheet's merged cells and rules asked once (MergeAreas); each area asked them all
+          // (Merge & Center too, where no area holds a merged cell, is one cell or begins in a row a filter hides: what
+          // each of those does is left to the loop below)
+          if (const model::Sheet* ms = areas.size() > 16 ? d.S(sheet) : nullptr) {
+            bool plain = !center || unmerge;
+            if (!plain) {
+              const engine::AreaLookup where(areas);
+              plain = std::none_of(ms->merges->begin(), ms->merges->end(), [&](const Rect& m) { return where.Meets(m); }) &&
+                      std::none_of(areas.begin(), areas.end(), [&](const Rect& a) { return a.IsCell() || (ms->autofilter->on && ms->rows->IsHidden(a.r0)); });
+            }
+            if (plain) {
+              if (unmerge) d.UnmergeAreas(sheet, areas);
+              else d.MergeAreas(sheet, areas, across, center);
+              return;
+            }
+          }
           bool any_merged = false;  // (a merged cell in one of several areas: all are unmerged, measured)
           for (const Rect& a : areas) {
             for (const Rect& m : *d.S(sheet)->merges) any_merged = any_merged || a.Contains(m);

@@ -81,6 +81,10 @@ bool ChangedCells::AnyIn(uint32_t sheet, const core::Rect& rect_in) const {
   if (rect.r0 > rect.r1 || rect.c0 > rect.c1) return false;
   const uint32_t rt0 = rect.r0 / 256, rt1 = rect.r1 / 256, ct0 = rect.c0 / 16, ct1 = rect.c1 / 16;
   if (rt0 == rt1 && ct0 == ct1) {  // the common case: inside one tile
+    if (tiles_.size() == 1) {  // (one cell typed, one run of a list calculated: no hash for every formula asked)
+      const Tile& t = tiles_.front();
+      return t.sheet == sheet && t.rt == rt0 && t.ct == ct0 && TileHit(t, rect);
+    }
     auto it = index_.find(TileKey(sheet, rt0, ct0));
     return it != index_.end() && TileHit(tiles_[it->second], rect);
   }

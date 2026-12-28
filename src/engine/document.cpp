@@ -3345,7 +3345,8 @@ void Document::MarkDirty(uint32_t sheet, const Rect& rect_in) {
   if (!s || !s->has_used) return;
   const Rect rect{rect_in.r0, rect_in.c0, std::min(rect_in.r1, s->used.r1), std::min(rect_in.c1, s->used.c1)};
   if (rect.r0 > rect.r1 || rect.c0 > rect.c1) return;
-  s->meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
+  // (the tiles the range meets, not every tile of the sheet: a range of many areas asks for each of them)
+  ForEachTileInRect(s->meta, rect, [&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
     if (t.formula_count == 0) return;
     for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
       if (!t.formula[idx]) continue;

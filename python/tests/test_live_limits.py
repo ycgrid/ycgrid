@@ -700,6 +700,55 @@ class LongListTest(unittest.TestCase):
         self.assertLess(time.perf_counter() - t, 25.0)
         self.assertTrue(ws.Rows(buy).Hidden)
 
+    def test_a_macro_fills_merges_and_reads_the_cells_a_filter_shows(self):
+        # ... and FillDown and Merge over them never answered (an area at a time, each asking every merged cell and rule),
+        # a property read, Calculate, UnMerge, ClearComments and ClearHyperlinks took a request and a wait for each area
+        from yc import excel
+
+        n, ws = 100000, self.ws
+        side = lambda i: ("Buy", "Sell")[i * 7 % 5 < 2]  # noqa: E731
+        ws.Range(f"A1:G{n + 1}").Value = [["Id", "Side", "Qty", "Px", "Amount", "Note", "More"]] + [
+            [i, side(i), i % 50, 1.5 + i % 9, None, f"n{i}", f"m{i}"] for i in range(n)]
+        ws.Range(f"E2:E{n + 1}").Formula = "=C2*D2"
+        ws.Range(f"D2:D{n + 1}").NumberFormat = "0.00"
+        ws.Range(f"A2:G{n + 1}").FormatConditions.Add(excel.xlExpression, Formula1="=$C2>40").Interior.Color = 255
+        ws.Range(f"B2:B{n + 1}").Validation.Add(excel.xlValidateList, excel.xlValidAlertStop, excel.xlBetween, "Buy,Sell")
+        first = next(i for i in range(n) if side(i) == "Buy") + 2
+        buy = next(i for i in range(500, n) if side(i) == "Buy") + 2
+        sell = next(i for i in range(500, n) if side(i) != "Buy") + 2
+        for row in (buy, sell):
+            ws.Range(f"F{row}").AddComment("a note")
+            ws.Hyperlinks.Add(ws.Range(f"A{row}"), "https://example.com/")
+        ws.Range(f"A1:G{n + 1}").AutoFilter(2, "Buy")
+        vis = lambda cols: ws.Range(f"{cols}{n + 1}").SpecialCells(excel.xlCellTypeVisible)  # noqa: E731
+
+        t = time.perf_counter()
+        self.assertGreater(vis("C2:D").Areas.Count, 20000)
+        self.assertEqual((vis("E2:E").HasFormula, vis("C2:C").HasFormula, vis("D2:D").NumberFormat), (True, False, "0.00"))
+        self.assertIsNone(vis("C2:D").NumberFormat)  # (General and 0.00)
+        vis("C2:D").FillDown()  # the first row shown goes into the others shown
+        want = [(first - 2) % 50, 1.5 + (first - 2) % 9]
+        self.assertEqual(list(ws.Range(f"C{buy}:D{buy}").Value2[0]), want)
+        self.assertEqual(list(ws.Range(f"C{sell}:D{sell}").Value2[0]), [(sell - 2) % 50, 1.5 + (sell - 2) % 9])
+        self.assertEqual(ws.Range(f"E{buy}").Value2, want[0] * want[1])
+        vis("E2:E").Calculate()
+        vis("E2:E").Dirty()
+        self.assertEqual(ws.Range(f"E{buy}").Value2, want[0] * want[1])
+        vis("F2:G").Merge(True)  # each row's two cells
+        self.assertEqual((ws.Range(f"F{buy}").MergeCells, ws.Range(f"F{sell}").MergeCells), (True, False))
+        self.assertEqual((ws.Range(f"F{buy}").MergeArea.Address, ws.Range(f"F{buy}").Value2, ws.Range(f"G{buy}").Value2),
+                         (f"$F${buy}:$G${buy}", f"n{buy - 2}", None))
+        self.assertEqual(ws.Range(f"G{sell}").Value2, f"m{sell - 2}")
+        vis("C2:D").FillDown()  # (beside rows that hold merged cells by now)
+        self.assertEqual(list(ws.Range(f"C{buy}:D{buy}").Value2[0]), want)
+        vis("F2:G").UnMerge()
+        self.assertEqual((ws.Range(f"F{buy}").MergeCells, ws.Range(f"F{buy}").Value2), (False, f"n{buy - 2}"))
+        vis("F2:F").ClearComments()
+        self.assertEqual((ws.Range(f"F{buy}").Comment, ws.Range(f"F{sell}").Comment.Text()), (None, "a note"))
+        vis("A2:A").ClearHyperlinks()
+        self.assertEqual((ws.Range(f"A{buy}").Hyperlinks.Count, ws.Range(f"A{sell}").Hyperlinks.Count), (0, 1))
+        self.assertLess(time.perf_counter() - t, 25.0)
+
     def test_a_macro_deletes_the_cells_a_filter_shows(self):
         # SpecialCells(xlCellTypeVisible).Delete, the usual way a macro drops what a filter shows: a request for each
         # run of rows, each shifting the cells under it, never ended over the 120,000 runs of a 300,000-row list

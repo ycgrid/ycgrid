@@ -4,11 +4,15 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "formula/numfmt.h"
+#include "io/content_dump.h"
 #include "test_helpers.h"
 
+#include <algorithm>
 #include <cmath>
+#include <set>
 #include <string>
 #include <tuple>
+#include <vector>
 
 using yc::core::Rect;
 namespace model = yc::model;
@@ -402,6 +406,218 @@ TEST_CASE("Basics merge: Merge Across and MergeCells = True follow the same rule
   CHECK(Lines(t, "B11").empty());
   CHECK(StyleAt(t, "B11").bold);  // the upper-left cell keeps its other formats
   CHECK(Lines(t, "C12").empty());
+}
+
+TEST_CASE("Many areas merged or unmerged at once are the areas merged one by one") {
+  // MergeAreas / UnmergeAreas: one pass where the areas lie apart and no merged cell meets them, else area by area
+  uint64_t seed = 2024;
+  const auto next = [&](uint32_t n) {
+    seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+    return static_cast<uint32_t>((seed >> 33) % n);
+  };
+  for (int round = 0; round < 48; ++round) {
+    const bool across = round % 3 == 1, center = round % 3 == 2, property = round % 4 == 3;
+    const bool apart = round % 6 != 5;          // each area under the one before: they go together
+    const bool merged_before = round % 8 == 7;  // a merged cell under one of them: one by one
+    std::vector<Rect> areas;
+    uint32_t r = 2;
+    const uint32_t count = 24 + next(20);
+    for (uint32_t k = 0; k < count; ++k) {
+      const uint32_t h = 1 + next(3), c0 = next(4), w = 1 + next(4);
+      areas.push_back(Rect{r, c0, r + h - 1, c0 + w});
+      r += h + next(3);
+    }
+    if (!apart) std::swap(areas[3], areas[9]);
+    const uint32_t last = r + 4;
+    const auto make = [&](yctest::Doc& t) {
+      const uint32_t sh = t.sheet();
+      for (uint32_t rr = 0; rr <= last; ++rr) {
+        for (uint32_t cc = 0; cc < 9; ++cc) {
+          if ((rr * 7 + cc * 3) % 4 == 0) continue;  // blanks among them: a merge keeps the first cell that holds a value
+          t.d.SetValue(sh, rr, cc, yc::core::Value::Number(rr * 10 + cc), yc::engine::kSrcUser);
+        }
+      }
+      model::CfRule cf;
+      cf.type = model::CfType::Expression;
+      cf.ranges = {Rect{1, 0, last, 8}};
+      cf.formula1 = "$A2>5";
+      t.d.SetCondFormats(sh, {cf});
+      model::DvRule dv;
+      dv.type = model::DvType::WholeNumber;
+      dv.formula1 = "0";
+      dv.formula2 = "100000";
+      t.d.SetValidation(sh, Rect{1, 1, last, 6}, dv);
+      for (uint32_t rr = 2; rr <= last; rr += 3) t.d.SetNote(sh, rr, (rr / 3) % 9, "me", "note");
+      for (uint32_t rr = 3; rr <= last; rr += 4) {
+        model::Hyperlink link;
+        link.address = "https://example.com/";
+        t.d.SetHyperlink(sh, rr, (rr / 4) % 9, link);
+      }
+      SetFmt(t, "C1:E400", "0.00");
+      if (merged_before) t.d.Merge(sh, Rect{areas[5].r0, areas[5].c0, areas[5].r0, areas[5].c0 + 1});
+      t.d.Recalc();
+    };
+    // what the sheet holds: its cells and merged areas as the file keeps them, and the cells of each rule, note and link
+    // (the rules' ranges are cut around the merged cells in other pieces, of the same cells)
+    const auto state = [](const yctest::Doc& t) {
+      std::string out = yc::io::ContentDump(t.d.wb());
+      const size_t at = out.find("chunk SHET");
+      REQUIRE(at != std::string::npos);
+      out.erase(at, out.find('\n', at) - at);
+      const auto* s = t.d.S(t.sheet());
+      const auto cells = [](const std::vector<Rect>& ranges) {
+        std::set<std::pair<uint32_t, uint32_t>> in;
+        for (const Rect& x : ranges) {
+          for (uint32_t rr = x.r0; rr <= x.r1; ++rr) {
+            for (uint32_t cc = x.c0; cc <= x.c1; ++cc) in.insert({rr, cc});
+          }
+        }
+        std::string text;
+        for (const auto& [rr, cc] : in) text += std::to_string(rr) + "," + std::to_string(cc) + ";";
+        return text;
+      };
+      for (const auto& rule : *s->cond_formats) out += "\ncf " + rule.formula1 + " " + cells(rule.ranges);
+      for (const auto& rule : *s->validations) out += "\ndv " + rule.formula1 + " " + cells(rule.ranges);
+      std::set<uint64_t> notes, links;
+      for (const auto& kv : *s->notes) notes.insert(kv.first);
+      for (const auto& kv : *s->links) links.insert(kv.first);
+      out += "\nnotes";
+      for (const uint64_t k : notes) out += " " + std::to_string(k);
+      out += "\nlinks";
+      for (const uint64_t k : links) out += " " + std::to_string(k);
+      return out;
+    };
+    yctest::Doc one, all;
+    make(one);
+    make(all);
+    const std::string before = yc::io::ContentDump(all.d.wb());
+    one.d.Begin("merge");
+    bool one_ok = true;
+    for (const Rect& a : areas) one_ok = one.d.Merge(one.sheet(), a, across, center, property) && one_ok;
+    one.d.Commit();
+    all.d.Begin("merge");
+    const bool all_ok = all.d.MergeAreas(all.sheet(), areas, across, center, property);
+    all.d.Commit();
+    INFO("round " << round << " of " << areas.size() << " areas");
+    CHECK(all_ok == one_ok);
+    CHECK(!all.d.S(all.sheet())->merges->empty());
+    CHECK(state(all) == state(one));
+
+    // unmerged: some of the areas, and one that only meets a merged cell
+    std::vector<Rect> some;
+    for (size_t i = 0; i < areas.size(); ++i) {
+      if (i % 5 != 2) some.push_back(i % 7 == 3 ? Rect::Cell(areas[i].r0, areas[i].c0 + 1) : areas[i]);
+    }
+    one.d.Begin("unmerge");
+    for (const Rect& a : some) one.d.Unmerge(one.sheet(), a);
+    one.d.Commit();
+    all.d.Begin("unmerge");
+    all.d.UnmergeAreas(all.sheet(), some);
+    all.d.Commit();
+    CHECK(state(all) == state(one));
+    REQUIRE(all.d.Undo());
+    REQUIRE(all.d.Undo());
+    CHECK(yc::io::ContentDump(all.d.wb()) == before);
+  }
+}
+
+TEST_CASE("A fill over many runs a filter shows takes the merged cells under them as a fill of one run does") {
+  // ClearMergesUnderRuns: each run's paste looked through every merged cell of the sheet for those under it
+  struct Case {
+    uint32_t rows;
+    bool brings;  // the filled row holds a merged cell, which every row filled gets
+    int dir;      // 0 down, 1 right
+    bool locked;  // a protected sheet whose cells are unlocked but for one: its row is refused and keeps its own
+  };
+  for (const Case& k : {Case{240, true, 0, false}, Case{3000, false, 0, false}, Case{240, true, 1, false}, Case{3000, false, 1, false},
+                        Case{240, true, 0, true}, Case{3000, false, 0, true}}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet(), n = k.rows;
+    const auto shown_row = [](uint32_t r) { return r % 3 != 0; };  // rows 1, 2 shown, 3 hidden, ...
+    for (uint32_t r = 1; r <= n; ++r) {
+      t.d.SetValue(sh, r, 0, yc::core::Value::String(shown_row(r) ? "Buy" : "Sell"), yc::engine::kSrcUser);
+      for (uint32_t c = 1; c <= 5; ++c) t.d.SetValue(sh, r, c, yc::core::Value::Number(r * 10 + c), yc::engine::kSrcUser);
+    }
+    for (uint32_t c = 0; c <= 5; ++c) t.d.SetValue(sh, 0, c, yc::core::Value::String("h" + std::to_string(c)), yc::engine::kSrcUser);
+    if (k.brings && k.dir == 0) REQUIRE(t.d.Merge(sh, Rect{1, 2, 1, 3}));  // C2:D2, in the row filled down
+    for (uint32_t r = 3; r <= n; r += 3) t.d.Merge(sh, Rect{r, 2, r, 3});  // in every hidden row: they stay
+    for (uint32_t r = 7; r <= n; r += 12) t.d.Merge(sh, Rect{r, 3, r, 4});       // D:E of some shown rows: they go
+    for (uint32_t r = 11; r + 1 <= n; r += 24) t.d.Merge(sh, Rect{r, 5, r + 1, 5});  // F11:F12, shown and hidden: it goes
+    for (uint32_t r = 4; r <= n; r += 30) t.d.Merge(sh, Rect{r, 8, r, 9});       // beside the fill: they stay
+    const uint32_t locked_row = 10;  // shown (10 % 3 == 1), a run with row 11
+    if (k.locked) {
+      t.d.ModifyStyle(sh, Rect{0, 0, n, 9}, [](model::Style& s) { s.locked = false; });
+      t.d.ModifyStyle(sh, Rect{locked_row, 4, locked_row, 4}, [](model::Style& s) { s.locked = true; });
+      t.d.Merge(sh, Rect{locked_row, 2, locked_row, 3});  // a merged cell of the refused run
+    }
+    REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, n, 5}));
+    model::FilterColumn fc;
+    fc.kind = 1;
+    fc.values = {"Buy"};
+    fc.blanks = false;
+    t.d.SetFilterColumn(sh, fc);
+    REQUIRE(t.d.S(sh)->rows->IsHidden(3));
+    REQUIRE(!t.d.S(sh)->rows->IsHidden(1));
+    if (k.locked) REQUIRE(t.d.ProtectSheet(sh, model::SheetProtection{}, ""));
+    t.d.Recalc();
+
+    const Rect a{1, 1, n, 5};  // B2:F<n+1>
+    // the runs filled and what each takes: down, the first shown row is the source and isn't one of them
+    std::vector<Rect> dest;
+    for (uint32_t r = 1; r <= n;) {
+      if (!shown_row(r)) {
+        ++r;
+        continue;
+      }
+      uint32_t e = r;
+      while (e + 1 <= n && shown_row(e + 1)) ++e;
+      Rect run{r, a.c0, e, a.c1};
+      if (k.dir == 0 && run.r0 == 1) ++run.r0;
+      if (k.dir == 1) ++run.c0;
+      if (k.locked && run.r0 <= locked_row && locked_row <= run.r1) {  // (a fill down pastes a row at a time)
+        for (uint32_t x = run.r0; x <= run.r1; ++x) {
+          if (x != locked_row) dest.push_back(Rect{x, run.c0, x, run.c1});
+        }
+      } else if (run.r0 <= run.r1) {
+        dest.push_back(run);
+      }
+      r = e + 1;
+    }
+    REQUIRE(dest.size() > 16);
+    std::vector<Rect> want;
+    for (const Rect& m : *t.d.S(sh)->merges) {
+      if (std::none_of(dest.begin(), dest.end(), [&](const Rect& x) { return x.Intersects(m); })) want.push_back(m);
+    }
+    if (k.brings && k.dir == 0) {
+      for (const Rect& x : dest) {
+        for (uint32_t r = x.r0; r <= x.r1; ++r) want.push_back(Rect{r, 2, r, 3});
+      }
+    }
+    const auto sorted = [](std::vector<Rect> v) {
+      std::sort(v.begin(), v.end(), [](const Rect& x, const Rect& y) { return std::tie(x.r0, x.c0, x.r1, x.c1) < std::tie(y.r0, y.c0, y.r1, y.c1); });
+      return v;
+    };
+    const std::string before = yc::io::ContentDump(t.d.wb());
+    t.d.Begin("fill");
+    if (k.dir == 1) REQUIRE(t.d.FillRightShown(sh, a));
+    else REQUIRE(t.d.FillDownShown(sh, a));
+    t.d.Commit();
+    t.d.Recalc();
+    INFO("rows " << n << " brings " << k.brings << " dir " << k.dir << " locked " << k.locked);
+    const std::vector<Rect> got = sorted(*t.d.S(sh)->merges);
+    CHECK(got.size() == want.size());
+    CHECK(got == sorted(want));
+    // the values: a shown row filled down holds the first shown row's (column B), a row filled right its own column
+    // B's (column C); a hidden row and the refused row hold their own
+    for (uint32_t r = 2; r <= std::min<uint32_t>(n, 60); ++r) {
+      const bool filled = std::any_of(dest.begin(), dest.end(), [&](const Rect& x) { return x.r0 <= r && r <= x.r1; });
+      INFO("row " << r);
+      if (k.dir == 0) CHECK(t.d.GetValue(sh, r, 1).AsDouble() == (filled ? 11 : r * 10 + 1));
+      else CHECK(t.d.GetValue(sh, r, 2).AsDouble() == (filled ? r * 10 + 1 : r * 10 + 2));
+    }
+    REQUIRE(t.d.Undo());
+    CHECK(yc::io::ContentDump(t.d.wb()) == before);
+  }
 }
 
 TEST_CASE("Basics input: a number that can't be a day of the month makes a month and year (Excel 16, measured)") {
