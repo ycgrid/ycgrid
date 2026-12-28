@@ -50,6 +50,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - A `std::thread` member is assigned and joined by one thread only; a thread's id is set before it starts working.
 - A click action or an `on_click` handler in Python runs beside live loops: one lock around what both change.
 - `formula::NeedCell` isn't a `std::exception`: code that evaluates outside the calculation loop catches it by name.
+- An evaluation ends by `NeedCell` as a matter of course: what is raised around one (a depth, a flag) is put back by a
+  destructor, never by a line after the call.
 - Every workbook is a process, so what goes between two of them crosses Windows: a copy leaves as `io/clip_bytes.h`'s
   bytes, text is for other programs. What `ClipData` gains goes into the bytes (`yc_doc_fuzz --clip` fails otherwise).
 - A frame is what does a script's request: no wait in the loop may be longer than a frame while one is waiting
