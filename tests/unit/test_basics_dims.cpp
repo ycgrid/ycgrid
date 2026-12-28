@@ -39,12 +39,15 @@ double Seconds(const std::chrono::steady_clock::time_point& t0) {
 
 // The limits guard against the freezes these tests were written for (minutes); a debug build runs the same work a
 // few times slower, and under a debugger or the coverage runner (OpenCppCoverage debugs the tests) time says nothing.
-double Limit(double release_seconds) {
+// debug_seconds: for work a debug build runs many times slower (formulas calculated on every core share the debug
+// heap's one lock; text is copied where a release build moves it)
+double Limit(double release_seconds, double debug_seconds = 0) {
   if (IsDebuggerPresent()) return 1e9;
 #ifdef NDEBUG
+  (void)debug_seconds;
   return yctest::TimeLimit(release_seconds);
 #else
-  return yctest::TimeLimit(release_seconds * 3);
+  return yctest::TimeLimit(debug_seconds > 0 ? debug_seconds : release_seconds * 3);
 #endif
 }
 
@@ -2066,7 +2069,7 @@ TEST_CASE("The fill handle gives each filled cell its source cell's rules, a few
   t.d.Begin("fill");
   t.d.AutoFill(sh, Rect{1, 0, 2, 5}, Rect{1, 0, rows, 5}, 0);
   t.d.Commit();
-  CHECK(Seconds(t0) < Limit(3.0));
+  CHECK(Seconds(t0) < Limit(3.0, 25));
   CHECK(std::string(t.d.S(sh)->GetValue(rows, 0).str()) == (rows % 2 ? "Buy" : "Sell"));
 }
 
@@ -4322,7 +4325,7 @@ TEST_CASE("Fifty rows of a long table are inserted and deleted in a moment") {
   CHECK(t.F("D102") == "=[@Qty]*[@Px]");  // the calculated column goes on in the new rows
   CHECK(t.T("B151").empty());
   CHECK(t.N("B152") == 151);
-  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(2));
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(2, 20));
 }
 
 TEST_CASE("The outline's level buttons take a long list's subtotals in a moment") {
@@ -4483,7 +4486,7 @@ TEST_CASE("Defining a name costs little beside sheets full of formulas that use 
   t.d.Recalc();
   const auto start = std::chrono::steady_clock::now();
   for (int i = 0; i < 1000; ++i) REQUIRE(t.d.DefineName(yc::model::NameDef{"px_" + std::to_string(i), "Sheet1!$A$1", -1}, &err));
-  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(1.5));
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(1.5, 8));
   REQUIRE(t.d.DefineName(yc::model::NameDef{"Rate", "5", -1}, &err));
   CHECK(t.N("D1") == 6);
   REQUIRE(t.d.DefineName(yc::model::NameDef{"Twice", "=LAMBDA(x,x*2)", -1}, &err));
