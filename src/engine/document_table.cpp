@@ -2141,6 +2141,55 @@ bool Document::TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos) {
   return true;
 }
 
+bool Document::TableInsertColumns(uint32_t sheet, uint32_t id, int64_t pos, uint32_t count) {
+  // One move of the cells for all the columns: a column at a time each moved the cells to its right and wrote every
+  // formula of the sheet for its new place (seven columns of a 300,000-row table took 3 s, one 0.5 s)
+  const Table* t = TableById(sheet, id);
+  if (count <= 1 || !t || uint64_t{t->range.c1} + count >= core::kMaxCols) {  // (off the sheet: refused a column at a time)
+    for (uint32_t k = 0; k < count; ++k) {
+      if (!TableInsertColumn(sheet, id, pos < 0 ? pos : pos + static_cast<int64_t>(k))) return false;
+    }
+    return true;
+  }
+  if (RefuseReadOnly(sheet)) return false;
+  const Rect old = t->range;
+  const uint32_t cols = static_cast<uint32_t>(old.Cols());
+  const uint32_t at = pos < 0 || pos >= static_cast<int64_t>(cols) ? old.c1 + 1 : old.c0 + static_cast<uint32_t>(pos);
+  const bool inside = at <= old.c1;
+  const uint32_t index = at - old.c0;
+  table_column_insert_ = true;
+  InsertCells(sheet, Rect{old.r0, at, old.r1, at + count - 1}, false);
+  table_column_insert_ = false;
+  const Table* t2 = TableById(sheet, id);
+  if (!t2) return false;
+  if (inside && index > 0) {
+    if (t2->range == old) return false;  // refused (protection, data pushed off the sheet)
+  } else if (inside) {
+    // at the left edge the cells' shift moved the whole table right: the columns made at its left are its first ones
+    Rect moved = old;
+    moved.c0 += count;
+    moved.c1 += count;
+    if (!(t2->range == moved)) return false;
+    NoteStructural();
+    Table* m = MutTable(sheet, id);
+    Rect nr = moved;
+    nr.c0 = at;
+    m->range = nr;
+    m->columns.resize(moved.Cols());
+    m->columns.insert(m->columns.begin(), count, model::TableColumn{});
+    FollowTableFilter(sheet, id, moved);
+    RebuildForSheet(sheet);
+    changes_.push_back(CellChange{sheet, nr, kSrcUser});
+    wb_.dirty = true;
+  } else {
+    Rect nr = t2->range;
+    nr.c1 = at + count - 1;
+    ResizeTable(sheet, id, nr);
+  }
+  SyncTableHeaders(sheet);
+  return true;
+}
+
 bool Document::TableDeleteColumn(uint32_t sheet, uint32_t id, uint32_t index) {
   const Table* t = TableById(sheet, id);
   if (!t || index >= t->range.Cols()) return false;

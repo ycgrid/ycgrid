@@ -626,6 +626,8 @@ class Document : public formula::SheetResolver {
   bool TableInsertRows(uint32_t sheet, uint32_t id, int64_t pos, uint32_t count);
   bool TableDeleteRows(uint32_t sheet, uint32_t id, uint32_t index, uint32_t count);
   bool TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos);    // < 0 = at the end
+  // as many columns at once, in one move of the cells (a move a column adjusted every formula of the sheet each time)
+  bool TableInsertColumns(uint32_t sheet, uint32_t id, int64_t pos, uint32_t count);
   bool TableDeleteColumn(uint32_t sheet, uint32_t id, uint32_t index);
   const model::Table* TableAt(uint32_t sheet, uint32_t r, uint32_t c) const;
   const model::Table* TableById(uint32_t sheet, uint32_t id) const;

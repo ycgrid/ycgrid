@@ -448,6 +448,57 @@ TEST_CASE("Round8 tables: structured references read back as Excel writes them")
   CHECK(t.F("F2") == "=Table1[@Qty]");
 }
 
+TEST_CASE("Table columns inserted together are the columns inserted one by one", "[table]") {
+  // a column at a time each moved the cells to its right and wrote every formula of the sheet for its new place: seven
+  // columns of a 300,000-row table took 3 s
+  for (const int64_t pos : {int64_t{0}, int64_t{1}, int64_t{2}, int64_t{-1}}) {
+    for (const uint32_t count : {2u, 3u, 5u}) {
+      for (const bool totals : {false, true}) {
+        const auto make = [&](yctest::Doc& t) {
+          const uint32_t id = SalesTable(t);
+          t.Set("D2", "=[@Qty]*[@Price]");                       // a calculated column
+          t.Set("G1", "=SUM(Table1[Price])");                     // formulas beside it that read it
+          t.Set("G2", "=C3*2");
+          t.Set("H5", "beside");
+          t.Set("A7", "under");
+          yc::model::CfRule rule;
+          rule.type = yc::model::CfType::Expression;
+          rule.ranges = {Rect{1, 0, 3, 3}};
+          rule.formula1 = "$B2>1";
+          t.d.SetCondFormats(t.sheet(), {rule});
+          yc::model::DvRule list;
+          list.type = yc::model::DvType::List;
+          list.formula1 = "1,2,3";
+          t.d.SetValidation(t.sheet(), Rect{1, 1, 3, 1}, list);
+          if (totals) t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; });
+          t.d.Recalc();
+          return id;
+        };
+        yctest::Doc one, all;
+        const uint32_t id1 = make(one), id2 = make(all);
+        one.d.Begin("columns");
+        for (uint32_t k = 0; k < count; ++k) REQUIRE(one.d.TableInsertColumn(one.sheet(), id1, pos < 0 ? pos : pos + static_cast<int64_t>(k)));
+        one.d.Commit();
+        one.d.Recalc();
+        all.d.Begin("columns");
+        const Rect was = TableOf(all, id2).range;
+        const bool made = all.d.TableInsertColumns(all.sheet(), id2, pos, count);
+        const Rect now = TableOf(all, id2).range;
+        INFO("the table was " << was.r0 << "," << was.c0 << ":" << was.r1 << "," << was.c1 << " and is " << now.r0 << "," << now.c0 << ":" << now.r1 << "," << now.c1);
+        REQUIRE(made);
+        all.d.Commit();
+        all.d.Recalc();
+        INFO("position " << pos << ", " << count << " columns" << (totals ? ", a totals row" : ""));
+        CHECK(yc::io::ContentDump(all.d.wb()) == yc::io::ContentDump(one.d.wb()));
+        REQUIRE(all.d.Undo());
+        yctest::Doc fresh;
+        make(fresh);
+        CHECK(yc::io::ContentDump(all.d.wb()) == yc::io::ContentDump(fresh.d.wb()));
+      }
+    }
+  }
+}
+
 TEST_CASE("A name with nothing in its brackets is the name alone, as it is written back", "[table][formula]") {
   // Table1[] is written back as Table1 (Excel 16, measured 2026-12-27), so it is read as Table1: whatever the name is
   // (a table, a defined name, a cell, nothing at all), the workbook calculates what its file gives back
