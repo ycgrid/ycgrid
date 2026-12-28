@@ -1013,6 +1013,40 @@ void Document::HideRows(uint32_t sheet, uint32_t r0, uint32_t r1, bool hidden) {
   else MarkRowsColsChanged(sheet, band);
 }
 
+void Document::HideRowRuns(uint32_t sheet, std::vector<std::pair<uint32_t, uint32_t>> runs, bool hidden) {
+  if (runs.empty()) return;
+  if (runs.size() == 1) {
+    HideRows(sheet, runs[0].first, runs[0].second, hidden);
+    return;
+  }
+  if (Refuse(sheet, nullptr, Allow::FormatRows)) return;
+  Sheet* s = M(sheet);
+  if (!s) return;
+  std::sort(runs.begin(), runs.end());
+  std::vector<std::pair<int64_t, int64_t>> lines;  // ascending and apart, inside the sheet (see HideRows)
+  for (const auto& [a, b0] : runs) {
+    const uint32_t b = std::min(b0, s->row_limit - 1);
+    if (a > b) continue;
+    if (!lines.empty() && int64_t{a} <= lines.back().second + 1) lines.back().second = std::max<int64_t>(lines.back().second, b);
+    else lines.emplace_back(a, b);
+  }
+  if (lines.empty()) return;
+  const uint32_t r0 = static_cast<uint32_t>(lines.front().first), r1 = static_cast<uint32_t>(lines.back().second);
+  // HideRows for each run hid its row or two a line at a time, each moving the entries after it: the 120,000 runs a
+  // filter shows of a 300,000-row list took 3 s
+  s->rows.mut().HideRuns(lines, hidden);
+  NoteDims(sheet, true, r0, r1);
+  if (hidden) {  // (as a run at a time: the last run alone may reach the sheet's edge)
+    if (lines.size() > 1) TouchSizedRows(s, r0, static_cast<uint32_t>(lines[lines.size() - 2].second));
+    TouchSizedRows(s, static_cast<uint32_t>(lines.back().first), r1);
+  }
+  if (s->rows->MaxLevel() > 0) {  // (an outline's groups: closed or opened by the runs that hold them)
+    for (const auto& [a, b] : lines) NoteOutlineHidden(sheet, true, static_cast<uint32_t>(a), static_cast<uint32_t>(b), hidden);
+  }
+  if (hide_marks_) hide_marks_ = 2;
+  else MarkRowsColsChanged(sheet, Rect{r0, 0, r1, core::kMaxCols - 1});
+}
+
 void Document::HideCols(uint32_t sheet, uint32_t c0, uint32_t c1, bool hidden) {
   if (Refuse(sheet, nullptr, Allow::FormatColumns)) return;
   Sheet* s = M(sheet);

@@ -714,6 +714,8 @@ class Document : public formula::SheetResolver {
   // Excel's Standard Width (Home > Format > Default Width, Worksheet.StandardWidth): every column not sized by hand
   void SetStandardWidth(uint32_t sheet, int32_t px);
   void HideRows(uint32_t sheet, uint32_t r0, uint32_t r1, bool hidden);
+  // the rows of many runs, in one pass over the sizes kept (HideLineRuns)
+  void HideRowRuns(uint32_t sheet, std::vector<std::pair<uint32_t, uint32_t>> runs, bool hidden);
   void HideCols(uint32_t sheet, uint32_t c0, uint32_t c1, bool hidden);
   // AutoFit column width: measure(text, style) returns the width in pixels (font measurement provided by the UI)
   void AutoFitCols(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<int32_t(const std::string&, const model::Style&)>& measure);

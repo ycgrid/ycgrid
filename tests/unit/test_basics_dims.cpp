@@ -2221,6 +2221,77 @@ TEST_CASE("A copy of the rows a filter shows brings each row's rules, taken once
   CHECK(clip.validations.front().rule.ranges == std::vector<Rect>{Rect{0, 0, clip.rows - 1, 2}});
 }
 
+TEST_CASE("Rows of many runs hidden or shown at once are the rows a run at a time hides, in a moment") {
+  // HideLineRuns hid each run through HideRows, a row or two at a time, each moving the entries after it: the 120,000
+  // runs a filter shows of a 300,000-row list took 3 s
+  using yc::core::Rect;
+  const auto state = [](const yctest::Doc& t, uint32_t n, bool used = true) {
+    std::string out;
+    const auto* s = t.d.S(t.sheet());
+    for (uint32_t r = 0; r < n; ++r) out += std::to_string(s->rows->Size(r)) + (s->rows->IsHidden(r) ? "h" : "") + (s->rows->IsCollapsed(r) ? "c" : "") + ",";
+    return used ? out + "|" + std::to_string(s->used.r1) : out;  // (the used range only grows: Undo leaves it)
+  };
+  uint64_t seed = 77;
+  const auto next = [&](uint32_t n) {
+    seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+    return static_cast<uint32_t>((seed >> 33) % n);
+  };
+  for (int round = 0; round < 40; ++round) {
+    const uint32_t n = 400;
+    std::vector<std::pair<int64_t, bool>> lines;  // runs in any order, some hidden and some shown, some twice
+    for (uint32_t k = 20 + next(120); k > 0; --k) {
+      const uint32_t a = next(n - 4), len = 1 + next(3);
+      const bool hide = next(4) != 0;
+      for (uint32_t i = 0; i < len; ++i) lines.emplace_back(a + i, hide);
+    }
+    const auto make = [&](yctest::Doc& t) {
+      const uint32_t sh = t.sheet();
+      for (uint32_t r = 0; r < 60; r += 7) t.d.SetRowHeight(sh, r, r + 1, 30 + static_cast<int32_t>(r));
+      t.d.HideRows(sh, 100, 130, true);
+      if (round % 3 == 0) {  // an outline whose groups the hidden rows close
+        t.d.GroupOutline(sh, true, 200, 240, true);
+        t.d.GroupOutline(sh, true, 210, 220, true);
+      }
+      t.d.SetValue(sh, 5, 0, yc::core::Value::Number(1), yc::engine::kSrcPython);
+    };
+    yctest::Doc one, all;
+    make(one);
+    make(all);
+    one.d.Begin("hide");
+    for (size_t k = 0; k < lines.size();) {  // a run at a time, as HideLineRuns went
+      size_t e = k;
+      while (e + 1 < lines.size() && lines[e + 1].first == lines[e].first + 1 && lines[e + 1].second == lines[k].second) ++e;
+      one.d.HideRows(one.sheet(), static_cast<uint32_t>(lines[k].first), static_cast<uint32_t>(lines[e].first), lines[k].second);
+      k = e + 1;
+    }
+    one.d.Commit();
+    const std::string before = state(all, n, false);
+    all.d.Begin("hide");
+    all.d.HideLineRuns(all.sheet(), true, lines);
+    all.d.Commit();
+    INFO("round " << round);
+    CHECK(state(all, n) == state(one, n));
+    REQUIRE(all.d.Undo());
+    CHECK(state(all, n, false) == before);
+  }
+  // the rows a filter shows of a long list
+  yctest::Doc t;
+  const uint32_t rows = 300000, sh = t.sheet();
+  t.d.SetValue(sh, rows, 0, yc::core::Value::Number(1), yc::engine::kSrcPython);
+  std::vector<std::pair<int64_t, bool>> lines;
+  for (uint32_t r = 1; r <= rows; ++r) {
+    if (r % 5 != 0 && r % 5 != 3) lines.emplace_back(r, true);
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("hide");
+  t.d.HideLineRuns(sh, true, lines);
+  t.d.Commit();
+  CHECK(Seconds(t0) < Limit(1.5));
+  CHECK(t.d.S(sh)->rows->IsHidden(1));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(3));
+  CHECK(t.d.S(sh)->rows->IsHidden(rows - 1));
+}
+
 TEST_CASE("Paste: a merged cell pasted over 100,000 cells is done in a moment") {
   // each tile's paste removed the merged areas under it by walking every merged area, and added its own: the list
   // grew a tile at a time (the same shape as the rules' ranges)
