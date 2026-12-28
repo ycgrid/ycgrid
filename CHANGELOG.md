@@ -7,6 +7,14 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.18.4 (2026-12-29)
+
+Long lists stay quick whatever is done to them. What works on the rows a filter shows (fills, pastes, clears,
+deletions, a macro on the visible cells), tables that grow, formulas for every row and formulas that read defined names
+take a second or two on 300,000 rows, where they took many seconds or never ended. Cells copied in one YCGrid window
+paste into another with their formulas and formats, unsaved work is kept when Windows shuts down, and formulas that
+read defined names no longer turn `#REF!`.
+
 ### Changed
 - What Python asks of the window (`Range.Select`, `Activate`, `Selection`, `ActiveCell`, `ActiveWindow`, `yc.ui`) is
   answered at once. Each such call waited for the display's next frame, 8 ms on a 120 Hz display and 17 ms at 60 Hz, so
