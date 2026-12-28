@@ -925,6 +925,7 @@ void Document::RebuildAll(bool mark_pending) {
   ClearPending();
   volatile_.clear();
   steady_.clear();
+  unresolved_tables_.clear();
   name_formulas_ = false;
   RebuildSpillIndex();
   size_t n = 0;  // room for every formula first: the tables grew step by step through millions of them
@@ -956,6 +957,7 @@ void Document::RebuildForSheet(uint32_t sheet) {
     if (KeySheet(k) != sheet) readers.push_back(k);
   });
   RebuildSheetDeps(sheet, std::move(readers), true);
+  ReadTablesAgain();  // (a formula elsewhere whose reference named no table or column: the index knows nothing of it)
 }
 
 void Document::RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, bool mark_pending) {
@@ -973,6 +975,7 @@ void Document::RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, b
   deps_.RemoveSheet(sheet);
   for (auto it = volatile_.begin(); it != volatile_.end();) it = KeySheet(*it) == sheet ? volatile_.erase(it) : std::next(it);
   for (auto it = steady_.begin(); it != steady_.end();) it = KeySheet(it->first) == sheet ? steady_.erase(it) : std::next(it);
+  for (auto it = unresolved_tables_.begin(); it != unresolved_tables_.end();) it = KeySheet(*it) == sheet ? unresolved_tables_.erase(it) : std::next(it);
   if (mark_pending) {  // what waits elsewhere still waits; this sheet's formulas are all marked below
     std::vector<uint64_t> here;
     for (const uint64_t k : pending_) {

@@ -1786,6 +1786,112 @@ TEST_CASE("A formula of a table reference takes the format of the cell it names,
   CHECK(t.d.InferredFormat(sh, 1, 5, "B2") == "0.00%");
 }
 
+TEST_CASE("A table that moves or appears beside a formula of its own row gives the formula its row") {
+  // Table1[@Qty] beside the rows under a table names no cells, and the dependency index holds nothing for it: cells
+  // inserted above the table moved it down beside such formulas, and they kept their error (Document::ReadTablesAgain)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t other = t.d.AddSheet("Other");
+  const char* heads[] = {"Name", "Qty", "Px"};
+  for (int c = 0; c < 3; ++c) t.Set((std::string(1, static_cast<char>('B' + c)) + "2").c_str(), heads[c]);
+  for (int r = 3; r <= 6; ++r) {
+    t.Set(("B" + std::to_string(r)).c_str(), "n" + std::to_string(r));
+    t.Set(("C" + std::to_string(r)).c_str(), std::to_string(r * 10));
+    t.Set(("D" + std::to_string(r)).c_str(), std::to_string(r));
+  }
+  const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("B2:D6"), true, "TableStyleMedium2");
+  REQUIRE(id != 0);
+  const std::string name = t.d.S(sh)->tables->front().name;
+  // beside the table's rows and under them
+  for (int r = 3; r <= 10; ++r) REQUIRE(t.Set(("G" + std::to_string(r)).c_str(), "=IFERROR(" + name + "[@Qty]*2,-1)"));
+  REQUIRE(t.Set("H1", "=IFERROR(SUM(Later[Qty]),-5)"));  // a table that isn't there yet
+  t.d.Recalc();
+  const auto shown = [&] {
+    std::string out;
+    for (int r = 3; r <= 10; ++r) out += t.T(("G" + std::to_string(r)).c_str()) + " ";
+    return out + "| " + t.T("H1");
+  };
+  const auto full = [&] {  // what a calculation of everything shows
+    const std::string now = shown();
+    t.d.RebuildAll(true);
+    t.d.Recalc();
+    CHECK(shown() == now);
+  };
+  CHECK(shown() == "60 80 100 120 -1 -1 -1 -1 | -5");
+
+  // cells inserted above the table, in its columns: it moves three rows down, the formulas beside it stay
+  t.d.Begin("Insert");
+  t.d.InsertCells(sh, yctest::Doc::Range("B1:D3"), true);
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.d.S(sh)->tables->front().range == yctest::Doc::Range("B5:D9"));
+  CHECK(shown() == "-1 -1 -1 60 80 100 120 -1 | -5");
+  full();
+  // and deleted again: it moves back up
+  t.d.Begin("Delete");
+  t.d.DeleteCells(sh, yctest::Doc::Range("B1:D3"), true);
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.d.S(sh)->tables->front().range == yctest::Doc::Range("B2:D6"));
+  CHECK(shown() == "60 80 100 120 -1 -1 -1 -1 | -5");
+  full();
+  // whole rows inserted above it: the formulas beside it move with it
+  t.d.Begin("Rows");
+  t.d.InsertRows(sh, 0, 2);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.T("G5") == "60");
+  CHECK(t.T("G9") == "-1");
+  full();
+  t.d.Begin("Rows");
+  t.d.DeleteRows(sh, 0, 2);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(shown() == "60 80 100 120 -1 -1 -1 -1 | -5");
+  // a row added inside it: its last row is a row further down, beside a formula that was under it
+  t.d.Begin("Row");
+  REQUIRE(t.d.TableInsertRow(sh, id, 1));
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.d.S(sh)->tables->front().range == yctest::Doc::Range("B2:D7"));
+  CHECK(shown() == "60 0 80 100 120 -1 -1 -1 | -5");
+  full();
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(shown() == "60 80 100 120 -1 -1 -1 -1 | -5");
+  // the same with formulas that move with the row (one in the table, one under it in its columns): every formula of
+  // the sheet is registered again then, and the one beside the new last row with them
+  t.Set("D5", "=C5*2");
+  t.Set("C12", "=SUM(C3:C6)");
+  t.d.Begin("Row");
+  REQUIRE(t.d.TableInsertRow(sh, id, 1));
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.d.S(sh)->tables->front().range == yctest::Doc::Range("B2:D7"));
+  CHECK(shown() == "60 0 80 100 120 -1 -1 -1 | -5");
+  full();
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(shown() == "60 80 100 120 -1 -1 -1 -1 | -5");
+  // the table resized over more rows, and a table of the name a formula was waiting for
+  t.d.Begin("Resize");
+  REQUIRE(t.d.ResizeTable(sh, id, yctest::Doc::Range("B2:D8")));
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(shown() == "60 80 100 120 0 0 -1 -1 | -5");
+  full();
+  t.Set("J1", "Qty", other);
+  t.Set("J2", "7", other);
+  t.Set("J3", "8", other);
+  const uint32_t later = t.d.AddTable(other, yctest::Doc::Range("J1:J3"), true, "TableStyleMedium2");
+  REQUIRE(later != 0);
+  std::string err;
+  REQUIRE(t.d.RenameTable(other, later, "Later", &err));
+  t.d.Recalc();
+  CHECK(t.T("H1") == "15");
+  full();
+}
+
 TEST_CASE("A table grown by rows under it gives what reads it the values a calculation of everything gives") {
   // ReadGrownTable: only the formulas whose structured references the growth changes are registered again and wait
   for (const int how : {0, 1, 2, 3}) {  // a value typed under it, two rows by Resize, a row added at its end, typed twice

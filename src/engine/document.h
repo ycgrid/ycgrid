@@ -1566,7 +1566,7 @@ class Document : public formula::SheetResolver {
   void RebuildForSheet(uint32_t sheet);
   // ... for a table grown by rows under its last one, without a totals row: only the formulas whose structured
   // references the growth changes are registered again and wait
-  void ReadGrownTable(uint32_t sheet, const Rect& old, const Rect& now);
+  void ReadGrownTable(uint32_t sheet, const Rect& old);
 
  private:
   friend class CalcHost;
@@ -2114,7 +2114,15 @@ class Document : public formula::SheetResolver {
   void ForgetDynamic(uint64_t key) {  // its registrations go: it waits at every calculation again until it is calculated
     volatile_.erase(key);
     if (!steady_.empty()) steady_.erase(key);
+    if (!unresolved_tables_.empty()) unresolved_tables_.erase(key);
   }
+  // The formulas one of whose structured references names no cells as things stand: its own row of a table it lies
+  // outside (Table1[@Qty] beside the rows under the table), a column or a table that isn't there. The dependency
+  // index holds nothing for such a reference, so these are registered and calculated again when a table moves, grows,
+  // appears or changes (ReadTablesAgain): cells inserted above a table moved it down beside such formulas, and they
+  // kept their error.
+  std::unordered_set<uint64_t> unresolved_tables_;
+  void ReadTablesAgain();
   std::unordered_set<uint64_t> in_progress_;
   std::unordered_set<uint64_t> cycle_break_;
   formula::RangeCache* wave_cache_ = nullptr;  // during a wave of RecalcWaves

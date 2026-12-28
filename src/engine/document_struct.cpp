@@ -389,6 +389,9 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
   // formulas written but not calculated yet stay pending at their new places: the rebuild below empties the pending
   // set, and a script that wrote formulas and deleted a row at once read blanks from all of them
   again_old.insert(again_old.end(), pending_.begin(), pending_.end());
+  // so do the formulas whose structured reference names no cells (their own row of a table they lie outside): the
+  // shift may bring the table beside them, and the rebuild below registers them as if they had always read it
+  again_old.insert(again_old.end(), unresolved_tables_.begin(), unresolved_tables_.end());
   if (band) {
     // cells inserted or deleted with a shift: everything from `at` on in the band moves, and a range that reaches
     // past the band (=SUM(A11:H28) when only A:C shift) keeps its text but reads other cells now
@@ -1165,6 +1168,8 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     const Sheet* fsh = S(KeySheet(k));
     if (moved_to(k, &r, &c) && fsh && fsh->GetFormula(r, c)) cycle_readers_.push_back(Key(KeySheet(k), r, c));
   }
+  // a table the shift moved may lie beside formulas now whose reference to their own row of it named no cells
+  ReadTablesAgain();
   RebuildTopicCells();  // after the rebuild emptied the pending set: the =QUOTE cells are calculated at their new places
   MarkAllVolatileDirty();
   // what the shift did to a filter (ShiftSheet): its rows shown when it went, filtered again without a deleted criterion

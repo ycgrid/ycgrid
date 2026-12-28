@@ -123,6 +123,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   cell typed anywhere took 1 to 2 s and a row typed under a table 1.5 s (0.07 s now); calculating them all took 1.4 s
   (0.7 s now), and the workbook 2.9 GB of memory (0.9 GB now). A name of relative references, of `OFFSET` or
   `INDIRECT` or of a volatile function is calculated at every edit, as before and as in Excel.
+- A formula beside a table that reads its own row of it (`=Table1[@Qty]*2`) is calculated when the table comes to lie
+  beside it. Under the table's last row such a formula shows an error; a row added inside the table, cells inserted
+  above it or the rows it was resized over left the error there until the workbook was calculated in full.
 - A cell typed under a table as wide and as tall as the sheet no longer stops the window for good: a table made over a
   sheet used to its last cell (Ctrl+A, Ctrl+T after a cell typed far away by mistake) with a formula in its last column.
 - A value typed under a long table, and `ListRows.Add`, no longer calculate every formula of the sheet again: each

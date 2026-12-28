@@ -201,7 +201,7 @@ std::pair<uint64_t, uint64_t> Document::NamesState() const {
 }
 
 void Document::FollowNames() {
-  if (!name_formulas_) {
+  if (!name_formulas_ && unresolved_tables_.empty()) {
     names_state_known_ = false;
     return;
   }
@@ -209,6 +209,8 @@ void Document::FollowNames() {
   if (names_state_known_ && names == names_state_ && tables == tables_state_) return;
   // a table changed and nothing else: the formulas whose names follow no table keep what they wait for
   const bool all = !names_state_known_ || names != names_state_;
+  // (and the formulas whose structured reference named no cells are asked again, whatever changed the tables)
+  if (!names_state_known_ || tables != tables_state_) ReadTablesAgain();
   names_state_ = names;
   tables_state_ = tables;
   names_state_known_ = true;
