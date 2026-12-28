@@ -1786,6 +1786,103 @@ TEST_CASE("A formula of a table reference takes the format of the cell it names,
   CHECK(t.d.InferredFormat(sh, 1, 5, "B2") == "0.00%");
 }
 
+TEST_CASE("A table grown by rows under it gives what reads it the values a calculation of everything gives") {
+  // ReadGrownTable: only the formulas whose structured references the growth changes are registered again and wait
+  for (const int how : {0, 1, 2, 3}) {  // a value typed under it, two rows by Resize, a row added at its end, typed twice
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const uint32_t other = t.d.AddSheet("Other");
+    const char* heads[] = {"Name", "Qty", "Px", "Amount"};
+    for (int c = 0; c < 4; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + "1").c_str(), heads[c]);
+    for (int r = 2; r <= 6; ++r) {
+      t.Set(("A" + std::to_string(r)).c_str(), "n" + std::to_string(r));
+      t.Set(("B" + std::to_string(r)).c_str(), std::to_string(r));
+      t.Set(("C" + std::to_string(r)).c_str(), std::to_string(r * 1.5));
+    }
+    const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("A1:D6"), true, "TableStyleMedium2");
+    REQUIRE(id != 0);
+    const std::string name = t.d.S(sh)->tables->front().name;
+    for (int r = 2; r <= 6; ++r) t.Set(("D" + std::to_string(r)).c_str(), "=[@Qty]*[@Px]");
+    const std::vector<std::pair<std::string, std::string>> beside = {
+        {"F1", "=SUM(" + name + "[Qty])"},           // a column of it
+        {"F2", "=ROWS(" + name + ")"},               // the table
+        {"F3", "=SUM(B2:B6)"},                       // its column's rows by their cells: the range grows with it
+        {"F4", "=COUNTA(" + name + "[#All])"},
+        {"F5", "=SUM(" + name + "[[Qty]:[Px]])"},
+        {"F6", "=B6*2"},
+        {"F7", "=" + name + "[@Qty]*2"},             // its own row of the table: outside it until the table grows
+        {"F8", "=" + name + "[@Qty]*2"},
+        {"F9", "=" + name + "[@Qty]*2"},
+        {"G1", "=F1*2"},                             // what reads a reader
+        {"G2", "=SUM(D:D)"},
+        {"G3", "=SUM(" + name + "[Amount])+F7"},
+    };
+    for (const auto& [cell, f] : beside) REQUIRE(t.Set(cell.c_str(), f));
+    REQUIRE(t.Set("A1", "=SUM(" + name + "[Qty])", other));
+    REQUIRE(t.Set("A2", "=Sheet1!F1+1", other));
+    REQUIRE(t.Set("A7", "=" + name + "[@Px]", other));  // (the row of the table, from another sheet)
+    REQUIRE(t.Set("A8", "=COUNT(" + name + "[Px])", other));
+    t.d.Recalc();
+    CHECK(t.N("F1") == 20);
+    CHECK(t.T("F7") == "#VALUE!");
+    auto type = [&](const char* cell, const char* text) {
+      t.d.defer_table_growth = true;
+      t.d.Begin("Typing");
+      const Rect r = yctest::Doc::Range(cell);
+      REQUIRE(t.d.SetInput(sh, r.r0, r.c0, text));
+      t.d.Commit();
+      t.d.GrowDeferredTables();
+      t.d.defer_table_growth = false;
+      t.d.Recalc();
+    };
+    const auto shown = [&] {
+      std::string out;
+      for (const auto& [cell, f] : beside) out += cell + "=" + t.T(cell.c_str()) + " ";
+      for (int r = 2; r <= 9; ++r) out += "D" + std::to_string(r) + "=" + t.T(("D" + std::to_string(r)).c_str()) + " ";
+      for (const char* cell : {"A1", "A2", "A7", "A8"}) out += std::string("o") + cell + "=" + t.T(cell, other) + " ";
+      return out;
+    };
+    uint32_t last = 6;
+    if (how == 0 || how == 3) {
+      type("B7", "70");
+      last = 7;
+      if (how == 3) {
+        type("C8", "2.5");
+        last = 8;
+      }
+    } else if (how == 1) {
+      t.d.Begin("Resize");
+      REQUIRE(t.d.ResizeTable(sh, id, yctest::Doc::Range("A1:D8")));
+      t.d.Commit();
+      t.d.Recalc();
+      last = 8;
+    } else {
+      t.d.Begin("Add");
+      REQUIRE(t.d.TableInsertRow(sh, id, -1));
+      t.d.Commit();
+      t.d.Recalc();
+      last = 7;
+    }
+    INFO("how " << how);
+    REQUIRE(t.d.S(sh)->tables->front().range == Rect{0, 0, last - 1, 3});
+    const std::string got = shown();
+    if (how == 0) {
+      CHECK(t.N("F1") == 90);
+      CHECK(t.N("F2") == 6);
+      CHECK(t.F("F3") == "=SUM(B2:B7)");
+      CHECK(t.N("F7") == 140);
+      CHECK(t.T("F8") == "#VALUE!");
+      CHECK(t.N("G1") == 180);
+      CHECK(t.N("A1", other) == 90);
+      CHECK(t.N("A2", other) == 91);
+      CHECK(t.F("D7") == "=[@Qty]*[@Px]");
+    }
+    t.d.RebuildAll(true);
+    t.d.Recalc();
+    CHECK(got == shown());
+  }
+}
+
 TEST_CASE("A formula typed under a table whose data rows were all deleted is its first data row (key_diff seed 18101)") {
   // Excel 16 (measured by keys): Table1 over A1:D6, its rows 2:6 deleted (Shift+Space, Ctrl+-), =a1&b1&c1 typed in D2,
   // the empty row left: then 7 typed in B3 grows the table to A1:D3 and D3 takes =A2&B2&C2. D2 was made the totals row,

@@ -1563,6 +1563,9 @@ class Document : public formula::SheetResolver {
   // RebuildAll for a change on this sheet (a table added, resized or deleted, cells moved in or out): what reads the
   // sheet, its structured references included, is registered and calculated again
   void RebuildForSheet(uint32_t sheet);
+  // ... for a table grown by rows under its last one, without a totals row: only the formulas whose structured
+  // references the growth changes are registered again and wait
+  void ReadGrownTable(uint32_t sheet, const Rect& old, const Rect& now);
 
  private:
   friend class CalcHost;

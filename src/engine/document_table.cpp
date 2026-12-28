@@ -123,6 +123,36 @@ void Document::AddTableDeps(uint64_t key, uint32_t sheet, core::CellPos origin, 
   });
 }
 
+void Document::ReadGrownTable(uint32_t sheet, const Rect& old, const Rect& now) {
+  // Those are the formulas that read the table's last row through a structured reference (a column of the table, the
+  // table itself: the dependency index knows them on every sheet), and the formulas in the rows it grew over, where a
+  // reference to their own row (Table1[@Qty]) was an error outside the table. The others keep their registrations
+  // and their values: every formula of the sheet was registered and calculated again for each row typed under a
+  // table, a third of a second under 300,000 rows and seconds with formulas beside it
+  MarkLate();  // (what waits to be marked is marked through the registrations it was noted with)
+  RebuildSpillIndex();
+  std::vector<uint64_t> cells;
+  deps_.QueryRect(sheet, Rect{old.r1, old.c0, old.r1, old.c1}, [&](uint64_t k) { cells.push_back(k); });
+  const Rect grown{old.r1 + 1, 0, now.r1, core::kMaxCols - 1};
+  for (const auto& sc : wb_.sheets) {
+    const uint32_t sid = sc->id;
+    ForEachCellInTiles(sc->meta, grown, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
+      if (t.formula[idx]) cells.push_back(Key(sid, r, c));
+    });
+  }
+  std::sort(cells.begin(), cells.end());
+  cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+  for (const uint64_t k : cells) {
+    const Sheet* rs = S(KeySheet(k));
+    const uint32_t fid = rs ? rs->GetFormula(KeyRow(k), KeyCol(k)) : 0;
+    const formula::CompiledFormula* f = fid ? Formula(fid) : nullptr;
+    if (!f || !RefInfoOf(fid, f).table) continue;
+    deps_.Remove(k);
+    volatile_.erase(k);
+    RegisterFormulaCell(KeySheet(k), KeyRow(k), KeyCol(k), fid, true);  // (it waits: register_pending_)
+  }
+}
+
 bool Document::ValidTableName(std::string_view name, uint32_t except_id, std::string* error) const {
   std::string err;
   if (!ValidateName(name, &err)) {
@@ -751,7 +781,9 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::
     }
   }
   FollowChartTableTies(chart_ties);
-  RebuildForSheet(sheet);
+  const bool rows_under = rect.r0 == old.r0 && rect.c0 == old.c0 && rect.c1 == old.c1 && rect.r1 > old.r1 && !before.totals;
+  if (rows_under && before.Data().r0 <= before.Data().r1) ReadGrownTable(sheet, old, rect);
+  else RebuildForSheet(sheet);
   changes_.push_back(CellChange{sheet, old.Union(rect), kSrcUser});
   wb_.dirty = true;
   return true;
@@ -1732,7 +1764,9 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
         }
       }
     }
-    RebuildForSheet(sheet);
+    // (grown to the right, a column's name is new: a reference to it that named nothing is found by no index)
+    if (below && body0 <= old.r1) ReadGrownTable(sheet, old, nr);
+    else RebuildForSheet(sheet);
     changes_.push_back(CellChange{sheet, nr, kSrcUser});
     return;
   }
