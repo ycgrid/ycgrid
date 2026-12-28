@@ -137,6 +137,8 @@ def calls(n):
         ("visible cells: EntireRow.Delete", lambda w, X: vis(w, X, "A2:A").EntireRow.Delete(), False),
         ("visible cells: Delete", lambda w, X: vis(w, X).Delete(X.xlShiftUp), False),
         ("visible cells: FillDown", lambda w, X: vis(w, X, "D2:E").FillDown(), False),
+        ("visible cells: FillRight, then FillLeft, over every column", lambda w, X: longest(
+            w, lambda: vis(w, X).FillRight(), lambda: vis(w, X).FillLeft()), False),
         ("visible cells: Merge across, FillDown beside, UnMerge", lambda w, X: longest(
             w, lambda: vis(w, X, "F2:G").Merge(True), lambda: vis(w, X, "D2:E").FillDown(), lambda: vis(w, X, "F2:G").UnMerge()), False),
         ("visible cells: NumberFormat, HasFormula and Text read", lambda w, X: longest(

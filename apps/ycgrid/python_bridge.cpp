@@ -4835,7 +4835,21 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         // one column the filter cuts into several runs is several areas one column wide: nothing to fill from (Excel
         // 16, measured 2026-11-28: FillLeft over A:A of a filtered list changes nothing; it copied column B in)
         if (orig.c0 == orig.c1 && runs.size() > 1) return;
+        // the conditional formats and validation rules of all the runs together, as the window's Ctrl+R and Fill Left
+        // take them (RunsRules): a fill a run cut the ranges the runs before had left in a rule, and FillRight across
+        // the column of a validation list never ended over the 120,000 runs a filter shows
+        std::vector<Rect> dest;
+        std::vector<std::pair<Rect, Rect>> pairs;
+        if (runs.size() > 1 && r.c0 < r.c1) {
+          const uint32_t from = dir == 1 ? r.c0 : r.c1;
+          for (const Rect& run : runs) {
+            dest.push_back(dir == 1 ? Rect{run.r0, r.c0 + 1, run.r1, r.c1} : Rect{run.r0, r.c0, run.r1, r.c1 - 1});
+            pairs.emplace_back(Rect{run.r0, from, run.r1, from}, dest.back());
+          }
+        }
+        engine::Document::RunsRules rules(d, sheet, dest, /*lanes=*/true, /*formats_stay=*/dest.size() > 16 && d.SameFormatsAcross(sheet, pairs));
         for (const Rect& run : runs) d.FillEdge(sheet, run, dir);
+        rules.Done();
         return;
       }
       d.FillEdge(sheet, r, dir);  // down, right, up, left: stops at the sheet's end (a whole column's end marker)

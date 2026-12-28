@@ -10314,22 +10314,24 @@ class Range:
                                               "there is no row or column beside the range to fill it from")
             _rq("range.fill", sheet=self._sheet, rect=a, dir=d, orig=list(self._a))
             return
-        # the cells a filter shows of one block (SpecialCells(xlCellTypeVisible), an area a run of rows): the fill of the
-        # block, which fills the rows it shows in one call of the engine. A request an area never ended over 120,000
-        if len(self._areas) > 16 and len({(a[1], a[3]) for a in self._areas}) == 1 and \
-                (self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects)):
-            box = (min(a[0] for a in self._areas), self._areas[0][1], max(a[2] for a in self._areas), self._areas[0][3])
-            if sorted(tuple(x) for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(box))) == sorted(tuple(a) for a in self._areas):
-                return Range._from(self._sheet, [box])._fill(d)
-        # a filtered list: the fill acts on the cells the filter shows, as areas of their own (Excel 16, measured
-        # 2026-11-28: B2:C3,E5 with row 2 filtered out changes nothing, C2:C3,C5:C6 fills C5:C6 from C3)
-        if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
-            runs = [tuple(x) for x in _rq("range.shown_runs", sheet=self._sheet, rects=[list(a) for a in self._shown_areas()], runs=True)]
-            if runs and runs != [tuple(a) for a in self._areas]:
-                return Range._from(self._sheet, runs)._fill(d, edge_checked=True)
         vertical = d in (0, 2)
         lo_end = d in (0, 1)  # the source is at the low end (top, left)
         ar = [tuple(a) for a in self._areas]
+        filtered = self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects)
+        # the cells a filter shows of one block (SpecialCells(xlCellTypeVisible), an area a run of rows): asked first, in
+        # one request for the block, where the areas are many
+        block = None
+        if filtered and len(ar) > 16 and len({(a[1], a[3]) for a in ar}) == 1:
+            box = (min(a[0] for a in ar), ar[0][1], max(a[2] for a in ar), ar[0][3])
+            shown = [tuple(x) for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(box))]
+            if shown == ar or sorted(shown) == sorted(ar):
+                block = box
+        # a filtered list: the fill acts on the cells the filter shows, as areas of their own (Excel 16, measured
+        # 2026-11-28: B2:C3,E5 with row 2 filtered out changes nothing, C2:C3,C5:C6 fills C5:C6 from C3)
+        if filtered and block is None:
+            runs = [tuple(x) for x in _rq("range.shown_runs", sheet=self._sheet, rects=[list(a) for a in self._shown_areas()], runs=True)]
+            if runs and runs != ar:
+                return Range._from(self._sheet, runs)._fill(d, edge_checked=True)
         name = ("FillDown", "FillRight", "FillUp", "FillLeft")[d]
         # the first area one line deep at the sheet's edge the fill comes from raises, as one area alone does (Excel 16,
         # measured 2026-11-28: FillDown of A1:E1,A3:E3, A1,A3 or A1:B1,C3; FillRight of A2,A4); a later one doesn't
@@ -10356,6 +10358,13 @@ class Range:
                     continue
                 if Range._from(self._sheet, [tgt]).Locked is not False:
                     raise ProtectedError()
+        # the areas are the rows a filter shows of one block: the fill of the block, which fills the rows it shows in one
+        # call of the engine and gives what the rules below give them (down and up, every row takes the first or the
+        # last row shown; across, each run takes its own first column, and areas one column wide are left as they are).
+        # A request an area never ended over 120,000
+        if block is not None and (vertical or block[1] < block[3]):
+            _rq("range.fill", sheet=self._sheet, rect=list(block), dir=d)
+            return
         if len(spans) > 1:
             for a in ar:
                 if ((a[2] if a[2] != ROW_END else 1048575) > a[0]) if vertical else a[3] > a[1]:

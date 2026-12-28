@@ -884,6 +884,64 @@ class LongListTest(unittest.TestCase):
         self.assertEqual((ws.Range(f"D{buy}").Value2, ws.Range(f"D{sell}").Value2), ("Px", 1.5 + (sell - 2) % 9))
         self.assertEqual(ws.Range(f"D{sell}").DisplayFormat.Interior.Color == 255, (sell - 2) % 50 > 40)
 
+    def test_a_macro_fills_the_cells_a_filter_shows_in_every_direction(self):
+        # SpecialCells(xlCellTypeVisible) of a filtered list, filled: a few areas go by the rules of several areas (a
+        # request each), many go as the fill of their block, and both give the same cells. FillRight across a
+        # validation list's column never ended over the runs of a long list (a fill a run cut the rule's ranges)
+        from yc import excel
+
+        side = lambda i: ("Buy", "Sell")[i * 7 % 5 < 2]  # noqa: E731
+
+        def filled(n, call, cols="B2:D"):
+            ws = excel.Worksheets.Add()
+            rows = [[i, side(i), 100 + i, 200 + i, 300 + i] for i in range(n)]
+            ws.Range(f"A1:E{n + 1}").Value = [["Id", "Side", "X", "Y", "Z"]] + rows
+            ws.Range(f"A1:E{n + 1}").AutoFilter(2, "Buy")
+            rng = ws.Range(f"{cols}{n + 1}").SpecialCells(excel.xlCellTypeVisible)
+            areas = rng.Areas.Count
+            call(rng)
+            ws.AutoFilterMode = False
+            return rows, [list(r) for r in ws.Range(f"A2:E{n + 1}").Value2], areas
+
+        for n in (20, 60):  # 8 areas, and 24: more than the 16 that go one by one
+            shown = [i for i in range(n) if side(i) == "Buy"]
+            rows, got, areas = filled(n, lambda r: r.FillDown())
+            self.assertEqual(areas > 16, n == 60)
+            first = rows[shown[0]]
+            self.assertEqual(got, [r[:1] + first[1:4] + r[4:] if side(i) == "Buy" else r for i, r in enumerate(rows)], n)
+            rows, got, _ = filled(n, lambda r: r.FillUp())
+            last = rows[shown[-1]]
+            self.assertEqual(got, [r[:1] + last[1:4] + r[4:] if side(i) == "Buy" else r for i, r in enumerate(rows)], n)
+            rows, got, _ = filled(n, lambda r: r.FillRight(), "C2:E")
+            self.assertEqual(got, [r[:3] + [r[2], r[2]] if side(i) == "Buy" else r for i, r in enumerate(rows)], n)
+            rows, got, _ = filled(n, lambda r: r.FillLeft(), "C2:E")
+            self.assertEqual(got, [r[:2] + [r[4], r[4], r[4]] if side(i) == "Buy" else r for i, r in enumerate(rows)], n)
+            rows, got, _ = filled(n, lambda r: r.FillRight(), "D2:D")  # areas one column wide: nothing to fill from
+            self.assertEqual(got, rows, n)
+
+            def from_the_header(r):  # the first area is the sheet's first row alone: no row to fill it from
+                with self.assertRaises(excel.ApplicationDefinedError):
+                    r.FillDown()
+
+            rows, got, _ = filled(n, from_the_header, "C1:D")
+            self.assertEqual(got, rows, n)
+        # a long list with a conditional format and a validation list: across all its columns, both ways
+        n, ws = 100000, self.ws
+        ws.Range(f"A1:G{n + 1}").Value = [["Id", "Side", "Qty", "Px", "A", "B", "C"]] + [[i, side(i), i % 50, 1.5 + i % 9, i, i, i] for i in range(n)]
+        ws.Range(f"A2:G{n + 1}").FormatConditions.Add(excel.xlExpression, Formula1="=$C2>40").Interior.Color = 255
+        ws.Range(f"D2:D{n + 1}").Validation.Add(excel.xlValidateList, excel.xlValidAlertStop, excel.xlBetween, "1,2,3")
+        ws.Range(f"A1:G{n + 1}").AutoFilter(2, "Buy")
+        buy = next(i for i in range(500, n) if side(i) == "Buy") + 2
+        sell = next(i for i in range(500, n) if side(i) != "Buy") + 2
+        t = time.perf_counter()
+        ws.Range(f"C2:G{n + 1}").SpecialCells(excel.xlCellTypeVisible).FillRight()
+        self.assertEqual(list(ws.Range(f"C{buy}:G{buy}").Value2[0]), [(buy - 2) % 50] * 5)
+        self.assertEqual(list(ws.Range(f"C{sell}:G{sell}").Value2[0]), [(sell - 2) % 50, 1.5 + (sell - 2) % 9, sell - 2, sell - 2, sell - 2])
+        ws.Range(f"A2:G{n + 1}").SpecialCells(excel.xlCellTypeVisible).FillLeft()
+        self.assertEqual(list(ws.Range(f"A{buy}:G{buy}").Value2[0]), [(buy - 2) % 50] * 7)
+        self.assertEqual(ws.Range(f"A{sell}").Value2, sell - 2)
+        self.assertLess(time.perf_counter() - t, 12.0)
+
     def test_runs_of_rows_written_beside_a_table_grow_it_as_in_excel(self):
         # Excel 16 (measured through Range.Value 2026-12-27, an Excel of the probe's own): one run of rows written beside
         # A1:C9 grows the table, the several runs a filter leaves of the entry don't. YCGrid grew it at the first run
