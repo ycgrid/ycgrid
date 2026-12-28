@@ -3377,6 +3377,7 @@ void Document::RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula) 
   const Sheet* s = S(sheet);
   if (!s) return;
   meet_budget_ = kMeetBudget;
+  FollowNames();  // (a name changed since the last calculation: what reads through names waits, here too)
   // the sheet's (range's) volatile formulas; the others wait (they are calculated with the rest of the workbook)
   for (uint64_t k : volatile_) {
     if (KeySheet(k) == sheet && rect.Contains(KeyRow(k), KeyCol(k))) AddPending(k);

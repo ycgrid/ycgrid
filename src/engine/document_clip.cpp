@@ -59,6 +59,19 @@ bool FixOutOfBounds(formula::Node& root, core::CellPos origin, uint32_t row_limi
 }
 
 namespace {
+// a flag set for a while is put back however the while ends
+template <class T>
+struct Restored {
+  T& now;
+  const T was;
+  explicit Restored(T& v) : now(v), was(v) {}
+  ~Restored() { now = was; }
+  Restored(const Restored&) = delete;
+  Restored& operator=(const Restored&) = delete;
+};
+}  // namespace
+
+namespace {
 
 Rect ClampToUsed(const Sheet& s, Rect r) {
   if (!s.has_used) return Rect{r.r0, r.c0, r.r0, r.c0};
@@ -636,15 +649,16 @@ void Document::PasteEachTile(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
       const bool unmerges = mode == PasteMode::All || mode == PasteMode::Formats || mode == PasteMode::ValuesAndFormats ||
                             mode == PasteMode::AllSourceTheme || mode == PasteMode::AllMergingCf;
       const std::vector<char> unmerged = unmerges ? ClearMergesUnderRuns(sheet, shown, !clip.merges.empty()) : std::vector<char>();
-      const bool was_cleared = merges_cleared_;
-      for (size_t i = 0; i < shown.size(); ++i) {
-        const Rect& run = shown[i];
-        merges_cleared_ = was_cleared || (i < unmerged.size() && unmerged[i]);
-        for (uint32_t rr = run.r0; rr <= run.r1; ++rr) {
-          for (uint32_t j = 0; j < tile_c; ++j) Paste(sheet, rr, c + j * cols, clip, mode, transpose, skip_blanks, op);
+      {
+        const Restored<bool> cleared(merges_cleared_);
+        for (size_t i = 0; i < shown.size(); ++i) {
+          const Rect& run = shown[i];
+          merges_cleared_ = cleared.was || (i < unmerged.size() && unmerged[i]);
+          for (uint32_t rr = run.r0; rr <= run.r1; ++rr) {
+            for (uint32_t j = 0; j < tile_c; ++j) Paste(sheet, rr, c + j * cols, clip, mode, transpose, skip_blanks, op);
+          }
         }
       }
-      merges_cleared_ = was_cleared;
       tile_rules_ = was_rules;
       if (rules) rules->Done();
       return;
@@ -1606,12 +1620,12 @@ bool Document::FillDownShown(uint32_t sheet, const Rect& a_in, bool up) {
   {
     RunsRules rules(*this, sheet, dest, /*lanes=*/false, /*formats_stay=*/as_they_are);
     const std::vector<char> unmerged = ClearMergesUnderRuns(sheet, dest, !top.merges.empty());
-    const bool was_cleared = merges_cleared_;
+    const Restored<bool> cleared(merges_cleared_);
     for (size_t i = 0; i < dest.size(); ++i) {
       const Rect& x = dest[i];
-      merges_cleared_ = was_cleared || (i < unmerged.size() && unmerged[i]);
+      merges_cleared_ = cleared.was || (i < unmerged.size() && unmerged[i]);
       PasteRepeated(sheet, x.r0, a.c0, x.r1 - x.r0 + 1, 1, top);
-      merges_cleared_ = was_cleared;
+      merges_cleared_ = cleared.was;
       // the row's validation rules come with it, as a fill of rows that aren't filtered brings them (Excel 16, measured
       // 2026-12-27: B2:B9.FillDown with rows 3, 6 and 9 filtered out gives B4:B5 and B7:B8 the list B2 has)
       FillValidations(sheet, Rect{src, a.c0, src, a.c1}, x, true, up);
@@ -1723,16 +1737,18 @@ bool Document::FillRightShown(uint32_t sheet, const Rect& a_in) {
     const bool brings = std::any_of(now->merges->begin(), now->merges->end(), [&](const Rect& m) { return m.Intersects(a); });
     unmerged = ClearMergesUnderRuns(sheet, dest, brings, 20'000'000);
   }
-  const bool was_cleared = merges_cleared_;
-  for (size_t i = 0; i < runs.size(); ++i) {
-    const Rect& run = runs[i];
-    merges_cleared_ = was_cleared || (i < unmerged.size() && unmerged[i]);
-    if (a.c0 == a.c1) {
-      if (a.c0 > 0) FillRight(sheet, Rect{run.r0, a.c0 - 1, run.r1, a.c1}, false);
-    } else {
-      FillRight(sheet, Rect{run.r0, a.c0, run.r1, a.c1});
+  {
+    const Restored<bool> cleared(merges_cleared_);
+    for (size_t i = 0; i < runs.size(); ++i) {
+      const Rect& run = runs[i];
+      merges_cleared_ = cleared.was || (i < unmerged.size() && unmerged[i]);
+      if (a.c0 == a.c1) {
+        if (a.c0 > 0) FillRight(sheet, Rect{run.r0, a.c0 - 1, run.r1, a.c1}, false);
+      } else {
+        FillRight(sheet, Rect{run.r0, a.c0, run.r1, a.c1});
+      }
+      merges_cleared_ = cleared.was;
     }
-    merges_cleared_ = was_cleared;
   }
   rules.Done();
   return true;
