@@ -140,8 +140,10 @@ def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]
             mode = ("recalc", "undo", "files")[seed % 3]
             cmd = [RPY, "-E", "-s", S("calc_fuzz.py"), "--mode", mode, "--seed", str(seed), "--steps", {"recalc": "4000", "undo": "2000", "files": "400"}[mode],
                    "--exe", REXE]
-            if mode == "recalc":  # in turn: plain, with defined names, with tables, with both
-                cmd += [[], ["--names"], ["--tables"], ["--names", "--tables"]][(seed // 3) % 4]
+            if mode == "recalc":  # in turn: plain, with defined names, with tables, with sorts and filters, with all
+                cmd += [[], ["--names"], ["--tables"], ["--data"], ["--names", "--tables", "--data"]][(seed // 3) % 5]
+            elif mode == "undo" and (seed // 3) % 2:  # every other one with names and a table on each sheet
+                cmd += ["--names", "--tables"]
         elif tool == "gaps_fuzz":
             # rounds seed*1000 .. seed*1000+599: the next round's don't overlap them
             cmd = [RPY, "-E", "-s", S("gaps_fuzz.py"), "--exe", REXE, "--seed", str(seed * 1000), "--rounds", "600", "--lang", lang]

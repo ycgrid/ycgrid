@@ -7,6 +7,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Fixed
+- Rows deleted through the header row of a filtered list show the rows the filter hid, and `SUBTOTAL` and `AGGREGATE`
+  over them count them: they kept what they gave while the rows were hidden, and so did the formulas that read them,
+  until the workbook was calculated in full.
+
 ## 0.18.4 (2026-12-29)
 
 Long lists stay quick whatever is done to them. What works on the rows a filter shows (fills, pastes, clears,

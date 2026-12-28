@@ -1177,8 +1177,15 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     filter_shift_ = 0;
     if (Sheet* fs = M(sheet); fs && (change & 2)) {
       auto& fd = fs->rows.mut();
-      for (const auto& [r, h] : fs->autofilter->hidden) fd.Hide(r, false);
+      uint32_t lo = UINT32_MAX, hi = 0;
+      for (const auto& [r, h] : fs->autofilter->hidden) {
+        fd.Hide(r, false);
+        lo = std::min(lo, r), hi = std::max(hi, r);
+      }
       fs->autofilter.mut() = model::AutoFilter{};
+      // what counts the rows shown counts these again: SUBTOTAL and AGGREGATE over them kept what they gave while the
+      // filter hid the rows, and so did what read those
+      if (lo <= hi) MarkRowsColsChanged(sheet, Rect{lo, 0, hi, core::kMaxCols - 1});
     }
     if (change & 1) ApplyAutoFilter(sheet);
   }

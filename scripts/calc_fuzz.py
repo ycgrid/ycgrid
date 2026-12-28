@@ -2,7 +2,7 @@
 r"""Random edits against a hidden YCGrid, checked against what the answer must be (see
 docs/random-testing.md).
 
-    <YCGrid>\runtime\python\python.exe -E -s scripts\calc_fuzz.py --mode recalc|undo|files [--names] [--tables] [--seed N] [--steps S] [--exe path]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\calc_fuzz.py --mode recalc|undo|files [--names] [--tables] [--data] [--seed N] [--steps S] [--exe path]
 
 recalc: Python writes values and formulas (sums, lookups, whole columns and rows, OFFSET, ROW(), dynamic arrays,
         other sheets) and inserts / deletes rows, columns and cells, cuts, copies, clears, copies and deletes sheets.
@@ -11,6 +11,8 @@ recalc: Python writes values and formulas (sums, lookups, whole columns and rows
         constant, a name that reads a name, a sheet's own), and the names defined again and deleted between the steps.
         --tables: formulas that read tables (structured references, a table's name alone), and tables made, grown by
         what is written under or beside them, resized, filtered, sorted and removed between the steps.
+        --data: SUBTOTAL and AGGREGATE over the rows shown, and ranges sorted, filtered, cleared of duplicates, rows
+        and columns hidden and shown between the steps.
 undo:   the same kinds of changes made in the UI (typing, Insert / Delete rows and columns, Ctrl+D, Delete, copy and
         cut with paste, sorting); Ctrl+Z must give back exactly the cells before each step, Ctrl+Y the cells after
         it, and the calculated values must equal CalculateFull's. Ends with save / reopen: the same cells.
@@ -67,6 +69,10 @@ class Fuzz:
                              f"=IF({self.cell()}>20,Rate,Twice)"])
         if self.a.tables and r.random() < 0.3:
             return self.table_formula()
+        if self.a.data and r.random() < 0.3:  # what the rows shown decide
+            g, c = self.rng(), self.col()
+            return r.choice([f"=SUBTOTAL(109,{g})", f"=SUBTOTAL(103,{c})", f"=SUBTOTAL(9,{g})", f"=AGGREGATE(9,5,{g})",
+                             f"=AGGREGATE(4,7,{c})", f"=SUBTOTAL(101,{g})+SUBTOTAL(2,{c})", f"=IFERROR(SUBTOTAL(105,{g}),0)"])
         n = r.randint(0, 17)
         s = f"'{r.choice([w.Name for w in X.Worksheets])}'!" if r.random() < 0.3 else ""
         return [f"={s}{self.cell()}+{self.cell()}", f"=SUM({s}{self.rng()})", f"=AVERAGE({s}{self.rng()})*2",
@@ -158,6 +164,18 @@ class Fuzz:
         X.Worksheets.Add()
         for ws in X.Worksheets:
             ws.Range("A1:H30").Value = [[self.rnd.randint(0, 50) for _ in range(8)] for _ in range(30)]
+        # names and a table on each sheet from the start (the undo mode makes none of its own)
+        if self.a.names:
+            first, names = X.Worksheets(1).Name, X.ActiveWorkbook.Names
+            names.Add("Rate", f"='{first}'!$B$2")
+            names.Add("Band", f"='{first}'!$A$3:$C$9")
+            names.Add("Twice", "=Rate*2")
+            names.Add("Fixed", "=3")
+        if self.a.tables:
+            for ws in X.Worksheets:
+                ws.Range("J2:L2").Value = [["qa", "qb", "qc"]]
+                ws.Range("J3:L8").Value = [[self.rnd.randint(0, 50) for _ in range(3)] for _ in range(6)]
+                ws.ListObjects.Add(1, ws.Range("J2:L8"), None, 1)
 
     # ---- recalc: Python changes ----
     def name_step(self, ws):
@@ -290,6 +308,44 @@ class Fuzz:
         rng.Sort(Key1=key, Order1=r.choice([X.xlAscending, X.xlDescending]), Header=X.xlYes)
         return f"{name} sorted by {key.Address(False, False)}"
 
+    def data_step(self, ws):
+        """--data: a range sorted, a filter set and cleared, rows and columns hidden and shown, duplicates removed. The
+        formulas that move keep reading what they read, and what counts the rows shown follows them."""
+        from yc import excel as X
+
+        r = self.rnd
+        k = r.randint(0, 9)
+        if k in (0, 1, 2):
+            g = self.rng()
+            key = g.split(":")[0]
+            order = r.choice([X.xlAscending, X.xlDescending])
+            header = r.choice([X.xlNo, X.xlYes])
+            ws.Range(g).Sort(Key1=ws.Range(key), Order1=order, Header=header)
+            return f"{ws.Name} sort {g} by {key} {'down' if order == X.xlDescending else 'up'}{' with a header' if header == X.xlYes else ''}"
+        if k in (3, 4):
+            if ws.AutoFilterMode and r.random() < 0.5:
+                ws.AutoFilterMode = False
+                return f"{ws.Name} filter off"
+            field, v = r.randint(1, len(COLS)), r.randint(0, 40)
+            ws.Range(f"A1:{COLS[-1]}30").AutoFilter(field, f">{v}")
+            return f"{ws.Name} filter column {field} > {v}"
+        if k in (5, 6):
+            a, n = r.randint(1, 30), r.randint(1, 4)
+            hide = r.random() < 0.6
+            ws.Rows(f"{a}:{a + n - 1}").Hidden = hide
+            return f"{ws.Name} rows {a}:{a + n - 1} {'hidden' if hide else 'shown'}"
+        if k == 7:
+            c = r.choice(COLS)
+            hide = r.random() < 0.6
+            ws.Columns(f"{c}:{c}").Hidden = hide
+            return f"{ws.Name} column {c} {'hidden' if hide else 'shown'}"
+        if k == 8:
+            g = self.rng()
+            ws.Range(g).RemoveDuplicates(1, X.xlNo)
+            return f"{ws.Name} remove duplicates of {g}"
+        ws.Rows("1:45").Hidden = False
+        return f"{ws.Name} every row shown"
+
     def py_step(self):
         from yc import excel as X
 
@@ -297,6 +353,8 @@ class Fuzz:
         ws = r.choice(list(X.Worksheets))
         if self.a.names and r.random() < 0.12:
             return self.name_step(ws)
+        if self.a.data and r.random() < 0.2:
+            return self.data_step(ws)
         if self.a.tables and r.random() < 0.22:
             return self.table_step(ws)
         k = r.random()
@@ -599,8 +657,9 @@ def main() -> int:
     ap.add_argument("--mode", choices=["recalc", "undo", "files"], default="recalc")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--steps", type=int, default=300)
-    ap.add_argument("--names", action="store_true", help="recalc: defined names too, defined again and deleted along the way")
-    ap.add_argument("--tables", action="store_true", help="recalc: tables too, grown, resized, filtered, sorted and removed along the way")
+    ap.add_argument("--names", action="store_true", help="defined names too; recalc: defined again and deleted along the way")
+    ap.add_argument("--tables", action="store_true", help="tables too; recalc: grown, resized, filtered, sorted and removed along the way")
+    ap.add_argument("--data", action="store_true", help="recalc: ranges sorted, filtered and cleared of duplicates, rows and columns hidden and shown")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     a = ap.parse_args()
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(a.exe)), "python"))
