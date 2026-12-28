@@ -3257,6 +3257,13 @@ uint32_t Document::CopySheet(uint32_t id, int32_t new_index) {
     register_pending_ = false;
     for (auto [r, c, fid] : cells) RegisterFormulaCell(nid, r, c, fid, true);  // new cells: nothing to take out first
     register_pending_ = true;
+    // a =QUOTE of the copy is calculated once: a formula hears of its topic from the calculation that asks for it, and
+    // the copy's showed the values they were copied with whatever was pushed since
+    if (!topics_.empty()) {
+      for (const auto& [r, c, fid] : cells) {
+        if (UsesTopics(fid)) AddPending(Key(nid, r, c));
+      }
+    }
     // a copy of a sheet whose calculation is off calculates (Excel 16, measured: the copy's EnableCalculation is True
     // and a formula the source shows as 0 shows its value there): its cells hold the values the source kept, and a
     // formula reading no cell (=SUM(#REF!)) was never calculated again (doc_fuzz --gaps 700139)

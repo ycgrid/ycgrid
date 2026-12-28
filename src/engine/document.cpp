@@ -4614,32 +4614,33 @@ void Document::UpdateTopic(const std::string& topic, Value v) {
   }
 }
 
+bool Document::UsesTopics(uint32_t fid) {
+  if (auto it = topic_formula_.find(fid); it != topic_formula_.end()) return it->second;
+  bool found = false;
+  if (const auto* f = Formula(fid)) {
+    std::vector<const formula::Node*> todo{&f->root};
+    while (!todo.empty() && !found) {
+      const formula::Node* n = todo.back();
+      todo.pop_back();
+      found = n->kind == formula::NK::Func && (n->str == "QUOTE" || n->str == "STREAM");
+      for (const auto& k : n->kids) todo.push_back(&k);
+    }
+  }
+  if (topic_formula_.size() > 100000) topic_formula_.clear();
+  return topic_formula_.emplace(fid, found).first->second;
+}
+
 void Document::RebuildTopicCells() {
   bool any = false;
   for (const auto& [name, t] : topics_) any = any || !t.cells.empty();
   if (!any) return;
   for (auto& [name, t] : topics_) t.cells.clear();
-  auto uses = [&](uint32_t fid) {
-    if (auto it = topic_formula_.find(fid); it != topic_formula_.end()) return it->second;
-    bool found = false;
-    if (const auto* f = Formula(fid)) {
-      std::vector<const formula::Node*> todo{&f->root};
-      while (!todo.empty() && !found) {
-        const formula::Node* n = todo.back();
-        todo.pop_back();
-        found = n->kind == formula::NK::Func && (n->str == "QUOTE" || n->str == "STREAM");
-        for (const auto& k : n->kids) todo.push_back(&k);
-      }
-    }
-    if (topic_formula_.size() > 100000) topic_formula_.clear();
-    return topic_formula_.emplace(fid, found).first->second;
-  };
   for (const auto& sc : wb_.sheets) {
     const uint32_t sid = sc->id;
     sc->meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
       if (t.formula_count == 0) return;
       for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
-        if (t.formula[idx] && uses(t.formula[idx])) AddPending(Key(sid, rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows));
+        if (t.formula[idx] && UsesTopics(t.formula[idx])) AddPending(Key(sid, rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows));
       }
     });
   }

@@ -2,13 +2,14 @@
 r"""Random edits against a hidden YCGrid, checked against what the answer must be (see
 docs/random-testing.md).
 
-    <YCGrid>\runtime\python\python.exe -E -s scripts\calc_fuzz.py --mode recalc|undo|files [--names] [--tables] [--data] [--lists] [--edits] [--arrays] [--sheets] [--manual]
-        [--seed N] [--steps S] [--exe path]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\calc_fuzz.py --mode recalc|undo|files [--names] [--tables] [--data] [--lists] [--edits] [--arrays] [--sheets] [--live]
+        [--manual] [--seed N] [--steps S] [--exe path]
 
 recalc: Python writes values and formulas (sums, lookups, whole columns and rows, OFFSET, ROW(), dynamic arrays,
         other sheets) and inserts / deletes rows, columns and cells, cuts, copies, clears, copies and deletes sheets.
-        After each step the values the engine calculated step by step must equal CalculateFull's: a formula the
-        dependency index missed shows an old value. At the end the workbook is saved as .ycg and as .xlsx and
+        The values the engine calculated step by step must equal CalculateFull's: a formula the dependency index
+        missed shows an old value. Asked after every third step or so, since a full calculation repairs what the
+        engine keeps between calculations (--every: after each step, to find the step once a seed fails). At the end the workbook is saved as .ycg and as .xlsx and
         opened again: the same values and formulas (with --tables or --data the .ycg alone: an .xlsx copy has no
         tables and no filter). --names: formulas that read defined names (fixed cells, a
         constant, a name that reads a name, a sheet's own), and the names defined again and deleted between the steps.
@@ -24,6 +25,8 @@ recalc: Python writes values and formulas (sums, lookups, whole columns and rows
         --arrays: dynamic arrays whose size follows the data (FILTER, SORT, UNIQUE, a range times two), and what
         reads them by their cells or as A1#.
         --sheets: sheets renamed and moved, references through several sheets (Sheet1:Sheet3!A1), INDIRECT.
+        --live: =QUOTE cells and formulas over them, with values pushed to their topics between the steps: each
+        =QUOTE cell must show the last value pushed, wherever the steps moved it.
         --manual: calculation is manual and several steps wait together for Calculate (F9), so what waits has to
         move with the rows, columns and cells that are inserted, deleted, cut and sorted meanwhile.
 undo:   the same kinds of changes made in the UI (typing, Insert / Delete rows and columns, Ctrl+D, Delete, copy and
@@ -60,6 +63,11 @@ class Fuzz:
         self.problems = 0
         self.log = []
         self.rows = 150 if a.lists else 30
+        # when the cells are compared with a full calculation: a full calculation reads every formula again, which repairs
+        # what a step left wrong in what the engine keeps between calculations (which cells a topic or a name has, which
+        # arrays wait). After every step, such a mistake never met the step that shows it
+        self.check = random.Random(a.seed * 7919 + 1)
+        self.pushed = {}   # --live: topic -> the last value pushed
         self.p = yc.launch(hidden=True, exe=a.exe, lang="en", size=(1600, 900))
         self.conn = yc.connect(target=self.p.pid)
 
@@ -85,6 +93,11 @@ class Fuzz:
                              f"=IF({self.cell()}>20,Rate,Twice)"])
         if self.a.tables and r.random() < 0.3:
             return self.table_formula()
+        if self.a.live and r.random() < 0.3:
+            t, u = r.randint(0, 15), r.randint(0, 15)
+            return r.choice([f"=QUOTE(BQT{t}BQ)", f"=QUOTE(BQT{t}BQ)", f"=QUOTE(BQT{t}BQ)*2+{self.cell()}",
+                             f"=IFERROR(QUOTE(BQT{t}BQ)/QUOTE(BQT{u}BQ),0)", f"=SUM({self.rng()})+QUOTE(BQT{t}BQ)",
+                             f"=IF(QUOTE(BQT{t}BQ)>20,{self.cell()},QUOTE(BQT{u}BQ))"]).replace("BQ", chr(34))
         if self.a.arrays and r.random() < 0.35:
             return self.array_formula()
         if self.a.sheets and r.random() < 0.3:
@@ -179,7 +192,7 @@ class Fuzz:
                 out.add(f"{w.Name}!{cell.Address(False, False)}")
         return out
 
-    def problem(self, title, lines, last=6):
+    def problem(self, title, lines, last=14):
         self.problems += 1
         print(f"!!! {title}")
         for ln in self.log[-last:]:
@@ -204,10 +217,24 @@ class Fuzz:
             if self.a.manual:
                 X.Application.Calculate()
 
+    def quotes_show_the_last_push(self, cells):
+        """--live: a cell that holds =QUOTE("Tn") alone shows the last value pushed to Tn."""
+        lines = []
+        for n, (values, formulas) in cells.items():
+            for i, row in enumerate(formulas):
+                for j, f in enumerate(row):
+                    m = re.fullmatch(r'=QUOTE\("(T[0-9]+)"\)', f) if isinstance(f, str) and f.startswith("=QUOTE") else None
+                    if m and m.group(1) in self.pushed and values[i][j] != self.pushed[m.group(1)]:
+                        lines.append(f"{n}!{chr(65 + j)}{i + 1} shows {values[i][j]!r}, the last value pushed to {m.group(1)} is {self.pushed[m.group(1)]!r}")
+        if lines:
+            self.problem("LIVE: a =QUOTE cell doesn't show the last value pushed", lines)
+
     def full_equals_incremental(self):
         from yc import excel as X
 
         a = self.snap()
+        if self.a.live:
+            self.quotes_show_the_last_push(a)
         X.Application.CalculateFull()
         b = self.snap()
         d = self.diff(a, b, "step by step vs CalculateFull")
@@ -572,6 +599,15 @@ class Fuzz:
             return self.table_step(ws)
         if self.a.lists and r.random() < 0.2:
             return self.list_step(ws)
+        if self.a.live and r.random() < 0.3:   # a few topics tick
+            from yc import ui
+            names = r.sample([f"T{i}" for i in range(16)], r.randint(1, 6))
+            vals = [r.randint(1, 99) + r.choice([0, 0.5]) for _ in names]
+            topics = X.Application.Topics
+            topics.Push(topics.Register(names), vals)
+            ui._rq("sync")
+            self.pushed.update(zip(names, vals))
+            return f"pushed {dict(zip(names, vals))}"
         if self.a.edits and r.random() < 0.25:
             return self.edit_step(ws)
         if self.a.sheets and r.random() < 0.08:
@@ -653,10 +689,13 @@ class Fuzz:
                 waiting = 0
                 X.Application.Calculate()
             self.no_cycles()
-            self.full_equals_incremental()
+            if self.a.every or i + 1 == self.a.steps or self.check.random() < 0.3:
+                self.full_equals_incremental()
+            elif self.a.live:
+                self.quotes_show_the_last_push(self.snap())
             if self.problems > 3:
                 return
-        if not self.problems:
+        if not self.problems and not self.a.live:   # (a workbook opened again has no feed: its =QUOTE cells show #CONNECT!)
             self.reopened_equals()
 
     def reopened_equals(self):
@@ -849,7 +888,7 @@ class Fuzz:
             if self.p.poll() is not None:
                 self.problem("CRASH", [])
                 return
-            after = self.full_equals_incremental()
+            after = self.full_equals_incremental() if self.a.every or self.check.random() < 0.3 else self.snap()
             # at the undo list's limit (100) a new step drops the oldest and the depth stays: Python's writes leave the
             # steps undone by their cells, so the list fills up (seed 3028 reported a typed cell as no step). The count
             # of steps made tells: taking a step there for any action, a sort that made none was "undone" by taking
@@ -980,7 +1019,9 @@ def main() -> int:
     ap.add_argument("--edits", action="store_true", help="fills, Paste Special, merged cells; recalc: Replace, text split into columns too")
     ap.add_argument("--arrays", action="store_true", help="dynamic arrays whose size follows the data, and what reads them")
     ap.add_argument("--sheets", action="store_true", help="references through several sheets and INDIRECT; recalc: sheets renamed and moved")
+    ap.add_argument("--live", action="store_true", help="recalc: =QUOTE cells, with values pushed to their topics between the steps")
     ap.add_argument("--manual", action="store_true", help="recalc: calculation is manual, several steps wait together for Calculate")
+    ap.add_argument("--every", action="store_true", help="compare with a full calculation after every step: finds the step of a failing seed")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     a = ap.parse_args()
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(a.exe)), "python"))

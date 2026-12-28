@@ -656,6 +656,36 @@ TEST_CASE("BindTopics: pushed values go straight into the bound cells") {
   CHECK(t.d.GetTopicStats().updates == 3);
 }
 
+TEST_CASE("a copied sheet's =QUOTE cells follow their topics as the cells they were copied from") {
+  for (const bool manual : {false, true}) {
+    CAPTURE(manual);
+    yctest::Doc t;
+    const uint32_t src = t.sheet();
+    t.Set("A1", "=QUOTE(\"x\")");
+    t.Set("B1", "=A1*2");
+    t.Set("C1", "=QUOTE(\"y\")+A1");
+    t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(5));
+    t.d.UpdateTopic("QUOTE|y", yc::core::Value::Number(1));
+    t.d.Recalc();
+    REQUIRE(t.N("C1") == 6);
+    t.d.auto_calc = !manual;
+    const uint32_t cp = t.d.CopySheet(src);
+    REQUIRE(cp != 0);
+    if (!manual) t.d.Recalc();
+    CHECK(t.N("B1", cp) == 10);
+    for (const double v : {7.0, 9.0}) {  // the first push after the copy, and one after the copy was calculated
+      t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(v));
+      if (manual) t.d.CalculateNow();
+      else t.d.Recalc();
+      for (const uint32_t s : {src, cp}) {
+        CHECK(t.N("A1", s) == v);
+        CHECK(t.N("B1", s) == v * 2);
+        CHECK(t.N("C1", s) == v + 1);
+      }
+    }
+  }
+}
+
 TEST_CASE("manual calculation: an entered formula is computed, its dependents wait for Recalc (as in Excel)") {
   yctest::Doc t;
   t.d.auto_calc = false;

@@ -113,6 +113,7 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
     par.append(("fuzz:lists", py + [fz, "--mode", "recalc", "--lists", "--seed", "8", "--steps", "400", "--exe", EXE], ROOT))
     par.append(("fuzz:manual", py + [fz, "--mode", "recalc", "--manual", "--names", "--tables", "--data", "--seed", "9", "--steps", "800", "--exe", EXE], ROOT))
     par.append(("fuzz:edits", py + [fz, "--mode", "recalc", "--edits", "--arrays", "--sheets", "--seed", "10", "--steps", "400", "--exe", EXE], ROOT))
+    par.append(("fuzz:live", py + [fz, "--mode", "recalc", "--live", "--manual", "--sheets", "--seed", "12", "--steps", "800", "--exe", EXE], ROOT))
     par.append(("fuzz:undo", py + [fz, "--mode", "undo", "--seed", "7", "--steps", "200", "--exe", EXE], ROOT))
     par.append(("fuzz:undo_edits", py + [fz, "--mode", "undo", "--edits", "--arrays", "--tables", "--seed", "11", "--steps", "200", "--exe", EXE], ROOT))
     par.append(("fuzz:files", py + [fz, "--mode", "files", "--seed", "2", "--steps", "40", "--exe", EXE], ROOT))

@@ -2150,6 +2150,7 @@ class Document : public formula::SheetResolver {
   // comes back (Undo), the places are found again by calculating every =QUOTE / =STREAM formula, which registers its
   // cell (finder f21-7: the moved cells stopped ticking and a tick recalculated whatever had moved into the old place)
   void RebuildTopicCells();
+  bool UsesTopics(uint32_t fid);  // the formula calls QUOTE or STREAM
   // the sheets' live bindings (Sheet::live) as they were when topics_'s bound cells were worked out: a sheet's map
   // shared or another sheet list means the index is worked out again (RefreshLiveIndex)
   std::vector<std::pair<uint32_t, std::shared_ptr<const std::map<uint64_t, std::string>>>> live_seen_;
