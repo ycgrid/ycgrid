@@ -846,6 +846,10 @@ class LongListTest(unittest.TestCase):
         top = lambda i: "Buy" if i <= 5 else "Sell"  # noqa: E731
         for case, side, crit, addr, what, columns, col_d in (
                 ("no filter", alt, None, "D2:D9", 5, 4, [5] * 8),
+                ("two cells written at once", alt, None, "D2,D5", 5, 3, [5, None, None, 5, None, None, None, None]),
+                ("two runs written at once", alt, None, "D2:D3,D6:D7", 5, 3, [5, 5, None, None, 5, 5, None, None]),
+                ("a formula in two cells at once", alt, None, "D2,D5", "=C2*2", 3, [4, None, None, 10, None, None, None, None]),
+                ("one cell, no filter", alt, None, "D4", 5, 4, [None, None, 5] + [None] * 5),
                 ("a filter's runs", alt, "Buy", "D2:D9", 5, 3, [5, None, 5, 5, None, 5, 5, None]),
                 ("a formula over a filter's runs", alt, "Buy", "D2:D9", "=C2*2", 3, [4, None, 8, 10, None, 14, 16, None]),
                 ("one cell", alt, "Buy", "D2", 5, 4, [5] + [None] * 7),

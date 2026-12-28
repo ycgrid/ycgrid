@@ -3075,6 +3075,34 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const bool together = rects.size() > 16 && row_count > 2000 && !p.Has("all_rows") &&
                           (texts ? texts->a.size() == rects.size() : !one_value || one_value->t != MV::T::Array);
     if (!together) {
+      // A table beside the areas is asked to grow once, for all of them, and several runs of rows grow nothing (Excel
+      // 16, measured 2026-12-27 in an Excel of the probe's own: Range("D2,D5").Value beside A1:C9 leaves the table as
+      // it is, where D2 alone or D2:D9 grows it). Each area written alone grew it
+      struct GrowOnce {
+        engine::Engine& eng;
+        uint32_t sheet;
+        bool calc_fill_off;
+        std::vector<Rect> all;
+        bool waits = false;
+        ~GrowOnce() {
+          if (!waits) return;
+          eng.Call([&](Document& d) {
+            d.no_calc_fill = calc_fill_off;
+            d.DropDeferredGrowth();
+            d.NoteDeferredWrite(sheet, all);
+            d.GrowDeferredTables();
+            d.no_calc_fill = false;
+          });
+        }
+      } grow{eng, sheet, p.GetBool("one_of_areas"), {}};
+      if (rects.size() > 1) {
+        for (const MV& x : rects) grow.all.push_back(RectOf(x));
+        eng.Call([&](Document& d) {
+          const model::Sheet* s = d.S(sheet);
+          grow.waits = s && !s->tables->empty() && !d.defer_table_growth;
+          if (grow.waits) d.defer_table_growth = true;
+        });
+      }
       for (size_t i = 0; i < rects.size(); ++i) {
         q.Set("rect", rects[i]);
         if (texts && i < texts->a.size()) q.Set("values", texts->a[i]);
