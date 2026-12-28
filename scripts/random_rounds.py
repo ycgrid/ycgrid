@@ -140,12 +140,13 @@ def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]
             mode = ("recalc", "undo", "files")[seed % 3]
             cmd = [RPY, "-E", "-s", S("calc_fuzz.py"), "--mode", mode, "--seed", str(seed), "--steps", {"recalc": "4000", "undo": "2000", "files": "400"}[mode],
                    "--exe", REXE]
-            if mode == "recalc":  # in turn: plain, defined names, tables, sorts and filters, all three, long lists, manual
-                every = ["--names", "--tables", "--data"]
-                cmd += [[], ["--names"], ["--tables"], ["--data"], every, ["--lists"], ["--manual"] + every,
-                        ["--lists", "--manual"] + every][(seed // 3) % 8]
-            elif mode == "undo" and (seed // 3) % 2:  # every other one with names and a table on each sheet
-                cmd += ["--names", "--tables"]
+            if mode == "recalc":  # in turn: plain, each kind of thing a sheet holds, all of them, long lists, manual
+                every = ["--names", "--tables", "--data", "--edits", "--arrays", "--sheets"]
+                cmd += [[], ["--names"], ["--tables"], ["--data"], ["--edits"], ["--arrays"], ["--sheets"], every, ["--lists"],
+                        ["--manual"] + every, ["--lists", "--edits", "--arrays"], ["--lists", "--manual"] + every][(seed // 3) % 12]
+            elif mode == "undo":  # in turn: plain, names and a table on each sheet, bulk edits, arrays and sheets, all
+                cmd += [[], ["--names", "--tables"], ["--edits"], ["--arrays", "--sheets"],
+                        ["--names", "--tables", "--edits", "--arrays", "--sheets"]][(seed // 3) % 5]
         elif tool == "gaps_fuzz":
             # rounds seed*1000 .. seed*1000+599: the next round's don't overlap them
             cmd = [RPY, "-E", "-s", S("gaps_fuzz.py"), "--exe", REXE, "--seed", str(seed * 1000), "--rounds", "600", "--lang", lang]

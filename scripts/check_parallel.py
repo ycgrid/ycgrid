@@ -112,7 +112,9 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
     par.append(("fuzz:data", py + [fz, "--mode", "recalc", "--data", "--seed", "6", "--steps", "400", "--exe", EXE], ROOT))
     par.append(("fuzz:lists", py + [fz, "--mode", "recalc", "--lists", "--seed", "8", "--steps", "400", "--exe", EXE], ROOT))
     par.append(("fuzz:manual", py + [fz, "--mode", "recalc", "--manual", "--names", "--tables", "--data", "--seed", "9", "--steps", "800", "--exe", EXE], ROOT))
+    par.append(("fuzz:edits", py + [fz, "--mode", "recalc", "--edits", "--arrays", "--sheets", "--seed", "10", "--steps", "400", "--exe", EXE], ROOT))
     par.append(("fuzz:undo", py + [fz, "--mode", "undo", "--seed", "7", "--steps", "200", "--exe", EXE], ROOT))
+    par.append(("fuzz:undo_edits", py + [fz, "--mode", "undo", "--edits", "--arrays", "--tables", "--seed", "11", "--steps", "200", "--exe", EXE], ROOT))
     par.append(("fuzz:files", py + [fz, "--mode", "files", "--seed", "2", "--steps", "40", "--exe", EXE], ROOT))
     par.append(("formula_fuzz", py + [os.path.join(ROOT, "scripts", "formula_fuzz.py"), "--seed", "1", "--n", "500", "--exe", EXE], ROOT))
     # the object-model members of the Excel gap list, every round checked by its result, in both UI languages (its

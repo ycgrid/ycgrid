@@ -1961,6 +1961,8 @@ class Document : public formula::SheetResolver {
   std::unordered_map<uint64_t, std::vector<uint64_t>> spill_tiles_;  // tile key -> anchors whose range touches the tile
   std::unordered_set<uint64_t> pending_spills_;                      // anchors that are pending
   std::unordered_map<uint64_t, Rect> spill_blocked_;                 // #SPILL! anchors -> the range they want
+  // each sheet's merged areas as the last calculation met them (RecheckBlockedSpills)
+  std::unordered_map<uint32_t, std::vector<Rect>> merges_seen_;
   // a formula's references, unresolved, and whether it reads a table: by formula id (the formula table only grows and
   // an id's formula never changes), so registering a million copies of one formula walks its tree once
   struct RefInfo {

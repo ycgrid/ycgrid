@@ -14,6 +14,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - With manual calculation, a sheet copied while formulas wait for F9 is calculated by F9 as the sheet it came from.
   The copy's formulas kept the values the sheet showed when it was copied, and its arrays their old sizes, until the
   cells they read changed again or the workbook was calculated in full (Ctrl+Alt+F9).
+- An array that a merged cell keeps from spilling (`#SPILL!`) spills as soon as the cell is unmerged or cleared of
+  its formats, also in a workbook where dozens of other arrays wait for room: with more than 64 of them it kept
+  `#SPILL!` until a cell of its range changed.
 
 ## 0.18.4 (2026-12-29)
 

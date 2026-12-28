@@ -4450,12 +4450,29 @@ void Document::RecheckBlockedSpills() {
     }
     for (const uint64_t a : crossed) AddPending(a);
   }
-  if (spill_blocked_.empty() || spill_blocked_.size() > 64) return;
+  // past a few anchors each is asked only when its sheet's merged areas aren't the ones the last calculation met: a
+  // merged cell goes without a cell being written (Unmerge, Clear Formats, Redo of them), which nothing else tells an
+  // anchor that waits for a change in its range
+  std::vector<uint32_t> unmerged;
+  for (const auto& sc : wb_.sheets) {
+    const auto [it, fresh] = merges_seen_.try_emplace(sc->id, *sc->merges);
+    if (fresh || it->second == *sc->merges) continue;
+    it->second = *sc->merges;
+    unmerged.push_back(sc->id);
+  }
+  if (merges_seen_.size() > wb_.sheets.size()) {
+    std::erase_if(merges_seen_, [&](const auto& kv) { return !S(kv.first); });
+  }
+  const bool few = spill_blocked_.size() <= 64;
+  if (spill_blocked_.empty() || (!few && unmerged.empty())) return;
   std::vector<uint64_t> free;
+  uint64_t work = 0;  // (a hundred thousand anchors beside as many merged cells aren't asked one by one)
   for (const auto& [k, want] : spill_blocked_) {
+    if (!few && std::find(unmerged.begin(), unmerged.end(), KeySheet(k)) == unmerged.end()) continue;
     if (IsPending(k) || want.Count() > 4096) continue;
     const Sheet* s = S(KeySheet(k));
     if (!s || !s->GetFormula(KeyRow(k), KeyCol(k))) continue;
+    if ((work += s->merges->size() + want.Count()) > 50'000'000) break;
     if (!SpillBlocked(k, want, nullptr)) free.push_back(k);
   }
   for (const uint64_t k : free) AddPending(k);
