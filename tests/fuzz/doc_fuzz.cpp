@@ -521,7 +521,14 @@ struct Fuzz {
         model::NameDef n;
         n.name = b.Pick(2) ? "Rate" : "Band";
         const Rect r = PickRect(b);
-        n.refers_to = "=" + std::string(b.Pick(2) ? "Sheet1" : "Data") + "!" + yc::core::RectA1(r);
+        // fixed cells, or cells counted from the formula that uses the name: by where the range begins (nothing more is
+        // read from the stream, so the recorded ones replay as they were made)
+        std::string where = yc::core::RectA1(r);
+        if ((r.r0 + r.c0) % 2 == 0 && r.r1 < yc::core::kMaxRows && r.c1 < yc::core::kMaxCols) {
+          where = yc::core::CellA1(r.r0, r.c0, true, true);
+          if (!r.IsCell()) where += ":" + yc::core::CellA1(r.r1, r.c1, true, true);
+        }
+        n.refers_to = "=" + std::string(b.Pick(2) ? "Sheet1" : "Data") + "!" + where;
         note("name " + n.name + " " + n.refers_to);
         d.DefineName(n);
         break;

@@ -346,6 +346,9 @@ bool Document::RefuseTablePartShift(uint32_t sheet, const Rect& rect, bool verti
     // an insertion down as wide as the table goes in, its rows the table's (A5:E8 down grows it to A1:E10); one right
     // as tall as it doesn't (E1:E9 right is refused)
     const bool across = g.Intersects(rect) && !g.Contains(rect) && !rect.Contains(g);
+    // a table's own columns, as many as asked for from one of its columns on (TableInsertColumns): more of them than the
+    // table has columns from there reach past its edge as cells, and go in as its columns all the same
+    if (table_column_insert_ && insert && !vertical && rect.r0 == g.r0 && rect.r1 == g.r1 && rect.c0 >= g.c0 && rect.c0 <= g.c1) continue;
     if (across) {
       // ... from its header row up, a wider insertion moves the whole table down; among its data rows only one exactly
       // as wide goes in (Excel 16, measured 2026-12-10: A2:C2 down through a table on A1:B4 is refused, A1:C1 and A2:B2

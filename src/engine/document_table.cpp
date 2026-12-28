@@ -116,11 +116,53 @@ int Document::ResolveStructRef(uint32_t sheet, const formula::Node& n, core::Cel
 }
 
 void Document::AddTableDeps(uint64_t key, uint32_t sheet, core::CellPos origin, const formula::Node& root) {
+  bool unresolved = false;
   ForEachStructRef(root, [&](const formula::Node& n) {
     uint32_t ts = sheet;
     Rect r;
     if (ResolveStructRef(sheet, n, origin, &ts, &r) == 0) deps_.Add(key, ts, r);
+    else unresolved = true;
   });
+  if (unresolved) unresolved_tables_.insert(key);
+  else if (!unresolved_tables_.empty()) unresolved_tables_.erase(key);
+}
+
+void Document::ReadTablesAgain() {
+  if (unresolved_tables_.empty()) return;
+  const std::vector<uint64_t> cells(unresolved_tables_.begin(), unresolved_tables_.end());
+  for (const uint64_t k : cells) {
+    const Sheet* rs = S(KeySheet(k));
+    const uint32_t fid = rs ? rs->GetFormula(KeyRow(k), KeyCol(k)) : 0;
+    deps_.Remove(k);
+    ForgetDynamic(k);
+    if (!fid) continue;
+    RegisterFormulaCell(KeySheet(k), KeyRow(k), KeyCol(k), fid, true);
+    AddPending(k);
+  }
+}
+
+void Document::ReadGrownTable(uint32_t sheet, const Rect& old) {
+  // Those are the formulas that read the table's last row through a structured reference (a column of the table, the
+  // table itself: the dependency index knows them on every sheet), and the formulas whose reference named no cells
+  // (their own row of the table, under it until now: ReadTablesAgain). The others keep their registrations and their
+  // values: every formula of the sheet was registered and calculated again for each row typed under a table, a third
+  // of a second under 300,000 rows and seconds with formulas beside it
+  MarkLate();  // (what waits to be marked is marked through the registrations it was noted with)
+  RebuildSpillIndex();
+  std::vector<uint64_t> cells;
+  deps_.QueryRect(sheet, Rect{old.r1, old.c0, old.r1, old.c1}, [&](uint64_t k) { cells.push_back(k); });
+  std::sort(cells.begin(), cells.end());
+  cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+  for (const uint64_t k : cells) {
+    const Sheet* rs = S(KeySheet(k));
+    const uint32_t fid = rs ? rs->GetFormula(KeyRow(k), KeyCol(k)) : 0;
+    const formula::CompiledFormula* f = fid ? Formula(fid) : nullptr;
+    if (!f || !RefInfoOf(fid, f).table) continue;  // (what reads the table through a name: FollowNames)
+    deps_.Remove(k);
+    ForgetDynamic(k);
+    RegisterFormulaCell(KeySheet(k), KeyRow(k), KeyCol(k), fid, true);  // (it waits: register_pending_)
+  }
+  ReadTablesAgain();
 }
 
 bool Document::ValidTableName(std::string_view name, uint32_t except_id, std::string* error) const {
@@ -751,7 +793,9 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::
     }
   }
   FollowChartTableTies(chart_ties);
-  RebuildForSheet(sheet);
+  const bool rows_under = rect.r0 == old.r0 && rect.c0 == old.c0 && rect.c1 == old.c1 && rect.r1 > old.r1 && !before.totals;
+  if (rows_under && before.Data().r0 <= before.Data().r1) ReadGrownTable(sheet, old);
+  else RebuildForSheet(sheet);
   changes_.push_back(CellChange{sheet, old.Union(rect), kSrcUser});
   wb_.dirty = true;
   return true;
@@ -1732,7 +1776,9 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
         }
       }
     }
-    RebuildForSheet(sheet);
+    // (grown to the right, a column's name is new: a reference to it that named nothing is found by no index)
+    if (below && body0 <= old.r1) ReadGrownTable(sheet, old);
+    else RebuildForSheet(sheet);
     changes_.push_back(CellChange{sheet, nr, kSrcUser});
     return;
   }
@@ -2135,6 +2181,55 @@ bool Document::TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos) {
   } else {
     Rect nr = t2->range;
     nr.c1 = at;
+    ResizeTable(sheet, id, nr);
+  }
+  SyncTableHeaders(sheet);
+  return true;
+}
+
+bool Document::TableInsertColumns(uint32_t sheet, uint32_t id, int64_t pos, uint32_t count) {
+  // One move of the cells for all the columns: a column at a time each moved the cells to its right and wrote every
+  // formula of the sheet for its new place (seven columns of a 300,000-row table took 3 s, one 0.5 s)
+  const Table* t = TableById(sheet, id);
+  if (count <= 1 || !t || uint64_t{t->range.c1} + count >= core::kMaxCols) {  // (off the sheet: refused a column at a time)
+    for (uint32_t k = 0; k < count; ++k) {
+      if (!TableInsertColumn(sheet, id, pos < 0 ? pos : pos + static_cast<int64_t>(k))) return false;
+    }
+    return true;
+  }
+  if (RefuseReadOnly(sheet)) return false;
+  const Rect old = t->range;
+  const uint32_t cols = static_cast<uint32_t>(old.Cols());
+  const uint32_t at = pos < 0 || pos >= static_cast<int64_t>(cols) ? old.c1 + 1 : old.c0 + static_cast<uint32_t>(pos);
+  const bool inside = at <= old.c1;
+  const uint32_t index = at - old.c0;
+  table_column_insert_ = true;
+  InsertCells(sheet, Rect{old.r0, at, old.r1, at + count - 1}, false);
+  table_column_insert_ = false;
+  const Table* t2 = TableById(sheet, id);
+  if (!t2) return false;
+  if (inside && index > 0) {
+    if (t2->range == old) return false;  // refused (protection, data pushed off the sheet)
+  } else if (inside) {
+    // at the left edge the cells' shift moved the whole table right: the columns made at its left are its first ones
+    Rect moved = old;
+    moved.c0 += count;
+    moved.c1 += count;
+    if (!(t2->range == moved)) return false;
+    NoteStructural();
+    Table* m = MutTable(sheet, id);
+    Rect nr = moved;
+    nr.c0 = at;
+    m->range = nr;
+    m->columns.resize(moved.Cols());
+    m->columns.insert(m->columns.begin(), count, model::TableColumn{});
+    FollowTableFilter(sheet, id, moved);
+    RebuildForSheet(sheet);
+    changes_.push_back(CellChange{sheet, nr, kSrcUser});
+    wb_.dirty = true;
+  } else {
+    Rect nr = t2->range;
+    nr.c1 = at + count - 1;
     ResizeTable(sheet, id, nr);
   }
   SyncTableHeaders(sheet);

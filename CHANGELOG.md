@@ -101,8 +101,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - Delete over a column of a filtered list beside running totals takes a second on 300,000 rows (6 s, with a frame of
   more than a second): the formulas that read each run of cleared rows were looked for run by run.
 - Several runs of rows written beside a table at once grow nothing, as in Excel: an entry confirmed with Ctrl+Enter
-  over the rows a filter shows, or `Range.Value` over them. From Python the first run grew the table; by the keys each
-  run was asked on its own, 27 s beside a filtered table of 300,000 rows. One run of rows still grows it.
+  over the rows a filter shows, `Range.Value` over them, or several areas written from Python beside a table that
+  isn't filtered (`Range("D2,D5").Value`). From Python the first run grew the table; by the keys each run was asked on
+  its own, 27 s beside a filtered table of 300,000 rows. One run of rows still grows it.
 - Convert to Range of a long table whose filter hides rows takes a second (5 s for 300,000 rows).
 - Increase Font Size, Decrease Font Size and a font size chosen over a column of a filtered list answer in a second.
   The rows a bigger font grows were sized one at a time: on a list of 300,000 rows it took more than two minutes, during
@@ -114,6 +115,40 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   window down: every frame copied the selection's areas several times and looked through them for each row and column
   on screen, 10 to 16 ms a frame with 120,000 areas, 3 ms now. Page Break Preview of a long list draws the page breaks
   the window shows, not all 6,500 of a 300,000-row list in every frame.
+- Formulas that read defined names no longer turn `#REF!`. Where a name reads another name and is used above the
+  cells it stands for, each edit of what those cells read left a count one higher, and after a few dozen such edits
+  every formula of the workbook with a name in it showed `#REF!`, until the workbook was opened again.
+- A formula that reads a defined name, or a table by its name alone, is calculated when the cells the name stands for
+  change, not at every edit, and such formulas take a third of the memory. Beside 300,000 lookups in a named list a
+  cell typed anywhere took 1 to 2 s and a row typed under a table 1.5 s (0.07 s now); calculating them all took 1.4 s
+  (0.7 s now), and the workbook 2.9 GB of memory (0.9 GB now). A name of relative references, of `OFFSET` or
+  `INDIRECT` or of a volatile function is calculated at every edit, as before and as in Excel.
+- A formula beside a table that reads its own row of it (`=Table1[@Qty]*2`) is calculated when the table comes to lie
+  beside it. Under the table's last row such a formula shows an error; a row added inside the table, cells inserted
+  above it or the rows it was resized over left the error there until the workbook was calculated in full.
+- A cell typed under a table as wide and as tall as the sheet no longer stops the window for good: a table made over a
+  sheet used to its last cell (Ctrl+A, Ctrl+T after a cell typed far away by mistake) with a formula in its last column.
+- A value typed under a long table, and `ListRows.Add`, no longer calculate every formula of the sheet again: each
+  row added under 300,000 rows took 0.4 to 0.5 s, 0.1 s now. Several columns of a long table are inserted in one move
+  (seven columns of a 300,000-row table: 3.4 s, 0.8 s now).
+- Beside formulas for every row of a long list (a count, a running total and a balance down 300,000 rows), a paste, a
+  sort, a deleted column and inserted or deleted table rows are calculated in 1.4 to 2.7 s, where they took 2.1 to 4.6 s.
+- A row of a list copied and pasted over the list takes under a second for 300,000 rows with a conditional format and
+  a validation rule (4.4 s); over the rows a filter shows it takes a second and a half, where it didn't answer in five
+  minutes. The fill handle over two rows of such a list, dragged down its rows, takes 2 s (15 s). Merge Across over the
+  rows of the list takes under a second: 30,000 rows took 21 s, and 300,000 never ended.
+- A macro on the cells a filter shows of a long list (`SpecialCells(xlCellTypeVisible)`, 120,000 areas for 300,000
+  rows) is answered in a second or two. `FillDown`, `FillUp`, `FillRight`, `FillLeft`, `Merge`, `Delete`,
+  `Validation.Add`, `Validation.Delete`, `FormatConditions.Delete` and a copy of the rows never ended; `Value` took
+  9 s, `Calculate`, `UnMerge`, `ClearComments`, `ClearHyperlinks`, `Locked`, `ClearFormats` and a read of
+  `NumberFormat` or `HasFormula` 4 to 8 s, `EntireRow.Hidden` 13 s.
+- The Data Validation dialog over the cells a filter shows, selected with Alt+;, writes one rule for all of them, and
+  Merge Across, Merge & Center and Unmerge take them together: each area went through the rules the areas before it
+  had left, their square for the 120,000 areas of a long list.
+- `=Sales[]`, a name with empty brackets, is read as the name alone, as Excel keeps `Table1[]` as `Table1`. It showed
+  `#REF!`, and something else once the file was opened again (`#NAME?`, or the value of a name or cell called so).
+  `Table1[[]]` is refused, and so are two numbers joined by a colon that aren't rows (`=60.:100`, `=1e3:5`), as in
+  Excel: they were kept as `#VALUE!` and came back from the file as whole rows.
 
 ## 0.18.3 (2026-12-26)
 

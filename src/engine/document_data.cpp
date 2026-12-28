@@ -1075,15 +1075,29 @@ void Document::HideLineRuns(uint32_t sheet, bool rows, const std::vector<std::pa
   if (lines.empty()) return;
   hide_marks_ = rows ? 1 : 0;  // what reads hidden rows is asked once, for all of them (HideRows)
   uint32_t lo = UINT32_MAX, hi = 0;
+  // the runs of rows that follow each other with one choice go together (HideRowRuns), in the order they came
+  std::vector<std::pair<uint32_t, uint32_t>> together;
+  bool choice = false;
+  const auto flush = [&] {
+    if (!together.empty()) HideRowRuns(sheet, std::move(together), choice);
+    together.clear();
+  };
   for (size_t k = 0; k < lines.size();) {
     size_t e = k;
     while (e + 1 < lines.size() && lines[e + 1].first == lines[e].first + 1 && lines[e + 1].second == lines[k].second) ++e;
     const auto a = static_cast<uint32_t>(lines[k].first), b = static_cast<uint32_t>(lines[e].first);
-    if (rows) HideRows(sheet, a, b, lines[k].second);
-    else HideCols(sheet, a, b, lines[k].second);
+    if (rows) {
+      // (a run before the last one of the batch would be sorted behind it: such runs go as they came)
+      if (!together.empty() && (choice != lines[k].second || a <= together.back().second)) flush();
+      choice = lines[k].second;
+      together.emplace_back(a, b);
+    } else {
+      HideCols(sheet, a, b, lines[k].second);
+    }
     lo = std::min(lo, a), hi = std::max(hi, b);
     k = e + 1;
   }
+  flush();
   const bool hid = hide_marks_ == 2;  // (none on a sheet that refuses it)
   hide_marks_ = 0;
   if (const Sheet* s = S(sheet); hid && s && lo < s->row_limit) MarkRowsColsChanged(sheet, Rect{lo, 0, std::min(hi, s->row_limit - 1), core::kMaxCols - 1});

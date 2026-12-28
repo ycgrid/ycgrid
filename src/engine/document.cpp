@@ -94,10 +94,11 @@ class CalcHost final : public formula::EvalHost {
     const uint32_t sid = static_cast<uint32_t>(sheet);
     uint64_t a = 0;
     if (!d_.pending_spills_.empty() && d_.PendingSpillIn(sid, Rect{0, col, core::kMaxRows - 1, col}, &a)) return false;
-    if (!d_.pending_cols_.count((uint64_t{sid} << 32) | col)) return true;
+    if (!d_.pending_.HasCol(sid, col)) return true;
     if (all_settled) return false;
-    for (const auto& [tk, n] : d_.pending_tiles_) {
-      if ((tk >> 48) != sid || (tk & 0xFFFF) != col / model::kTileCols) continue;
+    for (const PendingSet::Tile& t : d_.pending_.tiles()) {
+      const uint64_t tk = t.key;
+      if (t.count == 0 || (tk >> 48) != sid || (tk & 0xFFFF) != col / model::kTileCols) continue;
       const uint32_t r0 = static_cast<uint32_t>((tk >> 16) & 0xFFFFFFFFu) * model::kTileRows;
       for (uint32_t r = r0; r < r0 + model::kTileRows; ++r) {
         if (d_.pending_.count(Key(sid, r, col))) rows->push_back(r);
@@ -397,26 +398,49 @@ class CalcHost final : public formula::EvalHost {
       }
       return false;
     }
-    if (++name_depth_ > 32) {
-      --name_depth_;
+    if (name_depth_ >= 32) {
       *out = formula::EV::Err(core::Err::Ref);
       return true;
     }
+    // counted down however the name's formula ends: one that meets a cell still waiting is left by an exception
+    // (NeedCell) and calculated again later. Each such time left the count one higher, and after 32 of them every
+    // name in the workbook gave #REF!
+    struct Depth {
+      int& n;
+      explicit Depth(int& d) : n(d) { ++n; }
+      ~Depth() { --n; }
+    } depth(name_depth_);
     std::string_view text = found->refers_to;
     if (!text.empty() && text[0] == '=') text.remove_prefix(1);
-    // relative references are kept relative to A1 (Excel's relative names): they reach the same offsets from the cell
-    // that uses the name
-    auto pr = std::make_shared<formula::ParseResult>(formula::Parse(text, core::CellPos{0, 0}, &d_));
+    std::shared_ptr<formula::ParseResult> pr;
+    bool relative = false;
+    if (d_.calculating_) {  // parsed once for the calculation (Document::parsed_names_)
+      const std::lock_guard<std::mutex> lock(d_.parsed_names_mu_);
+      Document::ParsedName& known = d_.parsed_names_[found];
+      if (!known.parsed || known.text != found->refers_to) {
+        known.text = found->refers_to;
+        known.parsed = std::make_shared<formula::ParseResult>(formula::Parse(text, core::CellPos{0, 0}, &d_));
+        known.relative = known.parsed->ok && formula::HasRelativeRef(known.parsed->root);
+      }
+      pr = known.parsed;
+      relative = known.relative;
+    } else {
+      pr = std::make_shared<formula::ParseResult>(formula::Parse(text, core::CellPos{0, 0}, &d_));
+      relative = pr->ok && formula::HasRelativeRef(pr->root);
+    }
     if (!pr->ok) {
-      --name_depth_;
       *out = formula::EV::Err(core::Err::Name);
       return true;
     }
-    if (formula::HasRelativeRef(pr->root)) formula::RelativeTo(pr->root, origin);
+    // relative references are kept relative to A1 (Excel's relative names): they reach the same offsets from the cell
+    // that uses the name, in a tree of its own
+    if (relative) {
+      pr = std::make_shared<formula::ParseResult>(*pr);
+      formula::RelativeTo(pr->root, origin);
+    }
     formula::Evaluator ev(*this, current_sheet, origin);
     ev.owner = pr;  // a LAMBDA defined by the name points into this tree
     *out = ev.Eval(pr->root);
-    --name_depth_;
     return true;
   }
 
@@ -684,6 +708,13 @@ const Document::RefInfo& Document::RefInfoOf(uint32_t id, const formula::Compile
     // (a name may stand for either)
     ri.hidden_rows = (f->flags & model::FormulaDef::kDynamicRef) || f->key.find("SUBTOTAL(") != std::string::npos ||
                      f->key.find("AGGREGATE(") != std::string::npos;
+    if (f->flags & model::FormulaDef::kDynamicRef) {
+      const std::function<void(const formula::Node&)> walk = [&](const formula::Node& n) {
+        if (n.kind == formula::NK::Name) ri.names.emplace_back(n.str, n.ref.sheet);
+        for (const formula::Node& k : n.kids) walk(k);
+      };
+      walk(f->root);
+    }
     info = ref_info_.emplace(id, std::move(ri)).first;
   }
   last_ref_id_ = id;
@@ -695,7 +726,7 @@ void Document::RegisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c, uint3
   const uint64_t k = Key(sheet, r, c);
   if (!fresh) {
     deps_.Remove(k);
-    volatile_.erase(k);
+    ForgetDynamic(k);
   }
   const formula::CompiledFormula* f = Formula(id);
   if (!f) return;
@@ -712,6 +743,7 @@ void Document::RegisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c, uint3
   }
   if (info.table) AddTableDeps(k, sheet, at, f->root);
   if (f->flags & (model::FormulaDef::kVolatile | model::FormulaDef::kDynamicRef)) volatile_.insert(k);
+  if ((f->flags & (model::FormulaDef::kVolatile | model::FormulaDef::kDynamicRef)) == model::FormulaDef::kDynamicRef) name_formulas_ = true;
   if (register_pending_) {
     AddPending(k);
     if (!fresh) fresh_formulas_.insert(k);  // entered, not loaded: shows 0 if a circular reference keeps it uncalculated
@@ -876,7 +908,7 @@ std::vector<std::pair<std::string, int64_t>> Document::DebugCounts() const {
 void Document::UnregisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c) {
   const uint64_t k = Key(sheet, r, c);
   deps_.Remove(k);
-  volatile_.erase(k);
+  ForgetDynamic(k);
   ErasePending(k);
   if (spill_hook_ && spill_anchor_.count(k)) ClearSpill(k, nullptr);  // the formula is gone: so are its spilled values
 }
@@ -892,6 +924,9 @@ void Document::RebuildAll(bool mark_pending) {
   deps_.Clear();
   ClearPending();
   volatile_.clear();
+  steady_.clear();
+  unresolved_tables_.clear();
+  name_formulas_ = false;
   RebuildSpillIndex();
   size_t n = 0;  // room for every formula first: the tables grew step by step through millions of them
   for (const auto& sc : wb_.sheets) {
@@ -922,6 +957,7 @@ void Document::RebuildForSheet(uint32_t sheet) {
     if (KeySheet(k) != sheet) readers.push_back(k);
   });
   RebuildSheetDeps(sheet, std::move(readers), true);
+  ReadTablesAgain();  // (a formula elsewhere whose reference named no table or column: the index knows nothing of it)
 }
 
 void Document::RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, bool mark_pending) {
@@ -938,6 +974,8 @@ void Document::RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, b
   MarkLate();
   deps_.RemoveSheet(sheet);
   for (auto it = volatile_.begin(); it != volatile_.end();) it = KeySheet(*it) == sheet ? volatile_.erase(it) : std::next(it);
+  for (auto it = steady_.begin(); it != steady_.end();) it = KeySheet(it->first) == sheet ? steady_.erase(it) : std::next(it);
+  for (auto it = unresolved_tables_.begin(); it != unresolved_tables_.end();) it = KeySheet(*it) == sheet ? unresolved_tables_.erase(it) : std::next(it);
   if (mark_pending) {  // what waits elsewhere still waits; this sheet's formulas are all marked below
     std::vector<uint64_t> here;
     for (const uint64_t k : pending_) {
@@ -964,7 +1002,7 @@ void Document::RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, b
     const Sheet* rs = S(KeySheet(k));
     const uint32_t fid = rs ? rs->GetFormula(KeyRow(k), KeyCol(k)) : 0;
     deps_.Remove(k);
-    volatile_.erase(k);
+    ForgetDynamic(k);
     if (fid) RegisterFormulaCell(KeySheet(k), KeyRow(k), KeyCol(k), fid, true);  // (as RebuildAll: no formula entered)
   }
   register_pending_ = true;
@@ -975,35 +1013,21 @@ void Document::RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, b
 void Document::AddPending(uint64_t key) {
   if (!calc_off_.empty() && calc_off_.count(KeySheet(key))) return;  // Worksheet.EnableCalculation = False
   if (key == storing_) storing_read_itself_ = true;
-  if (pending_.insert(key).second) {
-    ++pending_tiles_[TileKeyOf(key)];
-    ++pending_cols_[(uint64_t{KeySheet(key)} << 32) | KeyCol(key)];
+  if (pending_.insert(key)) {
     new_pending_.push_back(key);
     if (!spill_anchor_.empty() && spill_anchor_.count(key)) pending_spills_.insert(key);
   }
 }
 
 void Document::ClearPending() {
-  if (pending_.size() > 100000) {  // freed on a thread of its own (half a second here with millions)
-    std::thread([old = std::move(pending_)]() mutable { old.clear(); }).detach();
-    pending_ = {};  // lesson-ok: pending-clear moved to the thread above
-  }
   pending_.clear();  // lesson-ok: pending-clear the one place the set is emptied, with its indexes
   late_marks_.clear();
-  pending_tiles_.clear();
-  pending_cols_.clear();
   new_pending_.clear();
   pending_spills_.clear();
 }
 
 void Document::ErasePending(uint64_t key) {
-  if (pending_.erase(key)) {
-    auto it = pending_tiles_.find(TileKeyOf(key));
-    if (it != pending_tiles_.end() && --it->second == 0) pending_tiles_.erase(it);
-    auto ic = pending_cols_.find((uint64_t{KeySheet(key)} << 32) | KeyCol(key));
-    if (ic != pending_cols_.end() && --ic->second == 0) pending_cols_.erase(ic);
-    if (!pending_spills_.empty()) pending_spills_.erase(key);
-  }
+  if (pending_.erase(key) && !pending_spills_.empty()) pending_spills_.erase(key);
 }
 
 bool Document::PendingInRect(uint32_t sheet, const Rect& rect, uint64_t* first) const {
@@ -1014,7 +1038,7 @@ bool Document::PendingInRect(uint32_t sheet, const Rect& rect, uint64_t* first) 
     const uint32_t r0 = std::max(rect.r0, rt * model::kTileRows), r1 = std::min(rect.r1, rt * model::kTileRows + model::kTileRows - 1);
     const uint32_t c0 = std::max(rect.c0, ct * model::kTileCols), c1 = std::min(rect.c1, ct * model::kTileCols + model::kTileCols - 1);
     for (uint32_t c = c0; c <= c1; ++c) {
-      if (!pending_cols_.count((uint64_t{sheet} << 32) | c)) continue;  // nothing in this column waits
+      if (!pending_.HasCol(sheet, c)) continue;  // nothing in this column waits
       for (uint32_t r = r0; r <= r1; ++r) {
         const uint64_t k = Key(sheet, r, c);
         if (pending_.count(k) && !cycle_break_.count(k)) {
@@ -1026,9 +1050,10 @@ bool Document::PendingInRect(uint32_t sheet, const Rect& rect, uint64_t* first) 
     return false;
   };
   const uint64_t ntiles = (uint64_t{rt1} - rt0 + 1) * (uint64_t{ct1} - ct0 + 1);
-  if (ntiles > pending_tiles_.size()) {
-    for (const auto& [tk, n] : pending_tiles_) {
-      if ((tk >> 48) != sheet) continue;
+  if (ntiles > pending_.tile_count()) {
+    for (const PendingSet::Tile& t : pending_.tiles()) {
+      const uint64_t tk = t.key;
+      if (t.count == 0 || (tk >> 48) != sheet) continue;
       const uint32_t rt = static_cast<uint32_t>((tk >> 16) & 0xFFFFFFFFu), ct = static_cast<uint32_t>(tk & 0xFFFF);
       if (rt < rt0 || rt > rt1 || ct < ct0 || ct > ct1) continue;
       if (scan_tile(rt, ct)) return true;
@@ -1037,7 +1062,7 @@ bool Document::PendingInRect(uint32_t sheet, const Rect& rect, uint64_t* first) 
   }
   for (uint32_t rt = rt0; rt <= rt1; ++rt) {
     for (uint32_t ct = ct0; ct <= ct1; ++ct) {
-      if (!pending_tiles_.count((uint64_t{sheet} << 48) | (uint64_t{rt} << 16) | ct)) continue;
+      if (!pending_.HasTile((uint64_t{sheet} << 48) | (uint64_t{rt} << 16) | ct)) continue;
       if (scan_tile(rt, ct)) return true;
     }
   }
@@ -1054,7 +1079,7 @@ bool Document::FirstPendingInReadingOrder(uint32_t sheet, const Rect& rect, uint
     const uint32_t c0 = std::max(rect.c0, ct * model::kTileCols), c1 = std::min(rect.c1, ct * model::kTileCols + model::kTileCols - 1);
     if (!better(r0, c0)) return;  // a cell found before this tile's first one
     for (uint32_t c = c0; c <= c1; ++c) {
-      if (!pending_cols_.count((uint64_t{sheet} << 32) | c)) continue;
+      if (!pending_.HasCol(sheet, c)) continue;
       for (uint32_t r = r0; r <= r1 && better(r, c); ++r) {
         const uint64_t k = Key(sheet, r, c);
         if (pending_.count(k) && !cycle_break_.count(k)) {
@@ -1067,9 +1092,10 @@ bool Document::FirstPendingInReadingOrder(uint32_t sheet, const Rect& rect, uint
   const uint32_t rt0 = rect.r0 / model::kTileRows, rt1 = rect.r1 / model::kTileRows;
   const uint32_t ct0 = rect.c0 / model::kTileCols, ct1 = rect.c1 / model::kTileCols;
   const uint64_t ntiles = (uint64_t{rt1} - rt0 + 1) * (uint64_t{ct1} - ct0 + 1);
-  if (ntiles > pending_tiles_.size()) {
-    for (const auto& [tk, n] : pending_tiles_) {
-      if ((tk >> 48) != sheet) continue;
+  if (ntiles > pending_.tile_count()) {
+    for (const PendingSet::Tile& t : pending_.tiles()) {
+      const uint64_t tk = t.key;
+      if (t.count == 0 || (tk >> 48) != sheet) continue;
       const uint32_t rt = static_cast<uint32_t>((tk >> 16) & 0xFFFFFFFFu), ct = static_cast<uint32_t>(tk & 0xFFFF);
       if (rt < rt0 || rt > rt1 || ct < ct0 || ct > ct1) continue;
       scan_tile(rt, ct);
@@ -1077,7 +1103,7 @@ bool Document::FirstPendingInReadingOrder(uint32_t sheet, const Rect& rect, uint
   } else {
     for (uint32_t rt = rt0; rt <= rt1 && !found; ++rt) {  // tile rows in order: a find in one row is before the next
       for (uint32_t ct = ct0; ct <= ct1; ++ct) {
-        if (pending_tiles_.count((uint64_t{sheet} << 48) | (uint64_t{rt} << 16) | ct)) scan_tile(rt, ct);
+        if (pending_.HasTile((uint64_t{sheet} << 48) | (uint64_t{rt} << 16) | ct)) scan_tile(rt, ct);
       }
     }
   }
@@ -2279,6 +2305,7 @@ void Document::Recalc() {
   } clear_interrupt{interrupt};
   if (!spill_anchor_.empty()) DropOrphanSpills();
   RecheckBlockedSpills();
+  FollowNames();
   // volatile formulas are calculated again when something changed since the last calculation, as Excel's: a command
   // that only read (a status bar's sum, Python's ui.state, a selection) calculated them all, and a million
   // =TEXT(NOW(),"yyyy") down a column made every such request wait 3 s (chaos seed 8248)
@@ -2351,6 +2378,8 @@ void Document::Recalc() {
       AddPending(k);
       any = true;
     }
+    for (const auto& kv : steady_) AddPending(kv.first);  // (they read through names too)
+    any = any || !steady_.empty();
     if (!any) break;
     for (int pass = 0; pass < 64 && !Settled(); ++pass) {
       Propagate();
@@ -3345,7 +3374,8 @@ void Document::MarkDirty(uint32_t sheet, const Rect& rect_in) {
   if (!s || !s->has_used) return;
   const Rect rect{rect_in.r0, rect_in.c0, std::min(rect_in.r1, s->used.r1), std::min(rect_in.c1, s->used.c1)};
   if (rect.r0 > rect.r1 || rect.c0 > rect.c1) return;
-  s->meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
+  // (the tiles the range meets, not every tile of the sheet: a range of many areas asks for each of them)
+  ForEachTileInRect(s->meta, rect, [&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
     if (t.formula_count == 0) return;
     for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
       if (!t.formula[idx]) continue;
@@ -3368,6 +3398,7 @@ void Document::RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula) 
   const Sheet* s = S(sheet);
   if (!s) return;
   meet_budget_ = kMeetBudget;
+  FollowNames();  // (a name changed since the last calculation: what reads through names waits, here too)
   // the sheet's (range's) volatile formulas; the others wait (they are calculated with the rest of the workbook)
   for (uint64_t k : volatile_) {
     if (KeySheet(k) == sheet && rect.Contains(KeyRow(k), KeyCol(k))) AddPending(k);
@@ -3505,24 +3536,64 @@ void Document::SetDynamicDeps(uint64_t key, std::vector<std::pair<int32_t, Rect>
   const uint32_t fid = s ? s->GetFormula(r, c) : 0;
   const formula::CompiledFormula* f = Formula(fid);
   if (!f) return;
+  recorded_ = key;
   deps_.Remove(key);
   const RefInfo& info = RefInfoOf(fid, f);
   const core::CellPos at{r, c};
+  // what it waits for whatever it read: its own references, and the cells its names stand for where they are steady.
+  // A formula that is dynamic by its names alone, each of them steady, waits for those cells and the cells it read
+  // like a formula that names them itself (FORMULATEXT of a name reads no value there). One that calls OFFSET,
+  // INDIRECT, a volatile function or a function of the user's waits at every calculation, as before.
+  std::vector<std::pair<uint32_t, Rect>> held;
   for (const auto& spec : info.refs) {
     if (spec.lost_sheet) continue;
     formula::ResolvedRef ref;
-    if (formula::ResolveRef(spec, at, &ref)) deps_.Add(key, ref.sheet < 0 ? sheet : static_cast<uint32_t>(ref.sheet), ref.rect);
+    if (formula::ResolveRef(spec, at, &ref)) held.emplace_back(ref.sheet < 0 ? sheet : static_cast<uint32_t>(ref.sheet), ref.rect);
   }
+  constexpr uint32_t kAlways = model::FormulaDef::kVolatile | model::FormulaDef::kUdf | model::FormulaDef::kStream;
+  bool steady = !(f->flags & kAlways) && !info.names.empty() && names_state_known_;
+  bool by_table = false;
+  const size_t own = held.size();
+  for (size_t i = 0; steady && i < info.names.size(); ++i) {
+    const int32_t on = info.names[i].second;
+    const NameInfo& ni = NameInfoOf(info.names[i].first, on >= 0 ? static_cast<uint32_t>(on) : sheet);
+    steady = ni.steady;
+    by_table = by_table || ni.by_table;
+    held.insert(held.end(), ni.refs.begin(), ni.refs.end());
+  }
+  if (!steady) held.resize(own);
+  for (const auto& h : held) deps_.Add(key, h.first, h.second);
   if (info.table) AddTableDeps(key, sheet, at, f->root);
-  std::sort(reads.begin(), reads.end(), [](const auto& a, const auto& b) {
-    return std::tie(a.first, a.second.r0, a.second.c0, a.second.r1, a.second.c1) < std::tie(b.first, b.second.r0, b.second.c0, b.second.r1, b.second.c1);
+  // the cells it read that those don't hold already. A lookup in a named list reads each cell of the list: a hundred
+  // registrations for one formula, and a sort of them, were most of the time such formulas took to calculate
+  bool all = true;  // every cell it read is registered
+  size_t kept = 0;
+  for (size_t i = 0; i < reads.size(); ++i) {
+    const int32_t rs = reads[i].first;
+    const Rect rect = reads[i].second;
+    if (rs < 0 || IsExternalSheet(rs)) {
+      all = false;
+      continue;
+    }
+    const bool is_held = std::any_of(held.begin(), held.end(), [&](const auto& h) { return h.first == static_cast<uint32_t>(rs) && h.second.Contains(rect); });
+    if (!is_held) reads[kept++] = reads[i];
+  }
+  reads.resize(kept);
+  std::sort(reads.begin(), reads.end(), [](const auto& x, const auto& y) {
+    return std::tie(x.first, x.second.r0, x.second.c0, x.second.r1, x.second.c1) < std::tie(y.first, y.second.r0, y.second.c0, y.second.r1, y.second.c1);
   });
   reads.erase(std::unique(reads.begin(), reads.end()), reads.end());
-  size_t n = 0;
-  for (const auto& [rs, rect] : reads) {
-    if (rs < 0 || IsExternalSheet(rs) || ++n > 4096) continue;
-    deps_.Add(key, static_cast<uint32_t>(rs), rect);
+  if (reads.size() > 4096) {
+    all = false;
+    reads.resize(4096);
   }
+  for (const auto& rd : reads) deps_.Add(key, static_cast<uint32_t>(rd.first), rd.second);
+  if (!steady || !all) {
+    if (!steady_.empty() && steady_.erase(key)) volatile_.insert(key);
+    return;
+  }
+  volatile_.erase(key);
+  steady_[key] = by_table;
 }
 
 const formula::RunSoFar* CalcHost::RunDown(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) {
@@ -3752,6 +3823,8 @@ void Document::EvaluatePendingSerial(int64_t only_sheet, bool light) {
 
 void Document::StoreResult(uint64_t key, Value v, std::shared_ptr<formula::Array> arr) {
   const uint32_t sheet = KeySheet(key), r = KeyRow(key), c = KeyCol(key);
+  if (key != recorded_ && !steady_.empty() && steady_.erase(key)) volatile_.insert(key);  // (recorded_: its reads aren't known)
+  recorded_ = ~0ull;
   // an array that spills over cells it reads is a circular reference: its spill marks the anchor itself pending, and
   // it stays pending so the next pass meets the cycle. Taken off at the end of this function, the first calculation
   // spilled as if nothing read the cells, and Redo (where the spill came back first) found the cycle: two results

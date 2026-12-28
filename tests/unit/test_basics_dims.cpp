@@ -39,12 +39,15 @@ double Seconds(const std::chrono::steady_clock::time_point& t0) {
 
 // The limits guard against the freezes these tests were written for (minutes); a debug build runs the same work a
 // few times slower, and under a debugger or the coverage runner (OpenCppCoverage debugs the tests) time says nothing.
-double Limit(double release_seconds) {
+// debug_seconds: for work a debug build runs many times slower (formulas calculated on every core share the debug
+// heap's one lock; text is copied where a release build moves it)
+double Limit(double release_seconds, double debug_seconds = 0) {
   if (IsDebuggerPresent()) return 1e9;
 #ifdef NDEBUG
+  (void)debug_seconds;
   return yctest::TimeLimit(release_seconds);
 #else
-  return yctest::TimeLimit(release_seconds * 3);
+  return yctest::TimeLimit(debug_seconds > 0 ? debug_seconds : release_seconds * 3);
 #endif
 }
 
@@ -2066,7 +2069,7 @@ TEST_CASE("The fill handle gives each filled cell its source cell's rules, a few
   t.d.Begin("fill");
   t.d.AutoFill(sh, Rect{1, 0, 2, 5}, Rect{1, 0, rows, 5}, 0);
   t.d.Commit();
-  CHECK(Seconds(t0) < Limit(3.0));
+  CHECK(Seconds(t0) < Limit(3.0, 25));
   CHECK(std::string(t.d.S(sh)->GetValue(rows, 0).str()) == (rows % 2 ? "Buy" : "Sell"));
 }
 
@@ -2219,6 +2222,166 @@ TEST_CASE("A copy of the rows a filter shows brings each row's rules, taken once
   CHECK(clip.rules.empty());
   REQUIRE(clip.validations.size() == 1);
   CHECK(clip.validations.front().rule.ranges == std::vector<Rect>{Rect{0, 0, clip.rows - 1, 2}});
+}
+
+TEST_CASE("The set of waiting cells holds what a hash set of them holds") {
+  // PendingSet: a bit a cell in the tiles that hold some, with the tiles and the columns that hold one known
+  using yc::engine::PendingSet;
+  uint64_t seed = 9;
+  const auto next = [&](uint32_t n) {
+    seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+    return static_cast<uint32_t>((seed >> 33) % n);
+  };
+  const auto key = [](uint32_t sheet, uint32_t r, uint32_t c) { return yc::core::CellKey(sheet, r, c); };
+  PendingSet set;
+  std::set<uint64_t> ref;
+  const auto same = [&] {
+    REQUIRE(set.size() == ref.size());
+    REQUIRE(set.empty() == ref.empty());
+    std::vector<uint64_t> got(set.begin(), set.end());
+    REQUIRE(std::set<uint64_t>(got.begin(), got.end()).size() == got.size());  // each once
+    std::sort(got.begin(), got.end());
+    REQUIRE(got == std::vector<uint64_t>(ref.begin(), ref.end()));
+    std::set<uint64_t> tiles, cols;
+    for (const uint64_t k : ref) {
+      tiles.insert(((k >> 48) << 48) | ((((k >> 16) & 0xFFFFFFFFu) / 256) << 16) | ((k & 0xFFFF) / 16));
+      cols.insert(((k >> 48) << 32) | (k & 0xFFFF));
+    }
+    REQUIRE(set.tile_count() == tiles.size());
+    size_t live = 0;
+    for (const PendingSet::Tile& t : set.tiles()) {
+      if (t.count == 0) continue;
+      ++live;
+      REQUIRE(tiles.count(t.key) == 1);
+      REQUIRE(set.HasTile(t.key));
+    }
+    REQUIRE(live == tiles.size());
+    for (uint32_t sheet = 1; sheet <= 2; ++sheet) {
+      for (uint32_t c = 0; c < 40; ++c) REQUIRE(set.HasCol(sheet, c) == (cols.count((uint64_t{sheet} << 32) | c) == 1));
+    }
+  };
+  same();
+  for (int round = 0; round < 60; ++round) {
+    // a list's columns marked down their rows, cells here and there, and what a calculation takes back, in runs
+    const uint32_t sheet = 1 + next(2), c0 = next(36), r0 = next(3000);
+    const uint32_t rows = 1 + next(700), cols = 1 + next(3);
+    for (uint32_t r = r0; r < r0 + rows; ++r) {
+      for (uint32_t c = c0; c < c0 + cols; ++c) {
+        const uint64_t k = key(sheet, r, c);
+        CHECK(set.insert(k) == ref.insert(k).second);
+      }
+    }
+    for (int i = 0; i < 50; ++i) {
+      const uint64_t k = key(1 + next(2), next(4000), next(40));
+      CHECK(set.insert(k) == ref.insert(k).second);
+      CHECK(set.count(k) == 1);
+    }
+    for (int i = 0; i < 300; ++i) {
+      const uint64_t k = key(1 + next(2), next(4000), next(40));
+      CHECK(set.count(k) == ref.count(k));
+      CHECK(set.erase(k) == (ref.erase(k) == 1));
+      CHECK(set.count(k) == 0);
+    }
+    if (round % 4 == 1) {  // a run of rows taken back, as their formulas are calculated
+      const uint32_t e0 = next(3000), en = next(1500);
+      for (uint32_t r = e0; r < e0 + en; ++r) {
+        for (uint32_t c = 0; c < 40; ++c) {
+          const uint64_t k = key(sheet, r, c);
+          CHECK(set.erase(k) == (ref.erase(k) == 1));
+        }
+      }
+    }
+    if (round % 9 == 8) {  // every cell calculated: the set is empty and starts again
+      const std::vector<uint64_t> all(ref.begin(), ref.end());
+      for (const uint64_t k : all) CHECK(set.erase(k));
+      ref.clear();
+      CHECK(set.empty());
+      CHECK(set.begin() == set.end());
+      CHECK(set.tile_count() == 0);
+    }
+    if (round % 13 == 12) {
+      set.clear();
+      ref.clear();
+    }
+    same();
+  }
+  // the last rows and columns of a sheet, and a sheet's id at its largest
+  for (const uint64_t k : {key(65535, yc::core::kMaxRows - 1, yc::core::kMaxCols - 1), key(1, 0, 0), key(1, 255, 15), key(1, 256, 16)}) {
+    CHECK(set.insert(k) == ref.insert(k).second);
+    CHECK(set.count(k) == 1);
+  }
+  same();
+}
+
+TEST_CASE("Rows of many runs hidden or shown at once are the rows a run at a time hides, in a moment") {
+  // HideLineRuns hid each run through HideRows, a row or two at a time, each moving the entries after it: the 120,000
+  // runs a filter shows of a 300,000-row list took 3 s
+  using yc::core::Rect;
+  const auto state = [](const yctest::Doc& t, uint32_t n, bool used = true) {
+    std::string out;
+    const auto* s = t.d.S(t.sheet());
+    for (uint32_t r = 0; r < n; ++r) out += std::to_string(s->rows->Size(r)) + (s->rows->IsHidden(r) ? "h" : "") + (s->rows->IsCollapsed(r) ? "c" : "") + ",";
+    return used ? out + "|" + std::to_string(s->used.r1) : out;  // (the used range only grows: Undo leaves it)
+  };
+  uint64_t seed = 77;
+  const auto next = [&](uint32_t n) {
+    seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+    return static_cast<uint32_t>((seed >> 33) % n);
+  };
+  for (int round = 0; round < 40; ++round) {
+    const uint32_t n = 400;
+    std::vector<std::pair<int64_t, bool>> lines;  // runs in any order, some hidden and some shown, some twice
+    for (uint32_t k = 20 + next(120); k > 0; --k) {
+      const uint32_t a = next(n - 4), len = 1 + next(3);
+      const bool hide = next(4) != 0;
+      for (uint32_t i = 0; i < len; ++i) lines.emplace_back(a + i, hide);
+    }
+    const auto make = [&](yctest::Doc& t) {
+      const uint32_t sh = t.sheet();
+      for (uint32_t r = 0; r < 60; r += 7) t.d.SetRowHeight(sh, r, r + 1, 30 + static_cast<int32_t>(r));
+      t.d.HideRows(sh, 100, 130, true);
+      if (round % 3 == 0) {  // an outline whose groups the hidden rows close
+        t.d.GroupOutline(sh, true, 200, 240, true);
+        t.d.GroupOutline(sh, true, 210, 220, true);
+      }
+      t.d.SetValue(sh, 5, 0, yc::core::Value::Number(1), yc::engine::kSrcPython);
+    };
+    yctest::Doc one, all;
+    make(one);
+    make(all);
+    one.d.Begin("hide");
+    for (size_t k = 0; k < lines.size();) {  // a run at a time, as HideLineRuns went
+      size_t e = k;
+      while (e + 1 < lines.size() && lines[e + 1].first == lines[e].first + 1 && lines[e + 1].second == lines[k].second) ++e;
+      one.d.HideRows(one.sheet(), static_cast<uint32_t>(lines[k].first), static_cast<uint32_t>(lines[e].first), lines[k].second);
+      k = e + 1;
+    }
+    one.d.Commit();
+    const std::string before = state(all, n, false);
+    all.d.Begin("hide");
+    all.d.HideLineRuns(all.sheet(), true, lines);
+    all.d.Commit();
+    INFO("round " << round);
+    CHECK(state(all, n) == state(one, n));
+    REQUIRE(all.d.Undo());
+    CHECK(state(all, n, false) == before);
+  }
+  // the rows a filter shows of a long list
+  yctest::Doc t;
+  const uint32_t rows = 300000, sh = t.sheet();
+  t.d.SetValue(sh, rows, 0, yc::core::Value::Number(1), yc::engine::kSrcPython);
+  std::vector<std::pair<int64_t, bool>> lines;
+  for (uint32_t r = 1; r <= rows; ++r) {
+    if (r % 5 != 0 && r % 5 != 3) lines.emplace_back(r, true);
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("hide");
+  t.d.HideLineRuns(sh, true, lines);
+  t.d.Commit();
+  CHECK(Seconds(t0) < Limit(1.5));
+  CHECK(t.d.S(sh)->rows->IsHidden(1));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(3));
+  CHECK(t.d.S(sh)->rows->IsHidden(rows - 1));
 }
 
 TEST_CASE("Paste: a merged cell pasted over 100,000 cells is done in a moment") {
@@ -4162,7 +4325,7 @@ TEST_CASE("Fifty rows of a long table are inserted and deleted in a moment") {
   CHECK(t.F("D102") == "=[@Qty]*[@Px]");  // the calculated column goes on in the new rows
   CHECK(t.T("B151").empty());
   CHECK(t.N("B152") == 151);
-  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(2));
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(2, 20));
 }
 
 TEST_CASE("The outline's level buttons take a long list's subtotals in a moment") {
@@ -4323,7 +4486,7 @@ TEST_CASE("Defining a name costs little beside sheets full of formulas that use 
   t.d.Recalc();
   const auto start = std::chrono::steady_clock::now();
   for (int i = 0; i < 1000; ++i) REQUIRE(t.d.DefineName(yc::model::NameDef{"px_" + std::to_string(i), "Sheet1!$A$1", -1}, &err));
-  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(1.5));
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(1.5, 8));
   REQUIRE(t.d.DefineName(yc::model::NameDef{"Rate", "5", -1}, &err));
   CHECK(t.N("D1") == 6);
   REQUIRE(t.d.DefineName(yc::model::NameDef{"Twice", "=LAMBDA(x,x*2)", -1}, &err));

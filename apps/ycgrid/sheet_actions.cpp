@@ -2683,10 +2683,9 @@ bool TableRowsCols(AppState& s, bool insert, int what) {
       return;
     }
     if (insert) {
-      // as many columns as are selected, left of the first one
-      for (size_t i = 0; i < lines.size(); ++i) {
-        if (!d.TableInsertColumn(sheet, id, lines.front() + static_cast<int64_t>(i))) break;  // (named left to right: Column1, Column2)
-      }
+      // as many columns as are selected, left of the first one, in one move of the cells (named left to right:
+      // Column1, Column2)
+      d.TableInsertColumns(sheet, id, lines.front(), static_cast<uint32_t>(lines.size()));
     } else {
       for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
         if (!d.TableDeleteColumn(sheet, id, *it)) break;

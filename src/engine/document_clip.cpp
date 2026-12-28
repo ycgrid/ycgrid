@@ -59,6 +59,19 @@ bool FixOutOfBounds(formula::Node& root, core::CellPos origin, uint32_t row_limi
 }
 
 namespace {
+// a flag set for a while is put back however the while ends
+template <class T>
+struct Restored {
+  T& now;
+  const T was;
+  explicit Restored(T& v) : now(v), was(v) {}
+  ~Restored() { now = was; }
+  Restored(const Restored&) = delete;
+  Restored& operator=(const Restored&) = delete;
+};
+}  // namespace
+
+namespace {
 
 Rect ClampToUsed(const Sheet& s, Rect r) {
   if (!s.has_used) return Rect{r.r0, r.c0, r.r0, r.c0};
@@ -625,17 +638,27 @@ void Document::PasteEachTile(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
                             (!clip.rules.empty() || !s->cond_formats->empty());
       std::optional<RunsRules> rules;
       if (make_way) {
-        const bool as_they_are = shown.size() > 16 && !clip.rules.empty() && std::all_of(shown.begin(), shown.end(), [&](const Rect& x) {
-          return RulesHoldAlready(sheet, clip, x.r0, c, x.r1 - x.r0 + 1, tile_c);
-        });
+        // (the block the runs lie in is asked first: a rule that holds all of it as the copy gives it holds each run so,
+        // and asking each run moved the rule's formula there and back 120,000 times, half the time of the paste)
+        const bool as_they_are = shown.size() > 16 && !clip.rules.empty() &&
+                                 (RulesHoldAlready(sheet, clip, shown.front().r0, c, shown.back().r1 - shown.front().r0 + 1, tile_c) ||
+                                  std::all_of(shown.begin(), shown.end(), [&](const Rect& x) { return RulesHoldAlready(sheet, clip, x.r0, c, x.r1 - x.r0 + 1, tile_c); }));
         rules.emplace(*this, sheet, shown, /*lanes=*/false, /*formats_stay=*/as_they_are);
       }
       std::unordered_map<uint32_t, uint32_t> made;
       auto* const was_rules = tile_rules_;
       if (!clip.rules.empty() && !tile_rules_) tile_rules_ = &made;
-      for (const Rect& run : shown) {
-        for (uint32_t rr = run.r0; rr <= run.r1; ++rr) {
-          for (uint32_t j = 0; j < tile_c; ++j) Paste(sheet, rr, c + j * cols, clip, mode, transpose, skip_blanks, op);
+      const bool unmerges = mode == PasteMode::All || mode == PasteMode::Formats || mode == PasteMode::ValuesAndFormats ||
+                            mode == PasteMode::AllSourceTheme || mode == PasteMode::AllMergingCf;
+      const std::vector<char> unmerged = unmerges ? ClearMergesUnderRuns(sheet, shown, !clip.merges.empty()) : std::vector<char>();
+      {
+        const Restored<bool> cleared(merges_cleared_);
+        for (size_t i = 0; i < shown.size(); ++i) {
+          const Rect& run = shown[i];
+          merges_cleared_ = cleared.was || (i < unmerged.size() && unmerged[i]);
+          for (uint32_t rr = run.r0; rr <= run.r1; ++rr) {
+            for (uint32_t j = 0; j < tile_c; ++j) Paste(sheet, rr, c + j * cols, clip, mode, transpose, skip_blanks, op);
+          }
         }
       }
       tile_rules_ = was_rules;
@@ -1537,6 +1560,29 @@ std::vector<Rect> FilterVisibleCells(const model::Sheet& s, const std::vector<Re
   return out.empty() ? areas : out;
 }
 
+std::vector<char> Document::ClearMergesUnderRuns(uint32_t sheet, const std::vector<Rect>& runs, bool brings, uint64_t max_cells) {
+  const Sheet* s = S(sheet);
+  if (!s || runs.size() <= 16 || merges_cleared_) return {};
+  if (!brings && uint64_t{runs.size()} * s->merges->size() <= 1'000'000) return {};
+  std::vector<char> gone(runs.size(), 0);
+  std::vector<Rect> going;
+  going.reserve(runs.size());
+  for (size_t i = 0; i < runs.size(); ++i) {
+    if (runs[i].Count() > max_cells || Refuse(sheet, &runs[i])) continue;
+    gone[i] = 1;
+    going.push_back(runs[i]);
+  }
+  s = S(sheet);
+  if (!s || going.empty()) return gone;
+  const AreaLookup under(going);
+  const auto meets = [&](const Rect& x) { return under.Meets(x); };
+  if (std::any_of(s->merges->begin(), s->merges->end(), meets)) {
+    auto& m = M(sheet)->merges.mut();
+    m.erase(std::remove_if(m.begin(), m.end(), meets), m.end());
+  }
+  return gone;
+}
+
 bool Document::FillDownShown(uint32_t sheet, const Rect& a_in, bool up) {
   const Sheet* fs = S(sheet);
   if (!fs) return false;
@@ -1571,12 +1617,19 @@ bool Document::FillDownShown(uint32_t sheet, const Rect& a_in, bool up) {
   // the conditional formats under the runs: left as they are where every run holds the filled row's rules already (a
   // fill down its own list), else made to go for all the runs together. A paste a run, each making way on its own, cut
   // the ranges the others had left, and Ctrl+D over a filtered list of 300,000 rows never ended
+  // (the block the runs lie in first, as PasteRepeated asks)
   const bool as_they_are = dest.size() > 16 && !top.rules.empty() && !keep_rules_ &&
-                           std::all_of(dest.begin(), dest.end(), [&](const Rect& x) { return RulesHoldAlready(sheet, top, x.r0, x.c0, x.r1 - x.r0 + 1, 1); });
+                           (RulesHoldAlready(sheet, top, dest.front().r0, a.c0, dest.back().r1 - dest.front().r0 + 1, 1) ||
+                            std::all_of(dest.begin(), dest.end(), [&](const Rect& x) { return RulesHoldAlready(sheet, top, x.r0, x.c0, x.r1 - x.r0 + 1, 1); }));
   {
     RunsRules rules(*this, sheet, dest, /*lanes=*/false, /*formats_stay=*/as_they_are);
-    for (const Rect& x : dest) {
+    const std::vector<char> unmerged = ClearMergesUnderRuns(sheet, dest, !top.merges.empty());
+    const Restored<bool> cleared(merges_cleared_);
+    for (size_t i = 0; i < dest.size(); ++i) {
+      const Rect& x = dest[i];
+      merges_cleared_ = cleared.was || (i < unmerged.size() && unmerged[i]);
       PasteRepeated(sheet, x.r0, a.c0, x.r1 - x.r0 + 1, 1, top);
+      merges_cleared_ = cleared.was;
       // the row's validation rules come with it, as a fill of rows that aren't filtered brings them (Excel 16, measured
       // 2026-12-27: B2:B9.FillDown with rows 3, 6 and 9 filtered out gives B4:B5 and B7:B8 the list B2 has)
       FillValidations(sheet, Rect{src, a.c0, src, a.c1}, x, true, up);
@@ -1681,11 +1734,24 @@ bool Document::FillRightShown(uint32_t sheet, const Rect& a_in) {
     }
   }
   RunsRules rules(*this, sheet, dest, /*lanes=*/true, /*formats_stay=*/dest.size() > 16 && !keep_rules_ && SameFormatsAcross(sheet, pairs));
-  for (const Rect& run : runs) {
-    if (a.c0 == a.c1) {
-      if (a.c0 > 0) FillRight(sheet, Rect{run.r0, a.c0 - 1, run.r1, a.c1}, false);
-    } else {
-      FillRight(sheet, Rect{run.r0, a.c0, run.r1, a.c1});
+  // (beside a table a fill across can be refused for more than its cells: there each fill looks for its own merged cells;
+  // one too large to be done at all is left alone too)
+  std::vector<char> unmerged;
+  if (const Sheet* now = S(sheet); now && now->tables->empty()) {
+    const bool brings = std::any_of(now->merges->begin(), now->merges->end(), [&](const Rect& m) { return m.Intersects(a); });
+    unmerged = ClearMergesUnderRuns(sheet, dest, brings, 20'000'000);
+  }
+  {
+    const Restored<bool> cleared(merges_cleared_);
+    for (size_t i = 0; i < runs.size(); ++i) {
+      const Rect& run = runs[i];
+      merges_cleared_ = cleared.was || (i < unmerged.size() && unmerged[i]);
+      if (a.c0 == a.c1) {
+        if (a.c0 > 0) FillRight(sheet, Rect{run.r0, a.c0 - 1, run.r1, a.c1}, false);
+      } else {
+        FillRight(sheet, Rect{run.r0, a.c0, run.r1, a.c1});
+      }
+      merges_cleared_ = cleared.was;
     }
   }
   rules.Done();

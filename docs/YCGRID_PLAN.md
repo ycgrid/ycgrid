@@ -696,7 +696,7 @@ The index is `engine::DepIndex` (`src/engine/dep_index.h`): for every referenced
   3. **Wide rectangles** (e.g. `1:1`): registered in their "row tile band";
   4. **Both tall and wide** (close to the whole sheet): a global list.
 - Queries are always **batched per changed tile** (`ChangedCells`, ADR 0002): every bucket is scanned once per propagation round (avoiding the combinatorial explosion of 10,000 `SUM(A:A)` × 1 million changes).
-- Dynamic references (OFFSET / INDIRECT, names) are recalculated as volatile, and what they read is recorded as the formula's dependencies once it is calculated (`SetDynamicDeps`), so a spill or a cycle through them is found (§7.4).
+- Dynamic references (OFFSET / INDIRECT, names) are recalculated as volatile, and what they read is recorded as the formula's dependencies once it is calculated (`SetDynamicDeps`), so a spill or a cycle through them is found (§7.4). A formula that is dynamic by its names alone, each of them steady (no relative reference, no volatile function, OFFSET or INDIRECT, no function of the user's), then leaves the volatile set and waits for the cells it read, like a formula that names them itself, until a name or a sheet changes, or a table for the names that follow one (`Document::FollowNames`).
 - Phase 2 (§7.8): shared formula groups are registered as a "relative mapping" instead of per-cell `PointIndex` entries.
 
 ### 7.2 Maintaining ranks (topological levels)
