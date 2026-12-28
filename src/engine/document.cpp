@@ -398,18 +398,24 @@ class CalcHost final : public formula::EvalHost {
       }
       return false;
     }
-    if (++name_depth_ > 32) {
-      --name_depth_;
+    if (name_depth_ >= 32) {
       *out = formula::EV::Err(core::Err::Ref);
       return true;
     }
+    // counted down however the name's formula ends: one that meets a cell still waiting is left by an exception
+    // (NeedCell) and calculated again later. Each such time left the count one higher, and after 32 of them every
+    // name in the workbook gave #REF!
+    struct Depth {
+      int& n;
+      explicit Depth(int& d) : n(d) { ++n; }
+      ~Depth() { --n; }
+    } depth(name_depth_);
     std::string_view text = found->refers_to;
     if (!text.empty() && text[0] == '=') text.remove_prefix(1);
     // relative references are kept relative to A1 (Excel's relative names): they reach the same offsets from the cell
     // that uses the name
     auto pr = std::make_shared<formula::ParseResult>(formula::Parse(text, core::CellPos{0, 0}, &d_));
     if (!pr->ok) {
-      --name_depth_;
       *out = formula::EV::Err(core::Err::Name);
       return true;
     }
@@ -417,7 +423,6 @@ class CalcHost final : public formula::EvalHost {
     formula::Evaluator ev(*this, current_sheet, origin);
     ev.owner = pr;  // a LAMBDA defined by the name points into this tree
     *out = ev.Eval(pr->root);
-    --name_depth_;
     return true;
   }
 

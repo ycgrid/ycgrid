@@ -397,6 +397,25 @@ TEST_CASE("Defining, changing or deleting a name calculates what uses it, throug
   (void)sh;
 }
 
+TEST_CASE("A name read while its cell still waits gives the cell's value, however often that happens") {
+  // a name's formula that meets a waiting cell is left by an exception and calculated again after the cell: the count
+  // of nested names stayed one higher each time, and after 32 of them every name of the workbook gave #REF!
+  yctest::Doc t;
+  t.d.calc_threads = 1;  // one after the other: the formula before the cell it reads
+  std::string err;
+  REQUIRE(t.d.DefineName(model::NameDef{"Rate", "=Sheet1!$A$5", -1}, &err));
+  REQUIRE(t.d.DefineName(model::NameDef{"Twice", "=Rate*2", -1}, &err));
+  t.Set("A6", "1");
+  t.Set("A5", "=A6+1");
+  t.Set("B1", "=Twice+1");  // before A5 in the order the cells are calculated
+  t.Set("B2", "=Rate");
+  for (int i = 0; i < 80; ++i) {
+    t.Set("A6", std::to_string(i));
+    REQUIRE(t.T("B1") == std::to_string((i + 1) * 2 + 1));
+    REQUIRE(t.N("B2") == i + 1);
+  }
+}
+
 TEST_CASE("Direct dependents list an array among the cells' areas in Excel's order (key_diff seed 10001)") {
   // Excel 16, measured by keys 2026-12-15: Ctrl+] over A2:F6 with {=A1:A2*2} in A5:B6 and =B2*C2 down D2:D6 selects
   // A5:B6,D2:D6 (the array first, by its first row; a column of cells by its last); the array came last

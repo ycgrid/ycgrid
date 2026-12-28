@@ -145,10 +145,13 @@ bool SnapshotEvalHost::ResolveName(std::string_view name, int32_t current_sheet,
     return true;
   }
   if (formula::HasRelativeRef(pr.root)) formula::RelativeTo(pr.root, origin);
-  ++depth_;
+  struct Depth {  // (counted down however the name's formula ends, as CalcHost::ResolveName's)
+    int& n;
+    explicit Depth(int& d) : n(d) { ++n; }
+    ~Depth() { --n; }
+  } depth(depth_);
   formula::Evaluator ev(*this, current_sheet, origin);
   *out = ev.Eval(pr.root);
-  --depth_;
   return true;
 }
 
