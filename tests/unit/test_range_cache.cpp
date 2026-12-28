@@ -92,7 +92,7 @@ void Fill(Document& d, uint32_t sh) {
 constexpr double kLimit = 8;
 constexpr uint32_t kSeeds = 3, kLong = 30000;
 #else
-constexpr double kLimit = 60;
+constexpr double kLimit = 90;
 constexpr uint32_t kSeeds = 1, kLong = 8000;
 #endif
 

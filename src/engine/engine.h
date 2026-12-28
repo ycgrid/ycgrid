@@ -73,6 +73,8 @@ class Engine {
     return std::chrono::duration<double>(std::chrono::steady_clock::duration(now - t)).count();
   }
   void Sync();
+  // as Sync, for `limit` at most; false when the engine was still at what came before (a long calculation)
+  bool SyncFor(std::chrono::milliseconds limit);
 
   // minimum time between publishes caused by live commands (ms; 0 = publish after every batch)
   void SetPublishInterval(int ms);

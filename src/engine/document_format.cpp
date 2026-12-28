@@ -2,6 +2,7 @@
 // document_format.cpp - formatting, borders, merging, row heights and column widths
 #include "engine/document.h"
 #include "engine/external.h"
+#include "engine/navigate.h"
 #include "formula/parser.h"
 
 #include "engine/tile_iter.h"
@@ -609,7 +610,7 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
   // a range that cuts a merged cell grows to take all of it, as Excel 16 does (measured: B3:D4 merged over B2:C3
   // merges B2:D4, keeping B2's value)
   Rect rect = rect_in;
-  if (const Sheet* s0 = S(sheet); s0 && !s0->merges->empty()) {
+  if (const Sheet* s0 = S(sheet); s0 && !s0->merges->empty() && !merge_batch_) {
     for (bool grew = true; grew;) {
       grew = false;
       for (const Rect& x : *s0->merges) {
@@ -680,9 +681,11 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
   }
   Sheet* s = M(sheet);
   if (!s) return false;
-  auto& m = s->merges.mut();
-  // existing merged areas that overlap are removed first
-  m.erase(std::remove_if(m.begin(), m.end(), [&](const Rect& x) { return x.Intersects(rect); }), m.end());
+  // existing merged areas that overlap are removed first (none does for one of MergeAreas' many)
+  if (!merge_batch_) {
+    auto& m = s->merges.mut();
+    m.erase(std::remove_if(m.begin(), m.end(), [&](const Rect& x) { return x.Intersects(rect); }), m.end());
+  }
   // the cells that hold something, by the part they are in (a row for Merge Across): one walk over the area's tiles.
   // A loop over every cell never ended for a whole-sheet merge (basics seq280931), and a walk a part took Merge Across
   // through a million rows of tiles
@@ -829,16 +832,25 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
   // the cells after the first lose their conditional formats, data validation and notes, the first keeps its own
   // (Excel 16, measured 2026-11-29: B2:C3 merged over validation on B2:B6, a rule on C2:C6 and a note on B3 leaves
   // validation on B2 and B4:B6, the rule on C4:C6 and no note; an UnMerge brings none back)
-  for (const Rect& b : blocks) {
-    auto meets = [&](const auto& rules) {
-      return std::any_of(rules.begin(), rules.end(), [&](const auto& r) {
-        return std::any_of(r.ranges.begin(), r.ranges.end(), [&](const Rect& x) { return x.Intersects(b); });
-      });
-    };
-    if (meets(*S(sheet)->cond_formats)) ClearCondFormats(sheet, b);
-    if (meets(*S(sheet)->validations)) ClearValidation(sheet, b);
+  // (all the blocks at once: a clear a block, Merge Across's every row, cut the rules' ranges around each and walked
+  // what the rows before had left: 30,000 rows of a list with a rule took 21 s, 300,000 never ended)
+  if (merge_batch_) {
+    merge_batch_->insert(merge_batch_->end(), blocks.begin(), blocks.end());
+  } else if (blocks.size() > 16) {
+    ClearCondFormats(sheet, blocks);
+    ClearValidation(sheet, blocks);
+  } else {
+    for (const Rect& b : blocks) {
+      auto meets = [&](const auto& rules) {
+        return std::any_of(rules.begin(), rules.end(), [&](const auto& r) {
+          return std::any_of(r.ranges.begin(), r.ranges.end(), [&](const Rect& x) { return x.Intersects(b); });
+        });
+      };
+      if (meets(*S(sheet)->cond_formats)) ClearCondFormats(sheet, b);
+      if (meets(*S(sheet)->validations)) ClearValidation(sheet, b);
+    }
   }
-  if (Sheet* ns = M(sheet); ns && !ns->notes->empty()) {
+  if (Sheet* ns = M(sheet); ns && !ns->notes->empty() && !merge_batch_) {
     auto in_blocks = [&](uint64_t k) {
       const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
       return std::any_of(blocks.begin(), blocks.end(), [&](const Rect& b) { return b.Contains(r, c); });
@@ -850,7 +862,7 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
   }
   // and their hyperlinks, which go with the contents the merge empties (Excel 16, measured 2026-12-10: a link on B2
   // under A1:B2 merged is gone; left there it rode along on later inserts; feature walk f9-47)
-  if (Sheet* ns = M(sheet); ns && !ns->links->empty()) {
+  if (Sheet* ns = M(sheet); ns && !ns->links->empty() && !merge_batch_) {
     auto in_blocks = [&](uint64_t k) {
       const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
       return std::any_of(blocks.begin(), blocks.end(), [&](const Rect& b) { return b.Contains(r, c); });
@@ -869,6 +881,70 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
   NoteFormat(sheet, rect);
   MarkChanged(sheet, rect, kSrcUser);
   return true;
+}
+
+bool Document::MergeAreas(uint32_t sheet, const std::vector<Rect>& areas, bool across, bool center, bool property) {
+  // Each merge looked through every merged cell twice (for one it cuts, and for those it replaces) and took the rules,
+  // notes and links off its own cells: over the 120,000 runs of rows a filter shows that is the square of the merged
+  // cells made so far, and a rule cut around every run. Where the areas lie apart, each under the one before, and no
+  // merged cell meets them, none of a merge's questions about merged cells can have an answer, and the rest is done
+  // once after them
+  const Sheet* s = S(sheet);
+  bool together = areas.size() > 16 && s && !merge_batch_;
+  for (size_t i = 1; together && i < areas.size(); ++i) together = areas[i].r0 > areas[i - 1].r1;
+  if (together && !s->merges->empty()) {
+    const AreaLookup where(areas);
+    together = std::none_of(s->merges->begin(), s->merges->end(), [&](const Rect& m) { return where.Meets(m); });
+  }
+  bool all = true;
+  if (!together) {
+    for (const Rect& a : areas) all = Merge(sheet, a, across, center, property) && all;
+    return all;
+  }
+  std::vector<Rect> emptied;
+  struct Batch {
+    std::vector<Rect>*& slot;
+    ~Batch() { slot = nullptr; }
+  } batch{merge_batch_};
+  merge_batch_ = &emptied;
+  for (const Rect& a : areas) all = Merge(sheet, a, across, center, property) && all;
+  merge_batch_ = nullptr;
+  if (emptied.empty()) return all;
+  ClearCondFormats(sheet, emptied);
+  ClearValidation(sheet, emptied);
+  const AreaLookup gone(emptied);
+  const auto in = [&](uint64_t k) { return gone.Contains(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF)); };
+  if (Sheet* ns = M(sheet); ns && !ns->notes->empty() && std::any_of(ns->notes->begin(), ns->notes->end(), [&](const auto& kv) { return in(kv.first); })) {
+    NoteTouched();
+    std::erase_if(ns->notes.mut(), [&](const auto& kv) { return in(kv.first); });
+  }
+  if (Sheet* ns = M(sheet); ns && !ns->links->empty() && std::any_of(ns->links->begin(), ns->links->end(), [&](const auto& kv) { return in(kv.first); })) {
+    NoteTouched();
+    std::erase_if(ns->links.mut(), [&](const auto& kv) { return in(kv.first); });
+  }
+  return all;
+}
+
+void Document::UnmergeAreas(uint32_t sheet, const std::vector<Rect>& areas) {
+  // (each area asked every merged cell: 120,000 areas over as many merged cells is their product)
+  const Sheet* s0 = S(sheet);
+  if (areas.size() <= 16 || !s0 || ProtectionApplies(sheet)) {
+    for (const Rect& a : areas) Unmerge(sheet, a);
+    return;
+  }
+  if (Refuse(sheet, &areas.front(), Allow::FormatCells)) return;
+  Sheet* s = M(sheet);
+  if (!s) return;
+  if (!s->merges->empty()) {
+    const AreaLookup where(areas);
+    auto& m = s->merges.mut();
+    m.erase(std::remove_if(m.begin(), m.end(), [&](const Rect& x) { return where.Meets(x); }), m.end());
+  }
+  for (const Rect& a : areas) {
+    NoteFormat(sheet, a);
+    changes_.push_back(CellChange{sheet, a, kSrcUser});
+  }
+  wb_.dirty = true;
 }
 
 void Document::AddMergedArea(uint32_t sheet, const Rect& rect) {
@@ -894,26 +970,59 @@ void Document::Unmerge(uint32_t sheet, const Rect& rect) {
   wb_.dirty = true;
 }
 
-void Document::SetRowHeight(uint32_t sheet, uint32_t r0, uint32_t r1, int32_t px) {
+void Document::FitRowHeights(uint32_t sheet, std::vector<std::pair<uint32_t, int32_t>> rows) {
+  if (rows.size() <= 16) {  // a few rows: each as FitRowHeight takes it
+    for (const auto& [row, px] : rows) FitRowHeight(sheet, row, px);
+    return;
+  }
+  const Sheet* s = S(sheet);
+  if (!s) return;
+  // by height, the rows of each in runs; a row given twice takes the last height, a hidden row stays hidden
+  std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::map<int32_t, std::vector<std::pair<uint32_t, uint32_t>>> by_height;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const auto [row, px] = rows[i];
+    if ((i + 1 < rows.size() && rows[i + 1].first == row) || row >= s->row_limit || s->rows->IsHidden(row)) continue;
+    auto& runs = by_height[px];
+    if (!runs.empty() && runs.back().second + 1 == row) runs.back().second = row;
+    else runs.emplace_back(row, row);
+  }
+  for (auto& [px, runs] : by_height) SetRowHeights(sheet, std::move(runs), px);
+}
+
+void Document::SetRowHeights(uint32_t sheet, std::vector<std::pair<uint32_t, uint32_t>> runs, int32_t px) {
   if (Refuse(sheet, nullptr, Allow::FormatRows)) return;
   Sheet* s = M(sheet);
   if (!s) return;
-  r1 = std::min(r1, s->row_limit - 1);  // rows past the sheet's last one aren't there (see HideRows)
-  if (r0 > r1) return;
+  std::sort(runs.begin(), runs.end());
+  std::vector<std::pair<int64_t, int64_t>> lines;  // ascending and apart, inside the sheet
+  for (const auto& [a, b0] : runs) {
+    const uint32_t b = std::min(b0, s->row_limit - 1);  // rows past the sheet's last one aren't there (see HideRows)
+    if (a > b) continue;
+    if (!lines.empty() && int64_t{a} <= lines.back().second + 1) lines.back().second = std::max<int64_t>(lines.back().second, b);
+    else lines.emplace_back(a, b);
+  }
+  if (lines.empty()) return;
+  const uint32_t r0 = static_cast<uint32_t>(lines.front().first), r1 = static_cast<uint32_t>(lines.back().second);
   // the same height again (a click on a row border without a drag) changes nothing and leaves no Undo step: a
   // double-click to AutoFit made two, "Row Height" and "AutoFit Row Height" (Excel: one)
   bool same = true, hides = false;  // hides: a row goes from shown to hidden (height 0) or back
-  for (uint32_t r = r0; r <= r1; ++r) {
-    const int32_t was = s->rows->Size(r);
-    same = same && was == std::max(0, px);
-    hides = hides || ((was == 0) != (px <= 0));
-    if (!same && hides) break;
+  for (const auto& [a, b] : lines) {
+    for (int64_t r = a; r <= b && (same || !hides); ++r) {
+      const int32_t was = s->rows->Size(r);
+      same = same && was == std::max(0, px);
+      hides = hides || ((was == 0) != (px <= 0));
+    }
   }
   if (same) return;
-  auto& d = s->rows.mut();
-  for (uint32_t r = r0; r <= r1; ++r) d.Set(r, std::max(0, px));
+  // (all the runs in one pass over the sizes kept: a row at a time moved the entries after it, and the rows a filter
+  // shows of a 300,000-row list took 10 s)
+  s->rows.mut().SetRuns(lines, std::max(0, px));
   NoteDims(sheet, true, r0, r1);
-  if (px != s->rows->default_size()) TouchSizedRows(s, r0, r1);
+  if (px != s->rows->default_size()) {  // (as a run at a time: the last run alone may reach the sheet's edge)
+    if (lines.size() > 1) TouchSizedRows(s, r0, static_cast<uint32_t>(lines[lines.size() - 2].second));
+    TouchSizedRows(s, static_cast<uint32_t>(lines.back().first), r1);
+  }
   const Rect band{r0, 0, r1, core::kMaxCols - 1};
   // a height of 0 hides the row as Hide does: SUBTOTAL 101-111 and AGGREGATE read it (Excel 16, measured: =SUBTOTAL(
   // 103,B3) is 0 once row 3's RowHeight is 0); a row that stays shown changes nothing a formula reads
@@ -959,8 +1068,9 @@ void Document::HideRows(uint32_t sheet, uint32_t r0, uint32_t r1, bool hidden) {
   // marker 0xFFFFFFFF, where r <= r1 never ended
   r1 = std::min(r1, s->row_limit - 1);
   if (r0 > r1) return;
-  auto& d = s->rows.mut();
-  for (uint32_t r = r0; r <= r1; ++r) d.Hide(r, hidden);
+  // (in one pass over the sizes kept: a row at a time moved the entries after it, 2.5 s for the rows of a filtered list
+  // of 300,000)
+  s->rows.mut().HideRuns({{r0, r1}}, hidden);
   NoteDims(sheet, true, r0, r1);
   if (hidden) TouchSizedRows(s, r0, r1);  // (a hidden row is used, as one of its own height)
   NoteOutlineHidden(sheet, true, r0, r1, hidden);
@@ -970,6 +1080,40 @@ void Document::HideRows(uint32_t sheet, uint32_t r0, uint32_t r1, bool hidden) {
   // (HideLineRuns; feature walk f37-43)
   if (hide_marks_) hide_marks_ = 2;
   else MarkRowsColsChanged(sheet, band);
+}
+
+void Document::HideRowRuns(uint32_t sheet, std::vector<std::pair<uint32_t, uint32_t>> runs, bool hidden) {
+  if (runs.empty()) return;
+  if (runs.size() == 1) {
+    HideRows(sheet, runs[0].first, runs[0].second, hidden);
+    return;
+  }
+  if (Refuse(sheet, nullptr, Allow::FormatRows)) return;
+  Sheet* s = M(sheet);
+  if (!s) return;
+  std::sort(runs.begin(), runs.end());
+  std::vector<std::pair<int64_t, int64_t>> lines;  // ascending and apart, inside the sheet (see HideRows)
+  for (const auto& [a, b0] : runs) {
+    const uint32_t b = std::min(b0, s->row_limit - 1);
+    if (a > b) continue;
+    if (!lines.empty() && int64_t{a} <= lines.back().second + 1) lines.back().second = std::max<int64_t>(lines.back().second, b);
+    else lines.emplace_back(a, b);
+  }
+  if (lines.empty()) return;
+  const uint32_t r0 = static_cast<uint32_t>(lines.front().first), r1 = static_cast<uint32_t>(lines.back().second);
+  // HideRows for each run hid its row or two a line at a time, each moving the entries after it: the 120,000 runs a
+  // filter shows of a 300,000-row list took 3 s
+  s->rows.mut().HideRuns(lines, hidden);
+  NoteDims(sheet, true, r0, r1);
+  if (hidden) {  // (as a run at a time: the last run alone may reach the sheet's edge)
+    if (lines.size() > 1) TouchSizedRows(s, r0, static_cast<uint32_t>(lines[lines.size() - 2].second));
+    TouchSizedRows(s, static_cast<uint32_t>(lines.back().first), r1);
+  }
+  if (s->rows->MaxLevel() > 0) {  // (an outline's groups: closed or opened by the runs that hold them)
+    for (const auto& [a, b] : lines) NoteOutlineHidden(sheet, true, static_cast<uint32_t>(a), static_cast<uint32_t>(b), hidden);
+  }
+  if (hide_marks_) hide_marks_ = 2;
+  else MarkRowsColsChanged(sheet, Rect{r0, 0, r1, core::kMaxCols - 1});
 }
 
 void Document::HideCols(uint32_t sheet, uint32_t c0, uint32_t c1, bool hidden) {

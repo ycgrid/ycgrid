@@ -872,6 +872,8 @@ void DrawPrintBackstage(AppState& s, const ImRect& area) {
   char key[256];
   std::snprintf(key, sizeof(key), "%llu/%u/%d/%d/%d/%d/%d", static_cast<unsigned long long>(s.snap->version), job.sheet, local, px_w, u.what, u.ignore_area ? 1 : 0,
                 static_cast<int>(jobs.size()));
+  static uint32_t epoch = TextureEpoch();
+  if (TexturesLost(&epoch)) u.tex_key.clear();
   if (u.tex_key != key) {
     if (u.tex) ReleaseTexture(u.tex);
     u.tex = ImTextureID{};
@@ -1297,6 +1299,11 @@ void DrawBreakPreview(AppState& s, const model::Sheet& sh, const render::Overlay
       p = ImVec2(std::max(a0.x, g.cells.Min.x), y);
       q = ImVec2(std::min(a1.x, g.cells.Max.x), y);
     }
+    // a line the window doesn't show takes no drawing and no button (a long list has thousands of them: 6 ms of every
+    // frame), but for the one in hand, which is let go wherever the view is by then
+    const float place = vertical ? p.x : p.y;
+    const bool in_hand = u.drag_kind == ln.kind && u.drag_from == ln.at;
+    if (!in_hand && (place < (vertical ? g.cells.Min.x : g.cells.Min.y) - grab || place > (vertical ? g.cells.Max.x : g.cells.Max.y) + grab)) continue;
     if (ln.manual) dl->AddLine(p, q, blue, S(2.5f));
     else dashed(p, q, S(2));
     if (q.x - p.x < 1 && q.y - p.y < 1) continue;
@@ -1745,6 +1752,15 @@ void DrawPageLayoutView(AppState& s, const model::Sheet& sh, render::GridView& v
   dl->PushClipRect(R.Min, R.Max, true);
   const int px_w = static_cast<int>(pw * io.DisplayFramebufferScale.x);
   int rendered = 0;
+  static uint32_t epoch = TextureEpoch();
+  if (TexturesLost(&epoch)) {
+    for (auto& [id, pages] : u.pages) {
+      for (auto& [i, t] : pages) {
+        if (t.tex) ReleaseTexture(t.tex);
+      }
+    }
+    u.pages.clear();
+  }
   auto& texes = u.pages[sh.id];
   const auto& v = view.sel;
   const Rect last_area = v.areas.empty() ? Rect::Cell(v.act_r, v.act_c) : v.areas.back();
@@ -3000,6 +3016,13 @@ ImTextureID SheetBackgroundTexture(AppState& s, uint32_t sheet, ImVec2* size) {
     ImVec2 size{};
   };
   static std::map<uint32_t, Tex> cache;
+  static uint32_t epoch = TextureEpoch();
+  if (TexturesLost(&epoch)) {
+    for (auto& [id, t] : cache) {
+      if (t.tex) ReleaseTexture(t.tex);
+    }
+    cache.clear();
+  }
   const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr;
   *size = ImVec2(0, 0);
   if (!sh || sh->background->empty()) {

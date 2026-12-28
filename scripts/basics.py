@@ -599,6 +599,9 @@ ALLOWED = [
      "Enter pastes too: a merged J3:J6 copied onto J2 (part of itself) is refused with this message, as Excel 16's "
      "Range.Copy J2 (measured 2026-11-21, seq437536)"),
     ("*", "table_create", r"merged cells","a table over merged cells (the merged state, or a Merge & Center earlier in a sequence): Excel refuses (A table can't overlap merged cells)"),
+    ("*", "table_create", r"do that to a merged cell",
+     "a table made of cells without a header row moves what is under it down for its headers: through a merged cell there, "
+     "the move is refused as any shift that cuts one, and nothing changes (seq3610216; the same in 0.18.3)"),
     ("*", "table_create", r"can't overlap another table",
      "Ctrl+T a second time over a region holding the table made earlier in the sequence: Excel refuses a table over "
      "another table too (its wording not measured)"),

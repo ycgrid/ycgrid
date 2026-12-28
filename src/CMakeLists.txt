@@ -118,6 +118,7 @@ add_library(yc_io STATIC
   io/msgpack.cpp
   io/ycg.cpp
   io/content_dump.cpp
+  io/clip_bytes.cpp
   io/csv.cpp
   io/crypto.cpp
   io/xlsx.cpp

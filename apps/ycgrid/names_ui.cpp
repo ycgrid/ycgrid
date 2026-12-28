@@ -539,7 +539,14 @@ void DrawNameDialogs(AppState& s) {
         }
       }
       std::sort(tables.begin(), tables.end(), [](const TableRow& a, const TableRow& b) { return Lower(a.t->name) < Lower(b.t->name); });
-      for (const TableRow& tr : tables) {
+      // the rows the list shows, not all of them: each name's values and references are read from the workbook for its
+      // row, and 1,500 names took 9 ms of every frame
+      ImGuiListClipper shown;
+      shown.Begin(static_cast<int>(tables.size() + list.size()));
+      while (shown.Step()) {
+       for (int row = shown.DisplayStart; row < shown.DisplayEnd; ++row) {
+        if (row >= static_cast<int>(tables.size())) break;
+        const TableRow& tr = tables[static_cast<size_t>(row)];
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::PushID(tr.t);
@@ -561,8 +568,9 @@ void DrawNameDialogs(AppState& s) {
         ImGui::TableNextColumn();
         ImGui::TextUnformatted(TR("Workbook"));
         ImGui::TableNextColumn();
-      }
-      for (const auto* x : list) {
+       }
+       for (int row = std::max(shown.DisplayStart, static_cast<int>(tables.size())); row < shown.DisplayEnd; ++row) {
+        const model::NameDef* x = list[static_cast<size_t>(row) - tables.size()];
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::PushID(x);
@@ -582,6 +590,7 @@ void DrawNameDialogs(AppState& s) {
         ImGui::TextUnformatted(ScopeName(s, x->sheet_scope).c_str());
         ImGui::TableNextColumn();
         ImGui::TextUnformatted(x->comment.c_str());
+       }
       }
       ImGui::EndTable();
     }

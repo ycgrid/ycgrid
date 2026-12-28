@@ -273,6 +273,15 @@ bool g_save_enabled = true;
 
 void EnableSettingsSave(bool on) { g_save_enabled = on; }
 bool UserStateSaved() { return g_save_enabled; }
+bool OwnSettingsFile() { return !SettingsOverride().empty(); }
+bool OnOwnStation() {
+  static const bool own = [] {
+    wchar_t name[64] = L"";
+    DWORD n = 0;
+    return ::GetUserObjectInformationW(::GetProcessWindowStation(), UOI_NAME, name, sizeof(name), &n) != 0 && _wcsicmp(name, L"WinSta0") != 0;
+  }();
+  return own;
+}
 
 namespace {
 std::wstring g_last_desktop_open;

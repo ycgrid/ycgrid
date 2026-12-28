@@ -65,6 +65,38 @@ def _rq(method: str, **params) -> Any:
     return _conn().request(method, params)
 
 
+def _many_areas(method: str, sheet, areas, **params):
+    """A request over many areas at once: [its answer], or None when the areas are few or YCGrid is an older one that
+    takes a request an area (the caller sends those)."""
+    if len(areas) <= 16:
+        return None
+    try:
+        return [_rq(method, sheet=sheet, areas=[list(a) for a in areas], **params)]
+    except YcError as e:
+        if e.Code != "E_UNSUPPORTED":
+            raise
+        return None
+
+
+def _rq_many(calls) -> list:
+    """Many requests done in order, (method, params) each: their answers. A message for every few thousand of them where
+    YCGrid takes a batch: what a range of very many areas asks of each (the cells a filter shows of a long list are
+    120,000 areas) was a round trip each. A few go one by one, as they all do with an older YCGrid."""
+    calls = list(calls)
+    conn = _conn()
+    if len(calls) > 16 and not getattr(conn, "_no_batch", False):
+        out: list = []
+        try:
+            for i in range(0, len(calls), 4000):
+                out.extend(conn.request("batch", {"calls": [[m, q] for m, q in calls[i:i + 4000]]}))
+            return out
+        except YcError as e:
+            if e.Code != "E_UNSUPPORTED" or out or "batch" not in str(e):
+                raise
+            conn._no_batch = True
+    return [conn.request(m, q) for m, q in calls]
+
+
 _MERGES: dict = {}  # (connection, sheet) -> (until, whether the sheet has merged cells): Offset asks at every call
 
 
@@ -8698,7 +8730,7 @@ class Range:
         if self._cell_count() == 1:
             s = self._spill()
             return bool(s) and bool(s["cse"])
-        states = {_rq("range.has_array", sheet=self._sheet, rect=list(a)) for a in self._areas}
+        states = set(self._per_area("range.has_array"))
         return states.pop() if len(states) == 1 else None
 
     @property
@@ -9080,7 +9112,14 @@ class Range:
         areas = self._shown_areas()
         # a filtered list: the rows it shows, the ones it hides staying hidden (Excel 16, measured 2026-11-28:
         # RowHeight = 30 over B2:C3 with row 2 filtered out reads back Null); they were shown at 30 points
-        if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
+        shown = bool(self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects))
+        try:  # (one request: a filter's runs of a long list are tens of thousands)
+            _rq("dims.row_heights", sheet=self._sheet, areas=[[a[0], 0, min(a[2], 0x7FFFFFFE), 0] for a in areas], shown=shown, points=float(v))
+            return
+        except YcError as e:
+            if e.Code != "E_UNSUPPORTED":  # an older YCGrid: a request for each run
+                raise
+        if shown:
             areas = [tuple(x) for a in areas for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))] or areas
         for a in areas:
             _rq("dims.set", sheet=self._sheet, kind="row", first=a[0], last=min(a[2], 0x7FFFFFFE), points=float(v))
@@ -9112,6 +9151,13 @@ class Range:
     def Hidden(self, v):  # noqa: N802
         if v is None:  # Excel's Null read back: nothing changes
             return
+        if len(self._areas) > 16 and all(self._line_kind(a) == "row" for a in self._areas):
+            try:  # (one request for the rows of many areas: those a filter shows of a long list)
+                _rq("dims.hide_rows", sheet=self._sheet, areas=[[a[0], 0, min(a[2], 0x7FFFFFFE), 0] for a in self._areas], hidden=bool(v))
+                return
+            except YcError as e:
+                if e.Code != "E_UNSUPPORTED":  # an older YCGrid: a request an area
+                    raise
         for a in self._areas:
             if self._line_kind(a) == "col":
                 _rq("dims.set", sheet=self._sheet, kind="col", first=a[1], last=a[3], hidden=bool(v))
@@ -9119,8 +9165,20 @@ class Range:
                 _rq("dims.set", sheet=self._sheet, kind="row", first=a[0], last=min(a[2], 0x7FFFFFFE), hidden=bool(v))
 
     # ---- Values and formulas ----
+    def _per_area(self, method, **kw) -> list:
+        """A request for each area, answered in order (few messages where the areas are many: _rq_many)."""
+        return _rq_many((method, dict(sheet=self._sheet, rect=list(a), **kw)) for a in self._areas)
+
+    def _gets(self, what) -> list:
+        """What _get reads, of each area (many areas: in one call where YCGrid has it)."""
+        datas = _many_areas("range.get_areas", self._sheet, self._areas, what=what)
+        datas = datas[0] if datas is not None else self._per_area("range.get", what=what)
+        return [Range._from(self._sheet, [a])._got(d, what) for a, d in zip(self._areas, datas)]
+
     def _get(self, what):
-        data = _rq("range.get", sheet=self._sheet, rect=list(self._a), what=what)
+        return self._got(_rq("range.get", sheet=self._sheet, rect=list(self._a), what=what), what)
+
+    def _got(self, data, what):
         values = data["values"]
         if what == "value":
             off = data.get("date_offset", 0.0)  # the 1904 date system's serials are 1462 days fewer
@@ -9165,8 +9223,24 @@ class Range:
             # area whose two far corners need no #REF! is written at once; another cell by cell (bounded)
             rel = _r1c1.a1_to_r1c1(value, a[0], a[1])
             base = rel.count("#REF!")
+            shown = self._shown_areas()
+            if len(shown) > 16:
+                # very many areas (the cells a filter shows of a long list): where no reference leaves the sheet in the
+                # outermost cells, none does in any, and YCGrid moves the formula to each area itself
+                lo = (min(x[0] for x in shown), min(x[1] for x in shown))
+                hi = (min(max(x[2] for x in shown), _r1c1.MAX_ROWS - 1), min(max(x[3] for x in shown), _r1c1.MAX_COLS - 1))
+                if all(_r1c1.r1c1_to_a1(rel, r, c, wrap=False).count("#REF!") == base for r, c in (lo, hi, (lo[0], hi[1]), (hi[0], lo[1]))):
+                    try:
+                        _rq("range.set_moved", sheet=self._sheet, rects=[list(x) for x in shown], values=value, base=[a[0], a[1]], kind=kind,
+                            events=Application.EnableEvents, one_of_areas=True)
+                        return
+                    except FormulaError:
+                        pass  # (what Excel enters all the same: area by area below)
+                    except YcError as e:
+                        if e.Code != "E_UNSUPPORTED":  # an older YCGrid, or a formula it reads another way: below
+                            raise
             rects, texts = [], []  # written in one request, in the areas' order
-            for area in self._shown_areas():
+            for area in shown:
                 r1, c1 = min(area[2], _r1c1.MAX_ROWS - 1), min(area[3], _r1c1.MAX_COLS - 1)
                 top = _r1c1.r1c1_to_a1(rel, area[0], area[1], wrap=False)
                 if top.count("#REF!") == base and _r1c1.r1c1_to_a1(rel, r1, c1, wrap=False).count("#REF!") == base \
@@ -9359,36 +9433,42 @@ class Range:
     def Text(self):  # noqa: N802
         # what the cells show, as Excel reads it for a range: their text when they all show the same, else None (Null),
         # over every area (Excel 16, measured 2026-11-28: B2,D4 showing 10 and 2 is Null; the first area alone was read)
+        def one(v):
+            if isinstance(v, list):
+                texts = {x for row in v for x in (row if isinstance(row, list) else [row])}
+                return texts.pop() if len(texts) == 1 else None
+            return v
+
         if len(self._areas) > 1:
-            each = {Range._from(self._sheet, [a]).Text for a in self._areas}
+            each = {one(v) for v in self._gets("text")}
             return each.pop() if len(each) == 1 else None
-        v = self._get("text")
-        if isinstance(v, list):
-            texts = {x for row in v for x in (row if isinstance(row, list) else [row])}
-            return texts.pop() if len(texts) == 1 else None
-        return v
+        return one(self._get("text"))
 
     @property
     def HasFormula(self):  # noqa: N802
+        def one(f):
+            if isinstance(f, VArray):
+                flat = [x for row in f for x in row]
+                return True if all(flat) else (False if not any(flat) else None)
+            return bool(f)
+
         if len(self._areas) > 1:  # every area's cells, as Excel reads them (the first area alone was read)
-            each = [Range._from(self._sheet, [a]).HasFormula for a in self._areas]
+            each = [one(f) for f in self._gets("has_formula")]
             return True if all(x is True for x in each) else (False if all(x is False for x in each) else None)
-        f = self._get("has_formula")
-        if isinstance(f, VArray):
-            flat = [x for row in f for x in row]
-            return True if all(flat) else (False if not any(flat) else None)
-        return bool(f)
+        return one(self._get("has_formula"))
 
     @property
     def NumberFormat(self):  # noqa: N802
         # one format for the whole range, as Excel reads it: None (Null) when the cells differ (it gave a list per cell)
+        def one(rng, v):
+            codes = {x for row in v for x in (row if isinstance(row, list) else [row])} if isinstance(v, list) else {v}
+            codes |= rng._formats_past_used()
+            return codes.pop() if len(codes) == 1 else None
+
         if len(self._areas) > 1:  # every area's (the first one's alone was read)
-            each = {Range._from(self._sheet, [a]).NumberFormat for a in self._areas}
+            each = {one(Range._from(self._sheet, [a]), v) for a, v in zip(self._areas, self._gets("numfmt"))}
             return each.pop() if len(each) == 1 else None
-        v = self._get("numfmt")
-        codes = {x for row in v for x in (row if isinstance(row, list) else [row])} if isinstance(v, list) else {v}
-        codes |= self._formats_past_used()
-        return codes.pop() if len(codes) == 1 else None
+        return one(self, self._get("numfmt"))
 
     def _formats_past_used(self):
         # whole rows or columns are read up to the used range: the cells past it show their line's format, General
@@ -9651,10 +9731,19 @@ class Range:
         # through it, and changes nothing (measured 2026-11-28); Interior, WrapText and the other formats go ahead.
         # Locked over part of an array entered with Ctrl+Shift+Enter too (G3 of {=B2:B4*2} in G2:G4, rows 3:4), not
         # FormulaHidden, nor part of a dynamic array's spill (measured)
-        for a in self._areas:
-            if _rq("range.cuts_merge", sheet=self._sheet, rect=list(a), arrays=prop == "Locked"):
-                raise ApplicationDefinedError(f"{prop} method of Range class failed: the range holds part of a merged cell" if method else
-                                              f"Unable to set the {prop} property of the Range class: the range holds part of a merged cell")
+        if self._cuts_merge(arrays=prop == "Locked"):
+            raise ApplicationDefinedError(f"{prop} method of Range class failed: the range holds part of a merged cell" if method else
+                                          f"Unable to set the {prop} property of the Range class: the range holds part of a merged cell")
+
+    def _cuts_merge(self, **kw):
+        """Whether an area holds part of a merged cell (arrays: or of an array; merges=False: the arrays only)."""
+        if len(self._areas) > 16:  # (one request: the cells a filter shows of a long list are 120,000 areas)
+            try:
+                return _rq("range.cuts_merge_any", sheet=self._sheet, areas=[list(a) for a in self._areas], **kw)
+            except YcError as e:
+                if e.Code != "E_UNSUPPORTED":  # an older YCGrid: a request an area
+                    raise
+        return any(_rq("range.cuts_merge", sheet=self._sheet, rect=list(a), **kw) for a in self._areas)
 
     @property
     def FormulaHidden(self):  # noqa: N802
@@ -9670,7 +9759,7 @@ class Range:
     @property
     def MergeCells(self):  # noqa: N802
         # True when every cell is in a merged area, None (Excel's Null) when only some are
-        states = {_rq("range.merge_state", sheet=self._sheet, rect=list(a)) for a in self._areas}
+        states = set(self._per_area("range.merge_state"))
         if states == {0}:
             return False
         if states == {1}:
@@ -9834,6 +9923,15 @@ class Range:
         if len(areas) > 1 and (meets or all(self._shift_mode(a, Shift, False, first) in ("rows", "cols") for a in areas)):
             for a in areas:
                 _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False, first), check=True)
+        # the cells a filter shows of one block (SpecialCells(xlCellTypeVisible)), shifted up: one deletion of the block,
+        # which takes the rows shown. A request an area, each a shift of the cells under it, never ended over the
+        # 120,000 runs of a long list
+        if len(areas) > 16 and not meets and len({(a[1], a[3]) for a in areas}) == 1 and self.Worksheet._filtered() \
+                and all(self._shift_mode(a, Shift, False, first) in ("up", "up_auto") for a in areas):
+            box = (min(a[0] for a in areas), areas[0][1], max(a[2] for a in areas), areas[0][3])
+            if sorted(tuple(x) for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(box))) == sorted(tuple(a) for a in areas):
+                _rq("range.delete", sheet=self._sheet, rect=list(box), mode="up")
+                return
         # areas over the same rows of a filtered list, shifted up: one deletion of the rows it shows, as Excel 16 does
         # (measured 2026-11-28: B2:B4,D2:D4 with row 2 filtered out deletes rows 3 and 4 once; each area deleted them)
         if len(areas) > 1 and len({(a[0], a[2]) for a in areas}) == 1 and self.Worksheet.AutoFilterMode and all(self._shift_mode(a, Shift, False, first) not in ("rows", "cols", "left") for a in areas):
@@ -9987,14 +10085,19 @@ class Range:
             self._copy_areas(Destination)
             return
         if getattr(Destination, "_cx", None) is not getattr(self, "_cx", None):
-            # another workbook: values and formulas go across (relative references follow, like Excel); formats stay behind
-            data = self._formula_r1c1_raw()
-            a = self._a
-            Destination.Resize(a[2] - a[0] + 1, a[3] - a[1] + 1).FormulaR1C1 = data
+            # another workbook, which is another YCGrid window: the cells go across as Ctrl+C here and Ctrl+V there take
+            # them: what they hold, their formats, and the formulas that read only their own sheet (relative references
+            # follow, like Excel). A formula that reads another sheet or a name of this workbook goes as its value:
+            # Excel links it to this workbook
+            Destination._paste_bytes(_rq("range.copy_bytes", sheet=self._sheet, rect=list(self._a)))
             return
         d = Destination._a
         more = {"dests": [list(a) for a in Destination._areas]} if len(Destination._areas) > 1 else {}
         _rq("range.copy", sheet=self._sheet, rect=list(self._a), dest_sheet=Destination._sheet, row=d[0], col=d[1], dest=list(d), mode="all", cut=False, **more)
+
+    def _paste_bytes(self, data):
+        a = self._a
+        _rq("range.paste_bytes", sheet=self._sheet, row=a[0], col=a[1], bytes=data)
 
     def _copy_areas(self, Destination):  # noqa: N803
         """Copy of several areas, as Excel's: areas that share their columns (rows) are pasted one under (beside) the
@@ -10097,9 +10200,16 @@ class Range:
             t = lo.Range._a
             if any(a[0] <= t[2] and t[0] <= a[2] and a[1] <= t[3] and t[1] <= a[3] for a in self._areas):
                 raise ApplicationDefinedError("Merged cells aren't allowed in a table.")
+        _MERGES.clear()
+        if len(self._areas) > 16:  # (one call of the engine for all of them; an older YCGrid takes a request an area)
+            try:
+                _rq("range.merge_areas", sheet=self._sheet, areas=[list(a) for a in self._areas], across=bool(Across))
+                return
+            except YcError as e:
+                if e.Code != "E_UNSUPPORTED":
+                    raise
         for a in self._areas:
             _rq("range.merge", sheet=self._sheet, rect=list(a), across=bool(Across))
-        _MERGES.clear()
 
     def UnMerge(self):  # noqa: N802
         # a range that meets a table raises (B2 or C3:F5 beside a table in A1:C4; G1 and F:F don't: Excel 16, measured
@@ -10110,9 +10220,16 @@ class Range:
                 r1 = a[2] if a[2] != ROW_END else 1048575
                 if a[0] <= t[2] and t[0] <= r1 and a[1] <= t[3] and t[1] <= a[3]:
                     raise ApplicationDefinedError("UnMerge method of Range class failed: the range is in a table")
+        _MERGES.clear()
+        if len(self._areas) > 16:
+            try:
+                _rq("range.unmerge_areas", sheet=self._sheet, areas=[list(a) for a in self._areas])
+                return
+            except YcError as e:
+                if e.Code != "E_UNSUPPORTED":
+                    raise
         for a in self._areas:
             _rq("range.unmerge", sheet=self._sheet, rect=list(a))
-        _MERGES.clear()
 
     def AutoFit(self):  # noqa: N802
         for kind, at in (("col", 1), ("row", 0)):
@@ -10197,15 +10314,24 @@ class Range:
                                               "there is no row or column beside the range to fill it from")
             _rq("range.fill", sheet=self._sheet, rect=a, dir=d, orig=list(self._a))
             return
-        # a filtered list: the fill acts on the cells the filter shows, as areas of their own (Excel 16, measured
-        # 2026-11-28: B2:C3,E5 with row 2 filtered out changes nothing, C2:C3,C5:C6 fills C5:C6 from C3)
-        if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
-            runs = [tuple(x) for x in _rq("range.shown_runs", sheet=self._sheet, rects=[list(a) for a in self._shown_areas()], runs=True)]
-            if runs and runs != [tuple(a) for a in self._areas]:
-                return Range._from(self._sheet, runs)._fill(d, edge_checked=True)
         vertical = d in (0, 2)
         lo_end = d in (0, 1)  # the source is at the low end (top, left)
         ar = [tuple(a) for a in self._areas]
+        filtered = self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects)
+        # the cells a filter shows of one block (SpecialCells(xlCellTypeVisible), an area a run of rows): asked first, in
+        # one request for the block, where the areas are many
+        block = None
+        if filtered and len(ar) > 16 and len({(a[1], a[3]) for a in ar}) == 1:
+            box = (min(a[0] for a in ar), ar[0][1], max(a[2] for a in ar), ar[0][3])
+            shown = [tuple(x) for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(box))]
+            if shown == ar or sorted(shown) == sorted(ar):
+                block = box
+        # a filtered list: the fill acts on the cells the filter shows, as areas of their own (Excel 16, measured
+        # 2026-11-28: B2:C3,E5 with row 2 filtered out changes nothing, C2:C3,C5:C6 fills C5:C6 from C3)
+        if filtered and block is None:
+            runs = [tuple(x) for x in _rq("range.shown_runs", sheet=self._sheet, rects=[list(a) for a in self._shown_areas()], runs=True)]
+            if runs and runs != ar:
+                return Range._from(self._sheet, runs)._fill(d, edge_checked=True)
         name = ("FillDown", "FillRight", "FillUp", "FillLeft")[d]
         # the first area one line deep at the sheet's edge the fill comes from raises, as one area alone does (Excel 16,
         # measured 2026-11-28: FillDown of A1:E1,A3:E3, A1,A3 or A1:B1,C3; FillRight of A2,A4); a later one doesn't
@@ -10232,6 +10358,13 @@ class Range:
                     continue
                 if Range._from(self._sheet, [tgt]).Locked is not False:
                     raise ProtectedError()
+        # the areas are the rows a filter shows of one block: the fill of the block, which fills the rows it shows in one
+        # call of the engine and gives what the rules below give them (down and up, every row takes the first or the
+        # last row shown; across, each run takes its own first column, and areas one column wide are left as they are).
+        # A request an area never ended over 120,000
+        if block is not None and (vertical or block[1] < block[3]):
+            _rq("range.fill", sheet=self._sheet, rect=list(block), dir=d)
+            return
         if len(spans) > 1:
             for a in ar:
                 if ((a[2] if a[2] != ROW_END else 1048575) > a[0]) if vertical else a[3] > a[1]:
@@ -10377,18 +10510,17 @@ class Range:
         """Calculate the formulas of the range only, from the values the other cells show (Excel's Range.Calculate)."""
         # a range that holds part of an array entered with Ctrl+Shift+Enter raises (G3 or rows 2:3 of {=B2:B4*2} in
         # G2:G4); all of it, part of a dynamic array's spill or of a merged cell don't (Excel 16, measured 2026-12-09)
-        for a in self._areas:
-            if _rq("range.cuts_merge", sheet=self._sheet, rect=list(a), arrays=True, merges=False):
-                raise ApplicationDefinedError("Calculate method of Range class failed: the range holds part of an array")
-        for a in self._areas:
-            _rq("calc.run", full=False, sheet=self._sheet, rect=list(a))
+        if self._cuts_merge(arrays=True, merges=False):
+            raise ApplicationDefinedError("Calculate method of Range class failed: the range holds part of an array")
+        if _many_areas("calc.run_areas", self._sheet, self._areas) is None:
+            self._per_area("calc.run", full=False)
 
     def Dirty(self):  # noqa: N802
         """Mark the range's formulas to be calculated again (Excel's Range.Dirty): with automatic calculation they are
         calculated at once, with manual calculation at the next Calculate."""
         if Application.Calculation == xlCalculationManual:
-            for a in self._areas:
-                _rq("calc.dirty", sheet=self._sheet, rect=list(a))
+            if _many_areas("calc.dirty_areas", self._sheet, self._areas) is None:
+                self._per_area("calc.dirty")
         else:
             self.Calculate()
 
@@ -10457,8 +10589,7 @@ class Range:
         return new
 
     def ClearComments(self):  # noqa: N802
-        for a in self._areas:
-            _rq("note.clear", sheet=self._sheet, rect=list(a))
+        self._per_area("note.clear")
 
     ClearNotes = ClearComments
 
@@ -10528,8 +10659,7 @@ class Range:
         return _Hyperlinks(self._sheet, self)
 
     def ClearHyperlinks(self):  # noqa: N802
-        for a in self._areas:
-            _rq("link.clear", sheet=self._sheet, rect=list(a))
+        self._per_area("link.clear")
 
     # ---- Defined names ----
     @property
@@ -13843,11 +13973,13 @@ def _one_area(rng):
 
 def _no_overlap(rng):
     """Merge over areas that overlap: Excel 16 refuses it (measured 2026-11-20)."""
-    ar = rng._areas
-    for i in range(len(ar)):
+    ar = sorted(rng._areas)  # (by their first rows: each is asked those that begin within its rows, not every other)
+    for i, a in enumerate(ar):
         for j in range(i + 1, len(ar)):
-            a, b = ar[i], ar[j]
-            if a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]:
+            b = ar[j]
+            if b[0] > a[2]:
+                break
+            if a[1] <= b[3] and b[1] <= a[3]:
                 raise ApplicationDefinedError("That command cannot be used on overlapping selections.")
 
 

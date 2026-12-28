@@ -435,6 +435,112 @@ class FilesTest(_Base):
                 p.terminate()
                 p.wait(10)
 
+    def test_a_copy_to_another_workbook_brings_what_the_cells_hold_and_their_formats(self):
+        # another workbook is another YCGrid window: the cells went across as R1C1 texts, without a format, and a formula
+        # that read another sheet of this workbook read the sheet of that name over there
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1").Value2 = 1234.5678
+        ws.Range("A1").NumberFormat = "0.00"
+        ws.Range("A2").NumberFormat = "@"
+        ws.Range("A2").Value2 = "0050"
+        ws.Range("A3").Formula = "=A1*2"
+        ws.Range("A3").Font.Bold = True
+        ws.Range("A3").Interior.Color = 0x00FFFF
+        other = excel.Worksheets.Add(After=ws)
+        other.Range("A1").Value2 = 7
+        ws.Range("A4").Formula = f"='{other.Name}'!A1+1"
+        ws.Range("A5").Value2 = 46000
+        ws.Range("A5").NumberFormat = "d-mmm"
+        wb = excel.Workbooks.Add()
+        try:
+            there = wb.Worksheets(1)
+            ws.Range("A1:A5").Copy(there.Range("C3"))
+            self.assertEqual(there.Range("C3").Value2, 1234.5678)
+            self.assertEqual(there.Range("C3").NumberFormat, "0.00")
+            self.assertEqual(there.Range("C3").Text, "1234.57")
+            self.assertEqual(there.Range("C4").Value2, "0050")
+            self.assertEqual(there.Range("C5").Formula, "=C3*2")
+            self.assertEqual(there.Range("C5").Value2, 2469.1356)
+            self.assertIs(there.Range("C5").Font.Bold, True)
+            self.assertEqual(there.Range("C5").Interior.Color, 0x00FFFF)
+            self.assertIs(there.Range("C6").HasFormula, False)  # (Excel links it to this workbook: here, the value it showed)
+            self.assertEqual(there.Range("C6").Value2, 8)
+            self.assertEqual(there.Range("C7").Value2, 46000)
+            self.assertEqual(there.Range("C7").NumberFormat, "d-mmm")
+            self.assertEqual(ws.Range("A3").Formula, "=A1*2")  # the copied cells stay as they were
+        finally:
+            wb.Close(False)
+            other.Delete()
+
+    def test_a_workbook_opened_again_from_explorer_stays_one_window(self):
+        # Explorer hands a double-clicked workbook to the YCGrid of its folder (WM_COPYDATA). When that YCGrid held the
+        # very workbook it opened a second window on it: two windows on one file, and the one saved last silently took
+        # the other's work
+        import ctypes
+        import ctypes.wintypes as w
+
+        from yc import excel
+
+        held, other = os.path.join(self.tmp, "held.ycg"), os.path.join(self.tmp, "other.ycg")
+        maker = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            excel.Worksheets(1).Range("A1").Value2 = "held"
+            excel.ThisWorkbook.SaveAs(held)
+            excel.ThisWorkbook.SaveAs(other)
+        finally:
+            maker.terminate()
+            maker.wait(10)
+        p = yc.launch(held, hidden=True, exe=EXE, lang="en")
+        try:
+            u = ctypes.WinDLL("user32", use_last_error=True)
+            found = []
+
+            @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+            def each(h, _l):
+                pid = w.DWORD(0)
+                u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+                name = ctypes.create_unicode_buffer(64)
+                u.GetClassNameW(h, name, 64)
+                if pid.value == p.pid and name.value == "YCGrid.MainWindow":
+                    found.append(h)
+                return True
+
+            u.EnumWindows(each, 0)
+            self.assertEqual(len(found), 1)
+
+            class CopyData(ctypes.Structure):
+                _fields_ = [("dwData", ctypes.c_size_t), ("cbData", w.DWORD), ("lpData", ctypes.c_void_p)]
+
+            u.SendMessageTimeoutW.argtypes = [w.HWND, w.UINT, w.WPARAM, ctypes.c_void_p, w.UINT, w.UINT, ctypes.POINTER(ctypes.c_size_t)]
+
+            def explorer_opens(path):
+                text = ctypes.create_unicode_buffer(path)
+                cds = CopyData(0x59434F50, ctypes.sizeof(text), ctypes.cast(text, ctypes.c_void_p))  # 'YCOP': open this file
+                answer = ctypes.c_size_t(0)
+                self.assertTrue(u.SendMessageTimeoutW(found[0], 0x004A, 0, ctypes.byref(cds), 0x0002, 10000, ctypes.byref(answer)))
+                self.assertEqual(answer.value, 1)
+                yc.connect(target=p.pid).request("ui.input", {"script": "w:6", "timeout_ms": 8000}, timeout=20)
+                time.sleep(1.5)
+
+            def holders(path):
+                return [i for i in yc.find_instances() if os.path.normcase(i.get("file") or "") == os.path.normcase(path)]
+
+            explorer_opens(held)
+            self.assertEqual([i["pid"] for i in holders(held)], [p.pid], "the workbook a YCGrid holds opened in a second window")
+            # another workbook still gets a window of its own
+            explorer_opens(other)
+            deadline = time.time() + 15
+            while time.time() < deadline and not holders(other):
+                time.sleep(0.2)
+            self.assertEqual(len(holders(other)), 1)
+            self.assertEqual([i["pid"] for i in holders(held)], [p.pid])
+        finally:
+            p.terminate()  # (its windows end with it)
+            p.wait(10)
+            yc.connect(target=self.proc.pid)
+
     def test_open_text_keeps_codes_as_text_and_saves_a_sheet_as_csv(self):
         from yc import excel
 

@@ -358,7 +358,8 @@ Read every screenshot for these:
   from the fills.
 - **Speed**: watch the UI from another process (`ui.state` four times a second on its own connection; a thread of the
   test shares its GIL and reports stalls that aren't YCGrid's), and read
-  `conn.request("perf.stats", {"last": n})["frame_cpu_max_ms"]` after each step.
+  `conn.request("perf.stats", {"last": n})["frame_cpu_max_ms"]` after each step (`"each": True` gives every frame's
+  time: a sheet that drags without ever hanging shows as frames of 10 ms where they take 1).
 - **Resources over time**: repeat reloads and instrument switches; memory, handles and threads of `ycgrid.exe` and its
   Python host level off.
 - **Network down at start and back**: point the app's proxy at a closed port (`http://127.0.0.1:9`), start, click and

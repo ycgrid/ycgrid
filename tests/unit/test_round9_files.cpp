@@ -64,6 +64,45 @@ TEST_CASE("A CSV field never becomes a formula, whatever it starts with") {
   CHECK(At(wb, 0, 9).v.AsDouble() == -5);
 }
 
+TEST_CASE("A CSV field that is a text between quotes after = is that text, as an exchange writes a code") {
+  // the exchange's daily file: ="0050","name","6,119,432", with a comma after the last field. The code showed as ="0050"
+  const std::wstring path = TempFile(L"exchange.csv", "\"Code\",\"Name\",\"Shares\",\r\n=\"0050\",\"ETF\",\"6,119,432\",\r\n"
+                                                      "= \"00878\" ,=\"a\"\"b\",=\"\"\r\n=\"x\"&\"y\",=\"abc,=5\r\n");
+  model::Workbook wb;
+  std::string err;
+  REQUIRE(io::ImportCsv(path, &wb, &err));
+  const model::Sheet& s = *wb.sheets[0];
+  CHECK(s.GetValue(1, 0).IsString());
+  CHECK(s.GetValue(1, 0).str() == "0050");  // a text, its zeros kept
+  CHECK(s.GetValue(1, 2).AsDouble() == 6119432);
+  CHECK(s.GetValue(2, 0).str() == "00878");  // (spaces around it, as Excel reads them)
+  CHECK(s.GetValue(2, 1).str() == "a\"b");
+  CHECK(s.GetValue(2, 2).IsString());
+  CHECK(s.GetValue(2, 2).str().empty());
+  CHECK(s.GetValue(3, 0).str() == "=\"x\"&\"y\"");  // anything more than one text is a formula: kept as written, run by nothing
+  CHECK(s.GetValue(3, 1).str() == "=\"abc");
+  CHECK(s.GetValue(3, 2).str() == "=5");
+  for (uint32_t r = 0; r < 4; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) CHECK(s.GetFormula(r, c) == 0);
+  }
+}
+
+TEST_CASE("A text file in UTF-16 without its mark opens as its text") {
+  // read as UTF-8, "code" was c, o, d, e with zeros between, and the lines broke apart
+  const std::string text = "code,name\r\n2330,\xE5\x8F\xB0\xE7\xA9\x8D\r\n";  // 台積
+  std::string le, be;
+  for (const wchar_t ch : std::wstring(L"code,name\r\n2330,\u53F0\u7A4D\r\n")) {
+    le += static_cast<char>(ch & 0xFF), le += static_cast<char>(ch >> 8);
+    be += static_cast<char>(ch >> 8), be += static_cast<char>(ch & 0xFF);
+  }
+  CHECK(io::DecodeText(le) == text);
+  CHECK(io::DecodeText(be) == text);
+  CHECK(io::DecodeText("\xFF\xFE" + le) == text);
+  CHECK(io::DecodeText("\xFE\xFF" + be) == text);
+  // one zero in other text is no UTF-16
+  CHECK(io::DecodeText(std::string("ab\0cd,efgh,ijkl\r\n", 17)) == std::string("ab\0cd,efgh,ijkl\r\n", 17));
+}
+
 TEST_CASE("A CSV's fields read as typing reads them, formats included, down long columns") {
   // the fields are read once and written a block at a time, with each column's formats as runs: the result must be
   // what typing each field gives

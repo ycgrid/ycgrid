@@ -397,6 +397,208 @@ TEST_CASE("Defining, changing or deleting a name calculates what uses it, throug
   (void)sh;
 }
 
+TEST_CASE("A formula that reads cells through a name waits for those cells, not for every edit") {
+  // Document::FollowNames: lookups in a named list were calculated again with every edit, whatever it changed
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t prices = t.d.AddSheet("Prices");
+  const auto cell = [](char col, int r) { return std::string(1, col) + std::to_string(r); };
+  for (int r = 1; r <= 20; ++r) {
+    t.Set(cell('A', r).c_str(), "S" + std::to_string(r), prices);
+    t.Set(cell('B', r).c_str(), std::to_string(r * 2), prices);
+  }
+  std::string err;
+  REQUIRE(t.d.DefineName(model::NameDef{"PriceList", "=Prices!$A$1:$B$20", -1}, &err));
+  REQUIRE(t.d.DefineName(model::NameDef{"Rate", "=Sheet1!$H$1", -1}, &err));
+  REQUIRE(t.d.DefineName(model::NameDef{"Twice", "=Rate*2", -1}, &err));  // a name that reads a name
+  REQUIRE(t.d.DefineName(model::NameDef{"Asked", "=Sheet1!$M$1", -1}, &err));
+  t.Set("H1", "3");
+  t.Set("M1", "=1+1");
+  const int n = 40;
+  for (int r = 1; r <= n; ++r) {
+    t.Set(cell('B', r).c_str(), "S" + std::to_string(r % 20 + 1));
+    t.Set(cell('C', r).c_str(), "=VLOOKUP(B" + std::to_string(r) + ",PriceList,2,FALSE)*Rate");
+  }
+  t.Set("E1", "=Twice+1");
+  t.Set("E2", "=FORMULATEXT(Asked)");  // reads no value of the cell
+  t.Set("E3", "=SUM(PriceList)");
+  t.Set("K1", "1");
+  t.Set("K2", "2");  // (the names are known by now, and what the formulas read is registered)
+  const auto evaluated = [&] { return t.d.last_stats().evaluated; };
+  const auto shown = [&] {
+    std::string out;
+    for (int r = 1; r <= n; ++r) out += t.T(cell('C', r).c_str()) + " ";
+    return out + "| " + t.T("E1") + " " + t.T("E2") + " " + t.T("E3");
+  };
+  const auto full = [&] {  // what a calculation of everything shows
+    const std::string now = shown();
+    t.d.RebuildAll(true);
+    t.d.Recalc();
+    CHECK(shown() == now);
+    t.Set("K3", "3");  // (calculated once more, the formulas are steady again)
+    t.Set("K4", "4");
+  };
+  CHECK(t.N("C1") == 2 * 2 * 3);  // S2's price by the rate
+  CHECK(t.N("E1") == 7);
+  CHECK(t.T("E2") == "=1+1");
+  CHECK(t.N("E3") == 420);
+
+  t.Set("K1", "5");  // a cell nothing reads
+  CHECK(evaluated() == 0);
+  t.Set("B3", "S9");  // a lookup's own cell
+  CHECK(evaluated() == 1);
+  CHECK(t.N("C3") == 9 * 2 * 3);
+  t.Set("B9", "100", prices);  // a price of the list: every formula that names the list
+  CHECK(evaluated() == static_cast<uint32_t>(n) + 1);
+  CHECK(t.N("C3") == 300);
+  CHECK(t.N("C8") == 300);  // (row 8 asks S9 too)
+  CHECK(t.N("C1") == 12);
+  CHECK(t.N("E3") == 420 - 18 + 100);
+  t.Set("H1", "4");  // the rate's cell
+  CHECK(evaluated() == static_cast<uint32_t>(n) + 1);
+  CHECK(t.N("C1") == 16);
+  CHECK(t.N("E1") == 9);
+  t.Set("M1", "=2+2");  // the formula FORMULATEXT shows
+  CHECK(t.T("E2") == "=2+2");
+  t.Set("K1", "6");
+  CHECK(evaluated() == 0);
+  full();
+
+  SECTION("a name defined again, deleted and defined once more") {
+    t.Set("H2", "10");
+    REQUIRE(t.d.DefineName(model::NameDef{"Rate", "=Sheet1!$H$2", -1}, &err));
+    CHECK(t.N("C1") == 40);
+    CHECK(t.N("E1") == 21);
+    t.Set("K1", "7");
+    t.Set("K1", "8");
+    CHECK(evaluated() == 0);
+    t.Set("H2", "1");
+    CHECK(t.N("C1") == 4);
+    t.Set("H1", "50");  // the cell the name left
+    CHECK(t.N("C1") == 4);
+    REQUIRE(t.d.DeleteName("Rate", -1));
+    t.d.Recalc();
+    CHECK(t.T("C1") == "#NAME?");
+    CHECK(t.T("E1") == "#NAME?");
+    t.d.Begin("Define");
+    REQUIRE(t.d.DefineName(model::NameDef{"Rate", "=Sheet1!$H$1", -1}, &err));
+    t.d.Commit();
+    CHECK(t.N("C1") == 200);
+    REQUIRE(t.d.Undo());  // the name is gone again
+    t.d.Recalc();
+    CHECK(t.T("C1") == "#NAME?");
+    REQUIRE(t.d.Redo());
+    t.d.Recalc();
+    CHECK(t.N("C1") == 200);
+    full();
+  }
+  SECTION("a sheet's own name before the workbook's") {
+    t.Set("H3", "7");
+    REQUIRE(t.d.DefineName(model::NameDef{"Rate", "=Sheet1!$H$3", static_cast<int32_t>(sh)}, &err));
+    CHECK(t.N("C1") == 28);
+    t.Set("K1", "7");
+    t.Set("H1", "9");  // the workbook's name, which this sheet's formulas don't read now
+    CHECK(t.N("C1") == 28);
+    t.Set("H3", "2");
+    CHECK(t.N("C1") == 8);
+    REQUIRE(t.d.DeleteName("Rate", static_cast<int32_t>(sh)));
+    t.d.Recalc();
+    CHECK(t.N("C1") == 36);
+    full();
+  }
+  SECTION("rows inserted above the named list, and taken back") {
+    t.d.Begin("Insert");
+    t.d.InsertRows(prices, 0, 2);
+    t.d.Commit();
+    t.d.Recalc();
+    CHECK(t.d.wb().names->front().refers_to.find("$A$3:$B$22") != std::string::npos);
+    CHECK(t.N("C1") == 16);
+    t.Set("K1", "7");
+    t.Set("B4", "50", prices);  // S2's price, two rows down
+    CHECK(t.N("C1") == 200);
+    t.Set("B2", "999", prices);  // above the list now
+    CHECK(t.N("C1") == 200);
+    CHECK(evaluated() == 0);
+    REQUIRE(t.d.Undo());  // the rows (the values typed after them made no step of their own here)
+    t.d.Recalc();
+    CHECK(t.d.wb().names->front().refers_to.find("$A$1:$B$20") != std::string::npos);
+    t.Set("B2", "60", prices);  // S2's price again
+    CHECK(t.N("C1") == 240);
+    t.Set("K1", "9");
+    t.Set("K1", "10");
+    CHECK(evaluated() == 0);
+    full();
+  }
+  SECTION("a name of OFFSET or of a relative reference still waits at every calculation") {
+    t.Set("J1", "1");
+    t.Set("J2", "2");
+    REQUIRE(t.d.DefineName(model::NameDef{"Filled", "=OFFSET(Sheet1!$J$1,0,0,COUNTA(Sheet1!$J:$J),1)", -1}, &err));
+    REQUIRE(t.d.DefineName(model::NameDef{"Above", "=Sheet1!A1048576", -1}, &err));  // from a cell: the one above it
+    t.Set("F1", "=SUM(Filled)");
+    t.Set("G5", "=Above*2");
+    t.Set("G4", "21");
+    CHECK(t.N("F1") == 3);
+    CHECK(t.N("G5") == 42);
+    t.Set("K1", "7");
+    t.Set("K1", "8");
+    CHECK(evaluated() == 2);
+    t.Set("J3", "4");
+    CHECK(t.N("F1") == 7);
+    t.Set("G4", "5");
+    CHECK(t.N("G5") == 10);
+    full();
+  }
+  SECTION("a table's name alone follows the table") {
+    for (int r = 1; r <= 4; ++r) {
+      t.Set(cell('P', r).c_str(), r == 1 ? "Qty" : std::to_string(r));
+      t.Set(cell('Q', r).c_str(), r == 1 ? "Px" : std::to_string(r * 10));
+    }
+    const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("P1:Q4"), true, "TableStyleMedium2");
+    REQUIRE(id != 0);
+    const std::string name = t.d.S(sh)->tables->front().name;
+    t.Set("F1", "=SUM(" + name + ")");
+    t.Set("K1", "7");
+    CHECK(t.N("F1") == 2 + 3 + 4 + 20 + 30 + 40);
+    t.Set("K1", "8");
+    CHECK(evaluated() == 0);
+    t.Set("Q3", "300");
+    CHECK(t.N("F1") == 2 + 3 + 4 + 20 + 300 + 40);
+    // a value typed under the table grows it, and the name stands for the new row too
+    t.d.defer_table_growth = true;
+    t.d.Begin("Typing");
+    REQUIRE(t.d.SetInput(sh, 4, 15, "5"));
+    t.d.Commit();
+    t.d.GrowDeferredTables();
+    t.d.defer_table_growth = false;
+    t.d.Recalc();
+    REQUIRE(t.d.S(sh)->tables->front().range == yctest::Doc::Range("P1:Q5"));
+    CHECK(t.N("F1") == 2 + 3 + 4 + 5 + 20 + 300 + 40);
+    CHECK(evaluated() < 5);  // the formula that names the table: the lookups in the named list follow no table
+    t.Set("Q5", "1000");
+    CHECK(t.N("F1") == 2 + 3 + 4 + 5 + 20 + 300 + 40 + 1000);
+    full();
+  }
+}
+
+TEST_CASE("A name read while its cell still waits gives the cell's value, however often that happens") {
+  // a name's formula that meets a waiting cell is left by an exception and calculated again after the cell: the count
+  // of nested names stayed one higher each time, and after 32 of them every name of the workbook gave #REF!
+  yctest::Doc t;
+  t.d.calc_threads = 1;  // one after the other: the formula before the cell it reads
+  std::string err;
+  REQUIRE(t.d.DefineName(model::NameDef{"Rate", "=Sheet1!$A$5", -1}, &err));
+  REQUIRE(t.d.DefineName(model::NameDef{"Twice", "=Rate*2", -1}, &err));
+  t.Set("A6", "1");
+  t.Set("A5", "=A6+1");
+  t.Set("B1", "=Twice+1");  // before A5 in the order the cells are calculated
+  t.Set("B2", "=Rate");
+  for (int i = 0; i < 80; ++i) {
+    t.Set("A6", std::to_string(i));
+    REQUIRE(t.T("B1") == std::to_string((i + 1) * 2 + 1));
+    REQUIRE(t.N("B2") == i + 1);
+  }
+}
+
 TEST_CASE("Direct dependents list an array among the cells' areas in Excel's order (key_diff seed 10001)") {
   // Excel 16, measured by keys 2026-12-15: Ctrl+] over A2:F6 with {=A1:A2*2} in A5:B6 and =B2*C2 down D2:D6 selects
   // A5:B6,D2:D6 (the array first, by its first row; a column of cells by its last); the array came last

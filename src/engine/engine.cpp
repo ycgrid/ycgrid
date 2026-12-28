@@ -216,6 +216,18 @@ void Engine::Sync() {
   fut.wait();
 }
 
+bool Engine::SyncFor(std::chrono::milliseconds limit) {
+  if (OnEngineThread() || !thread_.joinable()) return true;
+  auto prom = std::make_shared<std::promise<void>>();
+  auto fut = prom->get_future();
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    queue_.push_back(Item{[](Document&) {}, false, [prom] { prom->set_value(); }, {}, {}, {}});
+  }
+  cv_.notify_one();
+  return fut.wait_for(limit) == std::future_status::ready;
+}
+
 void Engine::Replace(model::Workbook wb) {
   Post([this, w = std::make_shared<model::Workbook>(std::move(wb))](Document&) mutable {
     // application-level options survive opening another workbook

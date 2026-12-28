@@ -121,6 +121,25 @@ TEST_CASE("Parser: a number too large to hold is refused, not kept as infinity")
   CHECK(t.Eval("1E-999") == "0");
 }
 
+TEST_CASE("Parser: two numbers joined by a colon are rows, or no formula") {
+  // =60.:100 was the range of two constants (#VALUE!) and was written back as =60:100: rows 60 to 100 once the file
+  // was opened again (yc_input_fuzz)
+  using yc::formula::Parse;
+  const yc::core::CellPos at{0, 0};
+  for (const char* text : {"60.:100", "60:100.", "1e3:5", "6E1:7E1", "0:5", "SUM(1.5:3)"}) {
+    INFO(text);
+    CHECK_FALSE(Parse(text, at, nullptr).ok);
+  }
+  const yc::formula::ParseResult rows = Parse("60:100", at, nullptr);
+  REQUIRE(rows.ok);
+  CHECK(rows.root.kind == yc::formula::NK::Ref);
+  CHECK(rows.root.ref.whole_rows);
+  CHECK(Parse("0:5", at, nullptr, false, false, /*stored=*/true).ok);  // what a file kept is read as it is
+  yctest::Doc t;
+  CHECK_FALSE(t.Set("C58", "=60.:100"));
+  CHECK(t.F("C58").empty());
+}
+
 TEST_CASE("Parser: the plus a file kept before a number stays when the file is opened again") {
   // ++1299 typed is =+1299 (Excel 16, measured), and was =1299 after one save and open (yc_input_fuzz): the formula
   // of a file is read as it was kept, not as if it were typed again

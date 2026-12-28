@@ -156,6 +156,14 @@ ImTextureID ImageCache::Get(const std::string& url, ImVec2* size) {
   std::shared_ptr<Entry> e;
   {
     std::lock_guard<std::mutex> lk(mu_);
+    static uint32_t epoch = TextureEpoch();
+    if (TexturesLost(&epoch)) {  // the pictures are fetched again: their bytes weren't kept
+      for (auto& [u, x] : items_) {
+        if (x->tex) ReleaseTexture(x->tex);
+        x->tex = ImTextureID{};
+      }
+      items_.clear();
+    }
     auto& slot = items_[url];
     if (!slot) {
       slot = std::make_shared<Entry>();

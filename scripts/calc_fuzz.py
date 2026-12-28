@@ -2,12 +2,15 @@
 r"""Random edits against a hidden YCGrid, checked against what the answer must be (see
 docs/random-testing.md).
 
-    <YCGrid>\runtime\python\python.exe -E -s scripts\calc_fuzz.py --mode recalc|undo|files [--seed N] [--steps S] [--exe path]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\calc_fuzz.py --mode recalc|undo|files [--names] [--tables] [--seed N] [--steps S] [--exe path]
 
 recalc: Python writes values and formulas (sums, lookups, whole columns and rows, OFFSET, ROW(), dynamic arrays,
         other sheets) and inserts / deletes rows, columns and cells, cuts, copies, clears, copies and deletes sheets.
         After each step the values the engine calculated step by step must equal CalculateFull's: a formula the
-        dependency index missed shows an old value.
+        dependency index missed shows an old value. --names: formulas that read defined names (fixed cells, a
+        constant, a name that reads a name, a sheet's own), and the names defined again and deleted between the steps.
+        --tables: formulas that read tables (structured references, a table's name alone), and tables made, grown by
+        what is written under or beside them, resized, filtered, sorted and removed between the steps.
 undo:   the same kinds of changes made in the UI (typing, Insert / Delete rows and columns, Ctrl+D, Delete, copy and
         cut with paste, sorting); Ctrl+Z must give back exactly the cells before each step, Ctrl+Y the cells after
         it, and the calculated values must equal CalculateFull's. Ends with save / reopen: the same cells.
@@ -57,7 +60,14 @@ class Fuzz:
     def formula(self):
         from yc import excel as X
 
-        r, n = self.rnd, self.rnd.randint(0, 17)
+        r = self.rnd
+        if self.a.names and r.random() < 0.3:  # (asked first: without --names the stream of a seed stays as it was)
+            return r.choice(["=Rate*2", "=SUM(Band)", f"=IFERROR(VLOOKUP({r.randint(1, 50)},Band,2,FALSE),-1)", "=Twice+Fixed",
+                             f"=IFERROR(INDEX(Band,{r.randint(1, 9)},1),0)", "=COUNT(Band)+Rate", "=ROWS(Band)*Fixed",
+                             f"=IF({self.cell()}>20,Rate,Twice)"])
+        if self.a.tables and r.random() < 0.3:
+            return self.table_formula()
+        n = r.randint(0, 17)
         s = f"'{r.choice([w.Name for w in X.Worksheets])}'!" if r.random() < 0.3 else ""
         return [f"={s}{self.cell()}+{self.cell()}", f"=SUM({s}{self.rng()})", f"=AVERAGE({s}{self.rng()})*2",
                 f"=IFERROR(MATCH({r.randint(1, 50)},{s}{self.col()},1),-1)", f"=IFERROR(INDEX({s}{self.col()},{r.randint(1, 30)}),0)",
@@ -150,11 +160,145 @@ class Fuzz:
             ws.Range("A1:H30").Value = [[self.rnd.randint(0, 50) for _ in range(8)] for _ in range(30)]
 
     # ---- recalc: Python changes ----
+    def name_step(self, ws):
+        """--names: a name defined again (fixed cells, a constant, a name that reads a name, a sheet's own) or deleted.
+        A formula that reads cells through a name is calculated when they change, and when what the name stands for does."""
+        from yc import excel as X
+
+        r = self.rnd
+        names, at = X.ActiveWorkbook.Names, f"'{ws.Name}'!"
+        k = r.randint(0, 6)
+        if k == 0:
+            ref = f"${r.choice(COLS)}${r.randint(1, 30)}"
+            names.Add("Rate", f"={at}{ref}")
+            return f"name Rate = {ws.Name}!{ref}"
+        if k in (1, 2):
+            c1, c2 = sorted(r.sample(range(len(COLS)), 2))
+            r1, r2 = sorted(r.sample(range(1, 31), 2))
+            ref = f"${COLS[c1]}${r1}:${COLS[c2]}${r2}"
+            names.Add("Band", f"={at}{ref}")
+            return f"name Band = {ws.Name}!{ref}"
+        if k == 3:
+            names.Add("Twice", "=Rate*2")
+            return "name Twice = Rate*2"
+        if k == 4:
+            v = r.randint(1, 9)
+            names.Add("Fixed", f"={v}")
+            return f"name Fixed = {v}"
+        if k == 5:
+            ref = f"${r.choice(COLS)}${r.randint(1, 30)}"
+            ws.Names.Add("Rate", f"={at}{ref}")
+            return f"name {ws.Name}!Rate = {ws.Name}!{ref}"
+        n = r.choice(["Rate", "Band", "Twice", "Fixed"])
+        names(n).Delete()
+        return f"name {n} deleted"
+
+    def table_formula(self):
+        """--tables: a formula that reads a table: a column of it, all of it, its rows, the formula's own row of it."""
+        from yc import excel as X
+
+        r = self.rnd
+        tables = [lo for ws in X.Worksheets for lo in ws.ListObjects]
+        if not tables:
+            return "=ROW()"
+        lo = r.choice(tables)
+        n, cols = lo.Name, [c.Name for c in lo.ListColumns]
+        a, b = r.choice(cols), r.choice(cols)
+        return r.choice([f"=SUM({n}[{a}])", f"=ROWS({n})", f"=COUNTA({n}[#All])", f"=SUM({n})", f"=IFERROR({n}[@{a}]*2,-1)",
+                         f"=IFERROR(INDEX({n}[{a}],{r.randint(1, 9)}),0)", f"=SUMIFS({n}[{a}],{n}[{b}],\">10\")",
+                         f"=COUNT({n}[[#Data],[{a}]])+COUNTA({n}[#Headers])", f"=IFERROR(MAX({n}[{a}])-MIN({n}[{b}]),0)",
+                         f"=SUBTOTAL(109,{n}[{a}])", f"=SUM({n}[[{a}]:[{b}]])", f"=IFERROR(VLOOKUP({r.randint(1, 50)},{n},2,FALSE),-1)"])
+
+    def table_step(self, ws):
+        """--tables: a table made, grown by what is written under or beside it, resized, given and losing rows, columns
+        and a totals row, filtered, sorted, turned back into a range. A formula that reads it is calculated again when
+        the cells it stands for change, whichever way they came to."""
+        from yc import excel as X
+
+        r = self.rnd
+        los = list(ws.ListObjects)
+        k = r.randint(0, 15)
+        if not los or (k == 0 and len(los) < 2):
+            c1 = r.randint(0, len(COLS) - 3)
+            c2 = min(len(COLS) - 1, c1 + r.randint(1, 3))
+            r1 = r.randint(1, 20)
+            r2 = r1 + r.randint(2, 6)
+            g = f"{COLS[c1]}{r1}:{COLS[c2]}{r2}"
+            ws.Range(f"{COLS[c1]}{r1}:{COLS[c2]}{r1}").Value = [[f"h{r.randint(1, 99)}c{j}" for j in range(c2 - c1 + 1)]]
+            lo = ws.ListObjects.Add(1, ws.Range(g), None, 1)
+            return f"{ws.Name} table {lo.Name} over {g}"
+        lo = r.choice(los)
+        name, rng = lo.Name, lo.Range
+        top, left, rows, cols = rng.Row, rng.Column, rng.Rows.Count, rng.Columns.Count
+        col = lambda j: COLS[j - 1] if j <= len(COLS) else X.Cells(1, j).Address(False, False).rstrip("1")  # noqa: E731
+        under = top + rows
+        if k in (1, 2, 3):
+            c, v = left + r.randint(0, cols - 1), r.randint(-5, 50)
+            ws.Cells(under, c).Value = v
+            return f"{ws.Name} {col(c)}{under} = {v} (under {name})"
+        if k == 4:
+            ws.Range(ws.Cells(under, left), ws.Cells(under, left + cols - 1)).Value = [[r.randint(0, 50) for _ in range(cols)]]
+            return f"{ws.Name} a row written under {name}"
+        if k == 5:
+            at = r.choice([None, r.randint(1, max(1, rows - 1))])
+            lo.ListRows.Add(at) if at else lo.ListRows.Add()
+            return f"{name}.ListRows.Add({at or ''})"
+        if k == 6:
+            i = r.randint(1, max(1, rows - 1))
+            lo.ListRows(i).Delete()
+            return f"{name}.ListRows({i}).Delete()"
+        if k == 7:
+            more = r.randint(-2, 3) or 1
+            last = max(top + 1, top + rows - 1 + more)
+            g = f"{col(left)}{top}:{col(left + cols - 1)}{last}"
+            lo.Resize(ws.Range(g))
+            return f"{name}.Resize({g})"
+        if k == 8:
+            lo.ListColumns.Add()
+            return f"{name}.ListColumns.Add()"
+        if k == 9:
+            on = not lo.ShowTotals
+            lo.ShowTotals = on
+            return f"{name}.ShowTotals = {on}"
+        if k == 10:
+            c, v = left + cols, r.randint(0, 50)
+            row = top + r.randint(1, max(1, rows - 1))
+            ws.Cells(row, c).Value = v
+            return f"{ws.Name} {col(c)}{row} = {v} (beside {name})"
+        if k == 11:
+            if r.random() < 0.5:
+                lo.Unlist()
+                return f"{name}.Unlist()"
+            lo.Delete()
+            return f"{name}.Delete()"
+        if k in (12, 13):
+            c, row = left + r.randint(0, cols - 1), top + r.randint(1, max(1, rows - 1))
+            v = r.randint(-5, 50) if r.random() < 0.7 else self.table_formula()
+            if isinstance(v, str):
+                ws.Cells(row, c).Formula = v
+            else:
+                ws.Cells(row, c).Value = v
+            return f"{ws.Name} {col(c)}{row} = {v} (in {name})"
+        if k == 14:
+            field = r.randint(1, cols)
+            if r.random() < 0.4:
+                rng.AutoFilter(field)
+                return f"{name} filter of column {field} cleared"
+            rng.AutoFilter(field, f">{r.randint(0, 40)}")
+            return f"{name} filtered by column {field}"
+        key = ws.Cells(top, left + r.randint(0, cols - 1))
+        rng.Sort(Key1=key, Order1=r.choice([X.xlAscending, X.xlDescending]), Header=X.xlYes)
+        return f"{name} sorted by {key.Address(False, False)}"
+
     def py_step(self):
         from yc import excel as X
 
         r = self.rnd
         ws = r.choice(list(X.Worksheets))
+        if self.a.names and r.random() < 0.12:
+            return self.name_step(ws)
+        if self.a.tables and r.random() < 0.22:
+            return self.table_step(ws)
         k = r.random()
         if k < 0.25:
             c, v = self.cell(), r.randint(-5, 50)
@@ -455,6 +599,8 @@ def main() -> int:
     ap.add_argument("--mode", choices=["recalc", "undo", "files"], default="recalc")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--steps", type=int, default=300)
+    ap.add_argument("--names", action="store_true", help="recalc: defined names too, defined again and deleted along the way")
+    ap.add_argument("--tables", action="store_true", help="recalc: tables too, grown, resized, filtered, sorted and removed along the way")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     a = ap.parse_args()
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(a.exe)), "python"))

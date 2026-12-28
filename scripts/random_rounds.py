@@ -118,8 +118,9 @@ def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]
             cmd = [DOC_FUZZ, "--keep-case", "--seed", str(seed * 10000), "--cases", "4000", "--out", tempfile.gettempdir()]  # about a minute
             if seed % 4 == 2:  # the Excel copy's round trip too
                 cmd.insert(1, "--xlsx")
-            if seed % 2:  # Paste Special, borders, fonts, hidden lines, Replace, Subtotal, outlines, notes
-                cmd[1:1] = ["--more", "--xlsx"]
+            if seed % 2:  # Paste Special, borders, fonts, hidden lines, Replace, Subtotal, outlines, notes; and each copy
+                # read from the bytes another window gets
+                cmd[1:1] = ["--more", "--xlsx", "--clip"]
             if seed % 8 == 3:  # the --more operations and the calculation settings (1904, precision as displayed, a
                 # sheet's calculation off, an interrupted calculation)
                 cmd = [DOC_FUZZ, "--gaps", "--xlsx", "--keep-case", "--seed", str(seed * 10000), "--cases", "4000", "--out", tempfile.gettempdir()]
@@ -129,6 +130,8 @@ def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]
                     cmd.insert(2, "--more")
         elif tool == "chaos":
             cmd = [DPY, "-E", "-s", S("chaos.py"), "--seed", str(seed), "--lang", lang, "--minutes", "6", "--exe", DEXE]
+            if seed % 3 == 0:  # on a window station of its own: what floats is a real window (one such round at a time)
+                cmd.append("--station")
         elif tool == "basics":
             # sequences seed*100 .. seed*100+59: a round's sequences are seeds of their own, and the next round's don't
             # overlap them (with --seed seed, round s ran s..s+59, so one round in sixty tried a new sequence)
@@ -137,6 +140,8 @@ def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]
             mode = ("recalc", "undo", "files")[seed % 3]
             cmd = [RPY, "-E", "-s", S("calc_fuzz.py"), "--mode", mode, "--seed", str(seed), "--steps", {"recalc": "4000", "undo": "2000", "files": "400"}[mode],
                    "--exe", REXE]
+            if mode == "recalc":  # in turn: plain, with defined names, with tables, with both
+                cmd += [[], ["--names"], ["--tables"], ["--names", "--tables"]][(seed // 3) % 4]
         elif tool == "gaps_fuzz":
             # rounds seed*1000 .. seed*1000+599: the next round's don't overlap them
             cmd = [RPY, "-E", "-s", S("gaps_fuzz.py"), "--exe", REXE, "--seed", str(seed * 1000), "--rounds", "600", "--lang", lang]

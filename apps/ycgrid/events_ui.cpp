@@ -46,7 +46,8 @@ void TrackSheetEvents(AppState& s) {
   const std::vector<Rect>& areas = s.FocusView().sel.areas;
   const bool ready = s.python->HostReady();
   if (!t.init || !ready) {  // nobody listens yet: what is on screen now is where the events start from
-    t = Tracker{true, sheet, win, areas, t.close_answered};
+    t.init = true, t.sheet = sheet, t.win = win;
+    if (t.areas != areas) t.areas = areas;  // (compared first: copied in every frame, 100,000 areas took its time)
     return;
   }
   if (sheet != t.sheet) {

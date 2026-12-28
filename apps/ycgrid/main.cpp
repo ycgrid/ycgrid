@@ -227,7 +227,13 @@ void DestroyDevice() {
   ReleaseRtv();
   if (g_gfx.frame_waitable) ::CloseHandle(g_gfx.frame_waitable);
   if (g_gfx.swap) g_gfx.swap->Release();
-  if (g_gfx.ctx) g_gfx.ctx->Release();
+  // the swap chain's buffers go when the context is flushed, not when it is released: until then the window can't be
+  // given another one, and a texture still held (a picture, until it is next drawn) keeps the device, so never does
+  if (g_gfx.ctx) {
+    g_gfx.ctx->ClearState();
+    g_gfx.ctx->Flush();
+    g_gfx.ctx->Release();
+  }
   if (g_gfx.device) g_gfx.device->Release();
   g_gfx = {};
 }
@@ -261,6 +267,41 @@ bool DecodeImageImpl(const std::string& bytes, std::vector<uint8_t>* px, UINT* w
 }  // namespace
 bool YcDecodeImage(const std::string& bytes, std::vector<uint8_t>* px, UINT* w, UINT* h) { return DecodeImageImpl(bytes, px, w, h); }
 ID3D11Device* YcDevice() { return g_gfx.device; }
+
+uint32_t g_texture_epoch = 1;  // app::TextureEpoch
+bool g_lose_device = false;    // debug.device_lost: the next frame ends as one whose device Windows took away
+bool g_device_gone = false;    // the device went and no new one could be made yet (RenderFrame asks again)
+
+// Windows takes the display device away when its driver is updated or reset, or the adapter goes: Present says so, and
+// from then on every frame draws nothing, so the window stayed as it was (or black) until YCGrid was closed, with the
+// workbook still in it. Everything made with the device is made again with a new one: the swap chain, ImGui's objects
+// and fonts, and, as they are next drawn, the pictures (TextureEpoch)
+bool RecreateDevice(HWND hwnd, bool warp) {
+  // The renderer's end closes every window ImGui made (the floating ones: the next frame makes them again where they
+  // were) and would take the main window's platform data with them, which the Win32 side still uses: kept out of its way
+  {
+    ImGuiViewportP* main = static_cast<ImGuiViewportP*>(ImGui::GetMainViewport());
+    void* const user = main->PlatformUserData;
+    void* const handle = main->PlatformHandle;
+    const bool created = main->PlatformWindowCreated;
+    main->PlatformUserData = main->PlatformHandle = nullptr;
+    main->PlatformWindowCreated = false;
+    ImGui_ImplDX11_Shutdown();
+    main->PlatformUserData = user;
+    main->PlatformHandle = handle;
+    main->PlatformWindowCreated = created;
+  }
+  DestroyDevice();
+  ++g_texture_epoch;
+  g_lose_device = false;
+  if (!CreateDevice(hwnd, warp) && !CreateDevice(hwnd, true)) {  // (no adapter left: Windows' software one)
+    DestroyDevice();
+    g_device_gone = true;
+    return false;
+  }
+  ImGui_ImplDX11_Init(g_gfx.device, g_gfx.ctx);
+  return true;
+}
 
 
 // back buffer -> PNG (only reads back YCGrid's own window)
@@ -380,7 +421,7 @@ bool ReadBackbuffer(RECT crop, std::vector<uint8_t>* rgba, int* out_w, int* out_
 // Copy as Picture: put a region of the back buffer on the clipboard (CF_DIB, 32-bit)
 HWND ClipboardOwner();
 bool CopyBackbufferToClipboard(RECT crop, int* out_w, int* out_h) {
-  if (!app::UserStateSaved()) {  // a hidden instance leaves the user's clipboard alone
+  if (!app::SystemClipboard()) {  // a hidden instance leaves the user's clipboard alone
     if (out_w) *out_w = static_cast<int>(crop.right - crop.left);
     if (out_h) *out_h = static_cast<int>(crop.bottom - crop.top);
     return true;
@@ -436,7 +477,7 @@ bool CopyBackbufferToClipboard(RECT crop, int* out_w, int* out_h) {
   }
   staging->Release();
   if (!h) return false;
-  ok = ::OpenClipboard(ClipboardOwner()) != 0;
+  ok = app::OpenClipboardPatiently(ClipboardOwner());
   if (ok) {
     ::EmptyClipboard();
     ok = ::SetClipboardData(CF_DIB, h) != nullptr;
@@ -736,10 +777,11 @@ render::GridResult DrawSheet(uint32_t id, const ImRect& r, render::TabBarIO* tab
     view.h.first = std::clamp<int64_t>(view.h.first, std::max<int64_t>(a.c0, view.freeze_cols ? view.FrozenColEnd() : 0), a.c1);
   };
   clamp_to_area(false);
-  const std::vector<Rect> areas_before = view.sel.areas;
+  const bool scroll_area = g_app.scroll_areas.count(id) != 0;
+  const std::vector<Rect> areas_before = scroll_area ? view.sel.areas : std::vector<Rect>{};
   const uint32_t act_r_before = view.sel.act_r, act_c_before = view.sel.act_c;
   render::GridResult res = render::DrawGrid(*g_app.snap, *sh, view, g_app.edit, r, opt, tabs);
-  clamp_to_area(view.sel.areas != areas_before || view.sel.act_r != act_r_before || view.sel.act_c != act_c_before);
+  if (scroll_area) clamp_to_area(view.sel.areas != areas_before || view.sel.act_r != act_r_before || view.sel.act_c != act_c_before);
   if (wide_cols && res.act.resize_kind == 1) res.act.resize_px = std::max(0, res.act.resize_px / 2);  // the stored width
   if (res.act.clicked) {
     app::ClearObjectSelection();
@@ -1155,7 +1197,24 @@ void DrawStatusBar(const ImRect& r, double last_frame_ms) {
   std::string stat_text[6];  // the values shown in the menu, as Excel does
   const model::Sheet* sh = g_app.FocusSheet();
   if (sh && g_app.snap) {
-    const auto areas = app::SelAreas(g_app);
+    // the areas as the commands take them, made again when the selection changes and not in every frame (the cells a
+    // filter shows, selected with Alt+;, are 100,000 areas)
+    static struct {
+      uint32_t sheet = 0, win = 0;
+      render::SelectMode mode = render::SelectMode::Cells;
+      uint64_t merges = 0;
+      std::vector<Rect> raw, as_is, areas;
+    } held;
+    const render::Selection& fsel = g_app.FocusView().sel;
+    // (a sheet with merged cells: with every snapshot, the areas take the merged cells they touch)
+    const uint64_t merges = sh->merges->empty() ? 0 : g_app.snap->version;
+    if (held.sheet != g_app.focus_sheet || held.win != g_app.focus_win || held.mode != fsel.mode || held.merges != merges ||
+        held.raw != fsel.areas || held.as_is != fsel.as_is) {
+      held.sheet = g_app.focus_sheet, held.win = g_app.focus_win, held.mode = fsel.mode, held.merges = merges;
+      held.raw = fsel.areas, held.as_is = fsel.as_is;
+      held.areas = app::SelAreas(g_app);
+    }
+    const std::vector<Rect>& areas = held.areas;
     bool multi = areas.size() > 1 || (!areas.empty() && !areas[0].IsCell());
     if (multi) {
       // a new snapshot (live data, a recalculation in slices) with the same cells selected: a selection of 200,000
@@ -1163,7 +1222,7 @@ void DrawStatusBar(const ImRect& r, double last_frame_ms) {
       // took the frame's time)
       const bool same_cells = g_stats.sheet == g_app.focus_sheet && g_stats.areas.size() == areas.size() &&
                               std::equal(areas.begin(), areas.end(), g_stats.areas.begin());
-      const bool big = g_stats.st.count >= 200000;
+      const bool big = g_stats.st.count >= 200000 || g_stats.cost > 0.005;  // (or of very many areas)
       const bool stale = g_stats.version != g_app.snap->version;
       // a gathering that takes longer than its second (millions of filled cells, a debug build) waits four times its own
       // cost: once a second, the frames did nothing else (chaos seed 6089, the UI stuck on B10:J1048576's statistics)
@@ -1622,9 +1681,16 @@ void BuildFrame(double last_frame_ms) {
   if (!g_pending_open.empty()) {
     const std::wstring f = g_pending_open;
     g_pending_open.clear();
-    // a file sent by Explorer or dropped: its own window when this one holds a workbook (like Excel)
-    if (app::WorkbookInUse(g_app)) app::OpenInNewWindow(f);
-    else if (app::ConfirmDiscard(g_app)) app::OpenWorkbook(g_app, f);
+    // a file sent by Explorer or dropped: its own window when this one holds a workbook (like Excel). The workbook this
+    // window holds is here already and the window has come to the front: a double-click on it opened a second window on
+    // the same file, and the one saved last silently took the other's work
+    std::error_code ec;
+    if (!g_app.file_path.empty() && std::filesystem::equivalent(g_app.file_path, f, ec)) {
+    } else if (app::WorkbookInUse(g_app)) {
+      app::OpenInNewWindow(f);
+    } else if (app::ConfirmDiscard(g_app)) {
+      app::OpenWorkbook(g_app, f);
+    }
   }
   if (g_app.python) g_app.python->ProcessUiQueue();
   if (auto cur = g_app.engine->Current(); cur != g_app.snap) {
@@ -2411,11 +2477,14 @@ ImGuiID ScriptViewportAt(ImVec2 pos) {
   return best ? best->ID : 0;
 }
 
-void FeedScript() {
+// step: the frame is shown. A frame that only answers a request (RenderFrame) keeps the script's mouse where it is and
+// takes no step, so a script's steps come at the display's pace whatever is asked of the window meanwhile
+void FeedScript(bool step) {
   if (g_script_mouse_set) {
     if (app::UiScriptBusy()) ImGui::GetIO().AddMousePosEvent(g_script_mouse.x, g_script_mouse.y);
     else g_script_mouse_set = false;
   }
+  if (!step) return;
   ImGuiIO& io = ImGui::GetIO();
   if (g_dbl_frames > 0 && --g_dbl_frames == 0) {
     io.MouseDoubleClickTime = g_dbl_time;
@@ -2592,14 +2661,57 @@ void HeadlessPlatformFrame() {
 }
 
 void RenderFrame() {
-  if (g_rendering || !g_gfx.swap) return;
+  if (g_rendering) return;
+  if (!g_gfx.swap) {
+    // (before the window has its device: nothing to draw with yet.) No device could be made when the last one went: asked
+    // again every second, ImGui being without a renderer meanwhile
+    static double tried = 0.0;
+    if (!g_device_gone || NowMs() - tried < 1000.0) return;
+    tried = NowMs();
+    if (!CreateDevice(g_app.hwnd, g_args.warp) && !CreateDevice(g_app.hwnd, true)) {
+      DestroyDevice();
+      return;
+    }
+    g_device_gone = false;
+    ImGui_ImplDX11_Init(g_gfx.device, g_gfx.ctx);
+  }
   g_rendering = true;
-  if (g_gfx.frame_waitable) ::WaitForSingleObjectEx(g_gfx.frame_waitable, 1000, TRUE);
+  // DXGI says when it takes the next frame. Where nothing composes the window (a desktop nobody sees, a session without
+  // a display), it never does: a second's wait for it before each frame made every request to the window a second long
+  // (ui.state 997 ms against 12). After one such second the wait is a frame's time, until DXGI answers again
+  static DWORD wait_ms = 1000;
+  // What Python asks of the window is answered now, in a frame that isn't shown when the display has no room for one
+  // yet: every request waited for the display's next frame (8 ms at 120 Hz, 17 ms at 60), so a macro's Select,
+  // ActiveCell or Selection each took that long, 80 times an engine request. (A script's steps and a screenshot are
+  // taken in shown frames only, and what ui.input itself asks waits for one: PythonBridge::OnUi's at_shown_frame.)
+  // The display's signal is taken by the frame that is shown for it and by no other: frames shown without it left
+  // their signals to the next ones, and after some requests a script's steps came every 3 ms instead of every 8, so two
+  // clicks of a test were a double-click.
+  static double shown_at = 0.0;
+  bool show = true;
+  if (g_gfx.frame_waitable) {
+    const bool may_skip = g_app.python && g_app.python->UiUrgentEvent() && g_app.shots.empty() && !g_lose_device;
+    const bool asked = may_skip && g_app.python->UiWorkUrgent();
+    const HANDLE waits[2] = {g_gfx.frame_waitable, may_skip ? g_app.python->UiUrgentEvent() : nullptr};
+    DWORD got = WAIT_IO_COMPLETION;
+    while (got == WAIT_IO_COMPLETION) got = ::WaitForMultipleObjectsEx(may_skip ? 2 : 1, waits, FALSE, asked ? 0 : wait_ms, TRUE);
+    if (got == WAIT_OBJECT_0) {
+      wait_ms = 1000;
+    } else if (asked || got == WAIT_OBJECT_0 + 1) {
+      // (a display that gives no signals has none to keep for the shown frame: one is shown every 20 ms where a wait
+      // for it has run out, and 100 ms after the last one where requests have left no time for such a wait, so a
+      // script's steps and the window go on)
+      show = NowMs() - shown_at >= (wait_ms == 15 ? 20.0 : 100.0);
+    } else {
+      wait_ms = 15;
+    }
+  }
   if (g_gfx.resize_w && g_gfx.resize_h) {
     ReleaseRtv();
-    g_gfx.swap->ResizeBuffers(0, g_gfx.resize_w, g_gfx.resize_h, DXGI_FORMAT_UNKNOWN, g_gfx.swap_flags);
+    const HRESULT resized = g_gfx.swap->ResizeBuffers(0, g_gfx.resize_w, g_gfx.resize_h, DXGI_FORMAT_UNKNOWN, g_gfx.swap_flags);
     g_gfx.resize_w = g_gfx.resize_h = 0;
     CreateRtv();
+    if (resized == DXGI_ERROR_DEVICE_REMOVED || resized == DXGI_ERROR_DEVICE_RESET) g_lose_device = true;
   }
   const double t0 = NowMs();
   static double last_ms = 0.0;
@@ -2621,7 +2733,7 @@ void RenderFrame() {
       if (void* h = render::NativeCursor(want)) ::SetCursor(static_cast<HCURSOR>(h));
     }
   }
-  if (!g_script.empty()) FeedScript();
+  if (!g_script.empty()) FeedScript(show);
   if (g_script_mouse_set) ImGui::GetIO().AddMouseViewportEvent(ScriptViewportAt(g_script_mouse));
   // in a dialog, Tab goes through every control and Space ticks a check box, as in Excel (Enter stays the default
   // button); in a drop-down of the ribbon the arrows move and Enter picks (Alt, H, N, Down, Enter); elsewhere the keys
@@ -2754,6 +2866,17 @@ void RenderFrame() {
     }
   }
   ImGui::Render();
+  if (!show) {
+    // the frame answered what was asked; the next one draws what it made of the window
+    ui::RequestRedrawIn(0.0);
+    last_ms = NowMs() - t0;
+    g_app.frame_ms.push_back(last_ms);
+    if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) ImGui::UpdatePlatformWindows();
+    ++g_frame_count;
+    ++g_app.frames_presented;
+    g_rendering = false;
+    return;
+  }
   const float clear[4] = {1, 1, 1, 1};
   g_gfx.ctx->OMSetRenderTargets(1, &g_gfx.rtv, nullptr);
   g_gfx.ctx->ClearRenderTargetView(g_gfx.rtv, clear);
@@ -2768,7 +2891,13 @@ void RenderFrame() {
     ImGui::UpdatePlatformWindows();
     ImGui::RenderPlatformWindowsDefault();
   }
-  g_gfx.swap->Present(g_app.vsync && g_app.perf_hz <= 0 ? 1 : 0, 0);
+  const HRESULT presented = g_gfx.swap->Present(g_app.vsync && g_app.perf_hz <= 0 ? 1 : 0, 0);
+  shown_at = NowMs();
+  if (presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET || g_lose_device) {
+    // the frame went nowhere: the next one is drawn with a new device
+    if (!RecreateDevice(g_app.hwnd, g_args.warp)) app::ReportError("YCGrid", TR("Display"), TR("The display device was lost and couldn't be made again. Save your work."));
+    ui::RequestRedrawIn(0.0);
+  }
   ++g_frame_count;
   ++g_app.frames_presented;
   if (g_app.pending_input_ns) {
@@ -2835,6 +2964,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       ::SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
       return 0;
     }
+    case WM_QUERYENDSESSION:  // (the answer stays yes: the copy is what keeps the work, and the next start offers it)
+      app::AutoRecoverNow(g_app);
+      return TRUE;
+    case WM_POWERBROADCAST:
+      if (wparam == PBT_APMSUSPEND) app::AutoRecoverNow(g_app);  // a battery that runs out asleep ends YCGrid as a power cut does
+      return TRUE;
     case WM_ENTERSIZEMOVE:
       g_in_sizemove = true;
       ::SetTimer(hwnd, 1, 16, nullptr);
@@ -2881,11 +3016,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       ::DestroyWindow(hwnd);
       return 0;
-    case WM_RENDERFORMAT:  // a program pastes the cells this window copied: write their text now
-      if (wparam == CF_UNICODETEXT) app::RenderClipboardText(g_app, false);
+    case WM_RENDERFORMAT:  // a program pastes the cells this window copied: write what it asks for now
+      if (wparam != 0) app::RenderClipboard(g_app, static_cast<unsigned>(wparam));
       return 0;
     case WM_RENDERALLFORMATS:
-      app::RenderClipboardText(g_app, true);
+      app::RenderClipboard(g_app, 0);
       return 0;
     case WM_DESTROYCLIPBOARD:
       app::ClipboardReleased();
@@ -3137,6 +3272,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   }
   g_app.file_path = file;
   g_app.app_dir = file.empty() ? app::shell::ExeDir() : app::shell::ParentDir(file);
+  // a person opens a workbook that another window holds (opened there from File > Open, so the folder's own YCGrid, asked
+  // next, doesn't know of it): that window comes to the front, as OpenInNewWindow has it for a window's own File > Open
+  if (g_args.frames == 0 && !g_args.new_window && !g_args.hidden && !file.empty() && app::ActivateWindowWithFile(file)) return 0;
   if (g_args.frames == 0 && !g_args.new_window && !g_args.hidden && app::shell::ForwardToRunningInstance(g_app.app_dir, file)) return 0;
 
   ImGui_ImplWin32_EnableDpiAwareness();
@@ -3248,7 +3386,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   ImGui::GetCurrentContext()->ConfigNavWindowingKeyPrev = 0;
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_ViewportsEnable;
   // --hidden: every window stays inside the main window (no separate OS windows), so screenshots show everything
-  if (g_args.hidden) io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
+  // a hidden instance draws all in its one window: a window pulled out of it would be a window on the person's desk. On
+  // a desk nobody sees it is a window of its own, as a person's is (scripts/window_day.py)
+  if (g_args.hidden && !app::OnOwnStation()) io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
   if (g_args.hidden) {
     // text boxes and Copy buttons share the hidden instance's own clipboard (the user's stays as it was)
     ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
@@ -3420,11 +3560,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (quit) break;
     if (got) frames_left = std::max(frames_left, 3);
     if (::IsIconic(hwnd)) {
-      // minimised: a frame every 250 ms keeps the UI queue moving (OnUi from scripts used to time out after 30 s)
+      // minimised: nobody sees it, so a frame every 250 ms does for what the window does by itself. What a script asks of
+      // the window is done at once (a request, a ui.input step, a screenshot): each waited for that frame, or for the
+      // next message after it, so beside a minimised YCGrid ui.state took 800 ms against 18, a Select a second, and a
+      // script that uses the window ran fifty times slower
       static double last_iconic_frame = 0.0;
+      const bool asked = (g_app.python && g_app.python->UiWorkWaiting()) || !g_app.shots.empty() || (!g_script.empty() && app::UiScriptBusy());
+      const double since = NowMs() - last_iconic_frame;
       frames_left = 0;
+      if (!asked && since < 250.0) {
+        deadline = ImGui::GetTime() + (250.0 - since) / 1000.0;  // (the loop wakes for that frame by itself)
+        continue;
+      }
       deadline = -1.0;
-      if (NowMs() - last_iconic_frame < 250.0) continue;
       last_iconic_frame = NowMs();
     }
     RenderFrame();
@@ -3539,6 +3687,9 @@ ImTextureID TextureFromImage(const std::string& bytes, int* w, int* h) {
 void ReleaseTexture(ImTextureID t) {
   if (auto* srv = reinterpret_cast<ID3D11ShaderResourceView*>(static_cast<uintptr_t>(t))) srv->Release();
 }
+
+uint32_t TextureEpoch() { return g_texture_epoch; }
+void LoseDeviceForTest() { g_lose_device = true; }
 }  // namespace yc::app
 
 // this frame's Escape closed a menu or flyout (objects_ui.cpp keeps the selected object then)

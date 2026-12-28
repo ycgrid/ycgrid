@@ -76,6 +76,9 @@ class PythonBridge final : public engine::ExternalProvider {
   // the main loop has ended: requests waiting for the UI thread (and new ones) fail at once instead of timing out, so
   // closing YCGrid while Python is busy drawing doesn't wait 30 s per waiting thread
   void CloseUi();
+  bool UiWorkWaiting();  // a request waits for the window's thread (the next frame does it)
+  bool UiWorkUrgent();   // one of them doesn't wait for a frame that is shown (OnUi's at_shown_frame)
+  HANDLE UiUrgentEvent() const { return ui_urgent_event_; }  // set while one does: a frame's wait for the display ends for it
 
   // UI -> host
   // Excel's events (events_ui.cpp fires them): name is the sheet module's ("Worksheet_Calculate"; the host also runs
@@ -284,7 +287,9 @@ class PythonBridge final : public engine::ExternalProvider {
   io::MV RunJob(io::MV params, int timeout_ms, bool auto_dialogs, std::string* err);
   // run on the UI thread and wait for the result
   // sync: publish what is queued for the engine first (the UI sees this connection's writes); false for ui.ping
-  io::MV OnUi(std::function<io::MV(AppState&)> fn, bool sync = true);
+  // at_shown_frame: answered in the next frame the window shows, not in one made at once for it (ui.input: a script's
+  // requests keep the display's pace, which what follows one another's clicks in tests counts on)
+  io::MV OnUi(std::function<io::MV(AppState&)> fn, bool sync = true, bool at_shown_frame = false);
   void Log(std::string text, int kind, bool report = true);  // report: an error (kind 1) also goes to the Error Log
   struct Feed {
     std::string name;
@@ -337,6 +342,8 @@ class PythonBridge final : public engine::ExternalProvider {
 
   std::mutex ui_mu_;
   std::deque<std::function<void(AppState&)>> ui_queue_;
+  int ui_urgent_ = 0;  // those of ui_queue_ that don't wait for a shown frame (under ui_mu_)
+  HANDLE ui_urgent_event_ = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);  // set while ui_urgent_ > 0 (under ui_mu_)
   std::atomic<bool> ui_closed_{false};
   void WaitUi(std::future<io::MV>& fut, int timeout_s);
   bool HostStopping() const;  // this is the host's reader thread and StopHost is waiting for it

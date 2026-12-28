@@ -494,8 +494,11 @@ bool ResolveRangeText(const model::Workbook& wb, uint32_t default_sheet, std::st
   const model::Sheet* s = wb.SheetById(sid);
   if (!s) return false;
   // entire column / row: limit to the used range
-  if (r.r1 >= s->row_limit - 1 || r.r1 >= core::kMaxRows - 1) r.r1 = s->has_used ? std::max(r.r0, std::min(r.r1, s->used.r1)) : r.r0;
-  if (r.c1 >= core::kMaxCols - 1) r.c1 = s->has_used ? std::max(r.c0, std::min(r.c1, s->used.c1)) : r.c0;
+  if (r.r1 >= s->row_limit - 1 || r.r1 >= core::kMaxRows - 1 || r.c1 >= core::kMaxCols - 1) {
+    const Rect cut = engine::CutToUsed(*s, r);
+    if (r.r1 >= s->row_limit - 1 || r.r1 >= core::kMaxRows - 1) r.r1 = cut.r1;
+    if (r.c1 >= core::kMaxCols - 1) r.c1 = cut.c1;
+  }
   *sheet = sid;
   *rect = r;
   return true;
@@ -3938,8 +3941,19 @@ const ShapeObj* FindShape(const model::Sheet& sh, uint32_t id) {
 
 ImU32 Argb(uint32_t c) { return IM_COL32((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, (c >> 24) ? (c >> 24) & 0xFF : 255); }
 
+// the pictures' textures are of the display device that is there now
+void KeepTexturesFresh(UiState& u) {
+  static uint32_t epoch = TextureEpoch();
+  if (!TexturesLost(&epoch)) return;
+  for (auto& [id, t] : u.textures) {
+    if (t.tex) ReleaseTexture(t.tex);
+    t.tex = ImTextureID{};
+  }
+}
+
 ImTextureID TextureOf(const ShapeObj& sh) {
   UiState& u = U();
+  KeepTexturesFresh(u);
   const size_t h = std::hash<std::string>{}(sh.image);
   auto& t = u.textures[sh.id];
   if (t.hash != h || !t.tex) {
@@ -4782,6 +4796,7 @@ void SetControlValueUi(AppState& s, uint32_t sheet, const Control& c, const std:
 
 ImTextureID ControlTexture(const Control& c) {
   UiState& u = U();
+  KeepTexturesFresh(u);
   const size_t h = std::hash<std::string>{}(c.picture);
   auto& t = u.textures[c.id];
   if (t.hash != h || !t.tex) {
@@ -7083,7 +7098,9 @@ bool ChartBlock(const model::Sheet& sh, std::vector<Rect>* areas_io, std::vector
   // too (Excel 16, measured 2026-12-03 on new sheets: H, 1 / a, 2 / blank, blank is two series of three points)
   for (Rect& r : areas) {
     if (sh.has_used && r.r0 == 0 && r.r1 >= sh.row_limit - 1) r.r1 = std::min(r.r1, sh.used.r1);
-    if (sh.has_used && r.c0 == 0 && r.c1 >= sh.col_limit - 1) r.c1 = std::min(r.c1, sh.used.c1);
+    // (whole rows end where their own cells do: a cell typed far to the right and cleared leaves the used range 16,384
+    // columns wide, and 200 rows were then 200 series of 16,384 points each, 2 GB as a surface)
+    if (sh.has_used && r.c0 == 0 && r.c1 >= sh.col_limit - 1) r.c1 = std::min(r.c1, engine::CutToUsed(sh, r).c1);
   }
   areas.erase(std::remove_if(areas.begin(), areas.end(), [](const Rect& r) { return r.r1 < r.r0 || r.c1 < r.c0; }), areas.end());
   if (areas.empty()) return false;

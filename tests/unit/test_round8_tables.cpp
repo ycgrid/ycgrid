@@ -13,6 +13,7 @@
 
 #include "engine/navigate.h"
 #include "io/content_dump.h"
+#include "io/ycg.h"
 
 #include <algorithm>
 #include <string>
@@ -445,6 +446,101 @@ TEST_CASE("Round8 tables: structured references read back as Excel writes them")
   CHECK(t.N("D2") == 7);
   t.Set("F2", "=Table1[@Qty]");  // outside it keeps it
   CHECK(t.F("F2") == "=Table1[@Qty]");
+}
+
+TEST_CASE("Table columns inserted together are the columns inserted one by one", "[table]") {
+  // a column at a time each moved the cells to its right and wrote every formula of the sheet for its new place: seven
+  // columns of a 300,000-row table took 3 s
+  for (const int64_t pos : {int64_t{0}, int64_t{1}, int64_t{2}, int64_t{-1}}) {
+    for (const uint32_t count : {2u, 3u, 5u}) {
+      for (const bool totals : {false, true}) {
+        const auto make = [&](yctest::Doc& t) {
+          const uint32_t id = SalesTable(t);
+          t.Set("D2", "=[@Qty]*[@Price]");                       // a calculated column
+          t.Set("G1", "=SUM(Table1[Price])");                     // formulas beside it that read it
+          t.Set("G2", "=C3*2");
+          t.Set("H5", "beside");
+          t.Set("A7", "under");
+          yc::model::CfRule rule;
+          rule.type = yc::model::CfType::Expression;
+          rule.ranges = {Rect{1, 0, 3, 3}};
+          rule.formula1 = "$B2>1";
+          t.d.SetCondFormats(t.sheet(), {rule});
+          yc::model::DvRule list;
+          list.type = yc::model::DvType::List;
+          list.formula1 = "1,2,3";
+          t.d.SetValidation(t.sheet(), Rect{1, 1, 3, 1}, list);
+          if (totals) t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; });
+          t.d.Recalc();
+          return id;
+        };
+        yctest::Doc one, all;
+        const uint32_t id1 = make(one), id2 = make(all);
+        one.d.Begin("columns");
+        for (uint32_t k = 0; k < count; ++k) REQUIRE(one.d.TableInsertColumn(one.sheet(), id1, pos < 0 ? pos : pos + static_cast<int64_t>(k)));
+        one.d.Commit();
+        one.d.Recalc();
+        all.d.Begin("columns");
+        const Rect was = TableOf(all, id2).range;
+        const bool made = all.d.TableInsertColumns(all.sheet(), id2, pos, count);
+        const Rect now = TableOf(all, id2).range;
+        INFO("the table was " << was.r0 << "," << was.c0 << ":" << was.r1 << "," << was.c1 << " and is " << now.r0 << "," << now.c0 << ":" << now.r1 << "," << now.c1);
+        REQUIRE(made);
+        all.d.Commit();
+        all.d.Recalc();
+        INFO("position " << pos << ", " << count << " columns" << (totals ? ", a totals row" : ""));
+        CHECK(yc::io::ContentDump(all.d.wb()) == yc::io::ContentDump(one.d.wb()));
+        REQUIRE(all.d.Undo());
+        yctest::Doc fresh;
+        make(fresh);
+        CHECK(yc::io::ContentDump(all.d.wb()) == yc::io::ContentDump(fresh.d.wb()));
+      }
+    }
+  }
+}
+
+TEST_CASE("A name with nothing in its brackets is the name alone, as it is written back", "[table][formula]") {
+  // Table1[] is written back as Table1 (Excel 16, measured 2026-12-27), so it is read as Table1: whatever the name is
+  // (a table, a defined name, a cell, nothing at all), the workbook calculates what its file gives back
+  yctest::Doc t;
+  SalesTable(t);
+  const std::string sheet = t.d.wb().sheets[0]->name;
+  std::string err;
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"rate", "=5", -1}, &err));
+  const struct {
+    const char* cell;
+    std::string typed, kept, shown;
+  } cases[] = {
+      {"E1", "=ROWS(Table1[])", "=ROWS(Table1)", "3"},
+      {"E2", "=SUM(Table1[ ])", "=SUM(Table1[[ ]])", "#REF!"},  // (a column named with a space)
+      {"E3", "=SUM(" + sheet + "!Table1[])", "=SUM(" + sheet + "!Table1)", "66"},
+      {"E4", "=rate[]+1", "=rate+1", "6"},
+      {"E5", "=B2[]", "=B2", "1"},
+      {"E6", "=+Nothing[]", "=+Nothing", "#NAME?"},
+      {"E7", "=ROWS(Nothing[Qty])", "=ROWS(Nothing[Qty])", "#REF!"},  // (a reference into a table, as it was)
+      {"E8", "=ROWS(INDIRECT(\"Table1[]\"))", "=ROWS(INDIRECT(\"Table1[]\"))", "3"},
+  };
+  // inner brackets with no column in them are refused, as Excel 16 refuses them (they were written back as Table1)
+  for (const char* typed : {"=SUM(Table1[[]])", "=SUM(Table1[[]:[Qty]])", "=SUM(Table1[[Qty]:[]])", "=SUM(Table1[[#Data],[]])"}) {
+    INFO(typed);
+    CHECK_FALSE(t.Set("F1", typed));
+  }
+  for (const auto& c : cases) {
+    INFO(c.typed);
+    t.Set(c.cell, c.typed);
+    CHECK(t.F(c.cell) == c.kept);
+    CHECK(t.T(c.cell) == c.shown);
+  }
+  auto r = yc::io::LoadYcgFromBytes(yc::io::SaveYcgToBytes(t.d.wb(), {}));
+  REQUIRE(r.ok);
+  yc::engine::Document again(std::move(r.wb));
+  again.RecalcAll();
+  for (const auto& c : cases) {
+    INFO(c.typed);
+    const auto p = yctest::Doc::P(c.cell);
+    CHECK(again.GetInputText(again.wb().sheets[0]->id, p.row, p.col) == c.kept);
+    CHECK(yc::engine::DisplayTextOf(again.GetValue(again.wb().sheets[0]->id, p.row, p.col), "General") == c.shown);
+  }
 }
 
 TEST_CASE("A table column deleted any way leaves #REF! where formulas pointed at it (Excel 16, measured)") {
@@ -1688,6 +1784,209 @@ TEST_CASE("A formula of a table reference takes the format of the cell it names,
   t.d.ModifyStyle(sh, Rect::Cell(1, 1), [&](yc::model::Style& s) { s.numfmt = t.d.wb_mut().styles.mut().InternString("0.00%"); });
   CHECK(t.d.InferredFormat(sh, 1, 5, "Table1[@Qty]") == "0.00%");
   CHECK(t.d.InferredFormat(sh, 1, 5, "B2") == "0.00%");
+}
+
+TEST_CASE("A table that moves or appears beside a formula of its own row gives the formula its row") {
+  // Table1[@Qty] beside the rows under a table names no cells, and the dependency index holds nothing for it: cells
+  // inserted above the table moved it down beside such formulas, and they kept their error (Document::ReadTablesAgain)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t other = t.d.AddSheet("Other");
+  const char* heads[] = {"Name", "Qty", "Px"};
+  for (int c = 0; c < 3; ++c) t.Set((std::string(1, static_cast<char>('B' + c)) + "2").c_str(), heads[c]);
+  for (int r = 3; r <= 6; ++r) {
+    t.Set(("B" + std::to_string(r)).c_str(), "n" + std::to_string(r));
+    t.Set(("C" + std::to_string(r)).c_str(), std::to_string(r * 10));
+    t.Set(("D" + std::to_string(r)).c_str(), std::to_string(r));
+  }
+  const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("B2:D6"), true, "TableStyleMedium2");
+  REQUIRE(id != 0);
+  const std::string name = t.d.S(sh)->tables->front().name;
+  // beside the table's rows and under them
+  for (int r = 3; r <= 10; ++r) REQUIRE(t.Set(("G" + std::to_string(r)).c_str(), "=IFERROR(" + name + "[@Qty]*2,-1)"));
+  REQUIRE(t.Set("H1", "=IFERROR(SUM(Later[Qty]),-5)"));  // a table that isn't there yet
+  t.d.Recalc();
+  const auto shown = [&] {
+    std::string out;
+    for (int r = 3; r <= 10; ++r) out += t.T(("G" + std::to_string(r)).c_str()) + " ";
+    return out + "| " + t.T("H1");
+  };
+  const auto full = [&] {  // what a calculation of everything shows
+    const std::string now = shown();
+    t.d.RebuildAll(true);
+    t.d.Recalc();
+    CHECK(shown() == now);
+  };
+  CHECK(shown() == "60 80 100 120 -1 -1 -1 -1 | -5");
+
+  // cells inserted above the table, in its columns: it moves three rows down, the formulas beside it stay
+  t.d.Begin("Insert");
+  t.d.InsertCells(sh, yctest::Doc::Range("B1:D3"), true);
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.d.S(sh)->tables->front().range == yctest::Doc::Range("B5:D9"));
+  CHECK(shown() == "-1 -1 -1 60 80 100 120 -1 | -5");
+  full();
+  // and deleted again: it moves back up
+  t.d.Begin("Delete");
+  t.d.DeleteCells(sh, yctest::Doc::Range("B1:D3"), true);
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.d.S(sh)->tables->front().range == yctest::Doc::Range("B2:D6"));
+  CHECK(shown() == "60 80 100 120 -1 -1 -1 -1 | -5");
+  full();
+  // whole rows inserted above it: the formulas beside it move with it
+  t.d.Begin("Rows");
+  t.d.InsertRows(sh, 0, 2);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.T("G5") == "60");
+  CHECK(t.T("G9") == "-1");
+  full();
+  t.d.Begin("Rows");
+  t.d.DeleteRows(sh, 0, 2);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(shown() == "60 80 100 120 -1 -1 -1 -1 | -5");
+  // a row added inside it: its last row is a row further down, beside a formula that was under it
+  t.d.Begin("Row");
+  REQUIRE(t.d.TableInsertRow(sh, id, 1));
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.d.S(sh)->tables->front().range == yctest::Doc::Range("B2:D7"));
+  CHECK(shown() == "60 0 80 100 120 -1 -1 -1 | -5");
+  full();
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(shown() == "60 80 100 120 -1 -1 -1 -1 | -5");
+  // the same with formulas that move with the row (one in the table, one under it in its columns): every formula of
+  // the sheet is registered again then, and the one beside the new last row with them
+  t.Set("D5", "=C5*2");
+  t.Set("C12", "=SUM(C3:C6)");
+  t.d.Begin("Row");
+  REQUIRE(t.d.TableInsertRow(sh, id, 1));
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.d.S(sh)->tables->front().range == yctest::Doc::Range("B2:D7"));
+  CHECK(shown() == "60 0 80 100 120 -1 -1 -1 | -5");
+  full();
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(shown() == "60 80 100 120 -1 -1 -1 -1 | -5");
+  // the table resized over more rows, and a table of the name a formula was waiting for
+  t.d.Begin("Resize");
+  REQUIRE(t.d.ResizeTable(sh, id, yctest::Doc::Range("B2:D8")));
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(shown() == "60 80 100 120 0 0 -1 -1 | -5");
+  full();
+  t.Set("J1", "Qty", other);
+  t.Set("J2", "7", other);
+  t.Set("J3", "8", other);
+  const uint32_t later = t.d.AddTable(other, yctest::Doc::Range("J1:J3"), true, "TableStyleMedium2");
+  REQUIRE(later != 0);
+  std::string err;
+  REQUIRE(t.d.RenameTable(other, later, "Later", &err));
+  t.d.Recalc();
+  CHECK(t.T("H1") == "15");
+  full();
+}
+
+TEST_CASE("A table grown by rows under it gives what reads it the values a calculation of everything gives") {
+  // ReadGrownTable: only the formulas whose structured references the growth changes are registered again and wait
+  for (const int how : {0, 1, 2, 3}) {  // a value typed under it, two rows by Resize, a row added at its end, typed twice
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const uint32_t other = t.d.AddSheet("Other");
+    const char* heads[] = {"Name", "Qty", "Px", "Amount"};
+    for (int c = 0; c < 4; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + "1").c_str(), heads[c]);
+    for (int r = 2; r <= 6; ++r) {
+      t.Set(("A" + std::to_string(r)).c_str(), "n" + std::to_string(r));
+      t.Set(("B" + std::to_string(r)).c_str(), std::to_string(r));
+      t.Set(("C" + std::to_string(r)).c_str(), std::to_string(r * 1.5));
+    }
+    const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("A1:D6"), true, "TableStyleMedium2");
+    REQUIRE(id != 0);
+    const std::string name = t.d.S(sh)->tables->front().name;
+    for (int r = 2; r <= 6; ++r) t.Set(("D" + std::to_string(r)).c_str(), "=[@Qty]*[@Px]");
+    const std::vector<std::pair<std::string, std::string>> beside = {
+        {"F1", "=SUM(" + name + "[Qty])"},           // a column of it
+        {"F2", "=ROWS(" + name + ")"},               // the table
+        {"F3", "=SUM(B2:B6)"},                       // its column's rows by their cells: the range grows with it
+        {"F4", "=COUNTA(" + name + "[#All])"},
+        {"F5", "=SUM(" + name + "[[Qty]:[Px]])"},
+        {"F6", "=B6*2"},
+        {"F7", "=" + name + "[@Qty]*2"},             // its own row of the table: outside it until the table grows
+        {"F8", "=" + name + "[@Qty]*2"},
+        {"F9", "=" + name + "[@Qty]*2"},
+        {"G1", "=F1*2"},                             // what reads a reader
+        {"G2", "=SUM(D:D)"},
+        {"G3", "=SUM(" + name + "[Amount])+F7"},
+    };
+    for (const auto& [cell, f] : beside) REQUIRE(t.Set(cell.c_str(), f));
+    REQUIRE(t.Set("A1", "=SUM(" + name + "[Qty])", other));
+    REQUIRE(t.Set("A2", "=Sheet1!F1+1", other));
+    REQUIRE(t.Set("A7", "=" + name + "[@Px]", other));  // (the row of the table, from another sheet)
+    REQUIRE(t.Set("A8", "=COUNT(" + name + "[Px])", other));
+    t.d.Recalc();
+    CHECK(t.N("F1") == 20);
+    CHECK(t.T("F7") == "#VALUE!");
+    auto type = [&](const char* cell, const char* text) {
+      t.d.defer_table_growth = true;
+      t.d.Begin("Typing");
+      const Rect r = yctest::Doc::Range(cell);
+      REQUIRE(t.d.SetInput(sh, r.r0, r.c0, text));
+      t.d.Commit();
+      t.d.GrowDeferredTables();
+      t.d.defer_table_growth = false;
+      t.d.Recalc();
+    };
+    const auto shown = [&] {
+      std::string out;
+      for (const auto& [cell, f] : beside) out += cell + "=" + t.T(cell.c_str()) + " ";
+      for (int r = 2; r <= 9; ++r) out += "D" + std::to_string(r) + "=" + t.T(("D" + std::to_string(r)).c_str()) + " ";
+      for (const char* cell : {"A1", "A2", "A7", "A8"}) out += std::string("o") + cell + "=" + t.T(cell, other) + " ";
+      return out;
+    };
+    uint32_t last = 6;
+    if (how == 0 || how == 3) {
+      type("B7", "70");
+      last = 7;
+      if (how == 3) {
+        type("C8", "2.5");
+        last = 8;
+      }
+    } else if (how == 1) {
+      t.d.Begin("Resize");
+      REQUIRE(t.d.ResizeTable(sh, id, yctest::Doc::Range("A1:D8")));
+      t.d.Commit();
+      t.d.Recalc();
+      last = 8;
+    } else {
+      t.d.Begin("Add");
+      REQUIRE(t.d.TableInsertRow(sh, id, -1));
+      t.d.Commit();
+      t.d.Recalc();
+      last = 7;
+    }
+    INFO("how " << how);
+    REQUIRE(t.d.S(sh)->tables->front().range == Rect{0, 0, last - 1, 3});
+    const std::string got = shown();
+    if (how == 0) {
+      CHECK(t.N("F1") == 90);
+      CHECK(t.N("F2") == 6);
+      CHECK(t.F("F3") == "=SUM(B2:B7)");
+      CHECK(t.N("F7") == 140);
+      CHECK(t.T("F8") == "#VALUE!");
+      CHECK(t.N("G1") == 180);
+      CHECK(t.N("A1", other) == 90);
+      CHECK(t.N("A2", other) == 91);
+      CHECK(t.F("D7") == "=[@Qty]*[@Px]");
+    }
+    t.d.RebuildAll(true);
+    t.d.Recalc();
+    CHECK(got == shown());
+  }
 }
 
 TEST_CASE("A formula typed under a table whose data rows were all deleted is its first data row (key_diff seed 18101)") {

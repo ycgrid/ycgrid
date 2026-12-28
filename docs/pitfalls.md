@@ -17,9 +17,18 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   (`BlockReason::TooLarge`) before the first change. An operation that copies, clears and writes back must know that
   the copy worked: `Copy` returns nothing past `kMaxCopyCells`.
 - `Sheet::used` is a grow-only estimate, a bound for a walk; what a person sees comes from `UsedArea`. A write grows it
-  by the cells written, never by the rectangle asked for.
+  by the cells written, never by the rectangle asked for. It keeps what Excel's last cell keeps (Ctrl+End, a filter's
+  list read it): work on whole rows or columns cuts them with `CutToUsed`, or a cell typed in XFD3 and cleared leaves
+  every row 16,384 cells wide.
+- A limit on an operation's size counts the cells it writes, not the cells it copies (`AutoFill`: one row copied, 17
+  billion cells written). A command over many selected lines makes one call for a run of them, not one a line: each
+  structural call moves the cells under it and builds again what reads the sheet (`TableInsertRows`).
+- A list people keep has a conditional format, a validation rule and a filter at once. What makes way in a rule's
+  ranges does it for all its areas in one pass (`ClearAreas`, `RunsRules`), and asks many ranges through `AreaLookup`.
 - What runs every frame stays linear and small: draw only what is on screen, keep statistics across snapshots
-  (`KeepStatsFrom`), thin a chart to its pixels (`LinePixels`, `PointPixels`), drop collinear points of a filled polygon.
+  (`KeepStatsFrom`), thin a chart to its pixels (`LinePixels`, `PointPixels`), drop collinear points of a filled polygon
+  (one whose points all lie on a line is its two ends: ImGui looks through it for a triangle without end). A lambda
+  that takes all by value and names the view holds a copy of it, its selection's areas too.
 - A change on one sheet rebuilds that sheet's dependencies (`RebuildForSheet`), not the workbook's (`RebuildAll`); a
   change that writes no value (hiding, a width) goes through `MarkRowsColsChanged`, never `MarkChanged`.
 - Dropping large state (undo entries, snapshots) goes to a release thread (`release_later`, `ReleaseLater`). Undo is
@@ -41,6 +50,15 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - A `std::thread` member is assigned and joined by one thread only; a thread's id is set before it starts working.
 - A click action or an `on_click` handler in Python runs beside live loops: one lock around what both change.
 - `formula::NeedCell` isn't a `std::exception`: code that evaluates outside the calculation loop catches it by name.
+- An evaluation ends by `NeedCell` as a matter of course: what is raised around one (a depth, a flag) is put back by a
+  destructor, never by a line after the call.
+- Every workbook is a process, so what goes between two of them crosses Windows: a copy leaves as `io/clip_bytes.h`'s
+  bytes, text is for other programs. What `ClipData` gains goes into the bytes (`yc_doc_fuzz --clip` fails otherwise).
+- A frame is what does a script's request: no wait in the loop may be longer than a frame while one is waiting
+  (minimized, or where Windows doesn't compose the window, each request took a second). `scripts\window_day.py`.
+- A frame is shown only with the display's signal in hand (the swap chain's waitable): one shown without it leaves
+  its signal to the next, and the frames after some requests come as fast as they are drawn (two clicks: a double-click).
+- Windows takes the display device away (a driver update): a cache of textures asks `TexturesLost` before it uses one.
 
 ## The document: undo, structure, references
 
@@ -77,6 +95,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - A circular reference keeps the values shown and is found by what a calculation reads; an array is one formula with
   many values. Bound the work per calculation, not per cell or per call.
 - A volatile or dynamic read (OFFSET, INDIRECT, a name) records its dependencies when calculated.
+- What a name stands for is decided by the names, the sheets and the tables (`Document::NamesState`): a name that comes
+  to depend on anything else is not steady (`NameInfoOf`), or its formulas keep an old value.
 - Compare numbers at 15 digits (`Compare15`), text without case through `FoldCase`; wildcards step by UTF-8 character.
 - Statistics and lookups pass on an error in their range; keeping only numeric cells hides a missing price.
 - Clamp a number before it becomes an index or a count (1E+300, NaN, negative), and check it is finite before
@@ -133,6 +153,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   crash (`scripts/request_fuzz.py`). Bound sizes, formats and indices in C++ as well as in Python.
 - A failed request raises; False is only for a deliberate Cancel. No message box opens during one.
 - Many cells or areas are one request (`_shown_areas`, `_set`); a whole range is sent, never its first cell only.
+  The rows a filter shows are thousands of runs: one call of the engine does them all (`DeleteRowRuns`,
+  `SetRowHeights`, `range.set`'s `many`), never a request, a snapshot or a shift a run (`scripts/macro_speed.py`).
 - An object refuses a member it doesn't have (`yc/_guard.py`): an ignored assignment is a silent bug.
 - Collections and active objects work as recorded macros use them: callable collections, arguments by position, R1C1
   text, `Range(Selection, ...)`.
@@ -162,6 +184,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   included.
 - A test program of its own starts with `yctest::NoDialogs()` (`tests/no_dialogs.h`): a debug build's assertion is a
   dialog on the desktop otherwise.
+- Windows' clipboard and desk are the person's on WinSta0. What needs them (a copy between windows, a window shown or
+  minimized, windows of their own for what floats) runs on `scripts/own_station.py`'s station; a thread there joins its desktop first.
 
 ## Asking Excel
 

@@ -34,11 +34,16 @@ class DimIndex {
   bool IsCustom(int64_t index) const;
   bool IsHidden(int64_t index) const { return Size(index) == 0; }
   void Set(int64_t index, int32_t size);       // the custom entry is removed when size == default
+  // every line of the runs (first, last; ascending, apart) as Set gives it, in one pass over the entries: a Set a line
+  // moves the entries after it, and the rows a filter shows of 300,000 took seconds
+  void SetRuns(const std::vector<std::pair<int64_t, int64_t>>& runs, int32_t size);
+  void HideRuns(const std::vector<std::pair<int64_t, int64_t>>& runs, bool hidden);  // the same for Hide
   void Hide(int64_t index, bool hidden);       // keep the original size
   void Reset(int64_t index) { Set(index, default_); }
 
   int64_t Offset(int64_t index) const;
   int64_t IndexAt(int64_t px) const;
+  // the first shown line from `index` on in `dir` (+1 / -1), itself included, before `limit`; -1 when there is none
   int64_t NextVisible(int64_t index, int dir, int64_t limit) const;
   size_t custom_count() const { return idx_.size() - stale_; }
   // call before publishing a snapshot: finish the lazy rebuild so mutable members are never written while threads read the snapshot

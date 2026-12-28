@@ -24,7 +24,17 @@ Jobs:
 - common_use                       everyday work on realistic workbooks, every value checked: 20 fixed seeds (also with
                                    --quick), and one list of 300,000 rows
 - request_fuzz                     every request of the bridge, with parameters missing or wrong
+- clipboard_check                  what crosses Windows' clipboard, in a window station of its own: a list copied between
+                                   two YCGrid windows, text to and from other programs, a program that holds the clipboard
+- doc_fuzz_clip                    a copy read from the bytes another window gets pastes as the copy itself: 400 seeds
+- window_day                       what Windows does to the window, on a desktop nobody sees: minimized under a script,
+                                   resized, its display device taken away
+- shape_check                      every kind of chart, sparkline and picture in a cell from columns of awkward data
+                                   (zeros, one value, nothing, text, errors, huge numbers), 1, 2 and 3,000 rows long
 - trader_session                   timed (frozen screens, lost clicks): runs alone at the end, after the others
+- frame_cost                       what a frame costs in the states people keep a 300,000-row list in (filtered, rows
+                                   hidden, frozen, grouped, the page views, a selection of 100,000 areas, a dialog
+                                   open over it...): timed too
 - chaos:<seed>                     --chaos: every seed of scripts\chaos_seeds.txt on the debug build (dist_debug)
 Each job gets its own TEMP folder (hidden instances put their unsaved projects there), and its own log:
 %TEMP%\yc_check_<job>.txt. Exit code 1 when a job failed; the summary names the failed jobs and their logs.
@@ -97,6 +107,8 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
     par.append(("ui_sweep:dialogs", py + [os.path.join(ROOT, "scripts", "ui_sweep.py"), "dialogs", "examples", "--exe", EXE], ROOT))
     fz = os.path.join(ROOT, "scripts", "calc_fuzz.py")
     par.append(("fuzz:recalc", py + [fz, "--mode", "recalc", "--seed", "1", "--steps", "400", "--exe", EXE], ROOT))
+    par.append(("fuzz:names", py + [fz, "--mode", "recalc", "--names", "--seed", "3", "--steps", "400", "--exe", EXE], ROOT))
+    par.append(("fuzz:tables", py + [fz, "--mode", "recalc", "--tables", "--seed", "5", "--steps", "400", "--exe", EXE], ROOT))
     par.append(("fuzz:undo", py + [fz, "--mode", "undo", "--seed", "7", "--steps", "200", "--exe", EXE], ROOT))
     par.append(("fuzz:files", py + [fz, "--mode", "files", "--seed", "2", "--steps", "40", "--exe", EXE], ROOT))
     par.append(("formula_fuzz", py + [os.path.join(ROOT, "scripts", "formula_fuzz.py"), "--seed", "1", "--n", "500", "--exe", EXE], ROOT))
@@ -125,6 +137,7 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
         # ... and those found with the calculation settings of --gaps
         par.append(("doc_fuzz_gaps", [doc_fuzz, "--gaps", "--xlsx", "--corpus", os.path.join(ROOT, "tests", "fuzz", "corpus", "gaps"),
                                       "--seed", "1", "--cases", "120", "--out", tempfile.gettempdir()], ROOT))
+        par.append(("doc_fuzz_clip", [doc_fuzz, "--more", "--clip", "--seed", "1", "--cases", "400", "--out", tempfile.gettempdir()], ROOT))
     # damaged files and any text, in-process (tests/fuzz/open_fuzz.cpp, input_fuzz.cpp): a crash, a hang, a length believed
     for name, more in (("open_fuzz", [os.path.join(ROOT, "tests", "compat"), os.path.join(ROOT, "examples")]), ("input_fuzz", [])):
         exe = os.path.join(ROOT, "build", "msvc-release", "tests", f"yc_{name}.exe")
@@ -132,11 +145,20 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
             par.append((name, [exe, "--seed", "1", "--seconds", "90", "--out", tempfile.gettempdir()] + more, ROOT))
     # workbooks as other programs write them (the hand-made ones: no package needed)
     par.append(("xlsx_from_others", py + [os.path.join(ROOT, "scripts", "xlsx_from_others.py"), "--exe", EXE], ROOT))
+    # what crosses Windows' clipboard between two YCGrid windows and other programs (a window station of the script's own)
+    par.append(("clipboard_check", py + [os.path.join(ROOT, "scripts", "clipboard_check.py"), "--exe", EXE], ROOT))
+    # what Windows does to the window during a day (the same station: the two take turns)
+    par.append(("window_day", py + [os.path.join(ROOT, "scripts", "window_day.py"), "--exe", EXE], ROOT))
     # what an operation leaves behind when it is done hundreds of times (memory, handles, threads)
     par.append(("leak_check", py + [os.path.join(ROOT, "scripts", "leak_check.py"), "--exe", EXE], ROOT))
+    # what is drawn from data of awkward shapes (the 300,000 rows are for a run by hand: 15 minutes more)
+    par.append(("shape_check", py + [os.path.join(ROOT, "scripts", "shape_check.py"), "--exe", EXE, "--rows", "1,2,3000"], ROOT))
     after = [("feature:coverage", py + [os.path.join(ROOT, "scripts", "feature_check.py"), "--exe", EXE, "--coverage-from",
                                         ",".join(f"{cov}{k}.txt" for k in range(FEATURE_SHARDS))], ROOT),
-             ("trader_session", py + [os.path.join(ROOT, "scripts", "trader_session.py"), "--exe", EXE], ROOT)]
+             ("trader_session", py + [os.path.join(ROOT, "scripts", "trader_session.py"), "--exe", EXE], ROOT),
+             ("frame_cost", py + [os.path.join(ROOT, "scripts", "frame_cost.py"), "--exe", EXE], ROOT),
+             # the object model's calls on the rows a filter shows of a long list (the other states by hand: 5 minutes more)
+             ("macro_speed", py + [os.path.join(ROOT, "scripts", "macro_speed.py"), "--exe", EXE, "--state", "filtered"], ROOT)]
     return par, after
 
 

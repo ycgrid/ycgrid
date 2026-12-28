@@ -754,6 +754,7 @@ EV IndirectOne(Evaluator& ev, const std::string& text_in, bool a1) {
         const ParseResult pr = Parse(addr, ev.origin(), nullptr);
         RangeRef rr;
         if (pr.ok && pr.root.kind == NK::StructRef && ev.host().TableRef(ev.sheet(), pr.root, ev.origin(), &rr) == 0) return EV::R(rr);
+        if (pr.ok && pr.root.kind == NK::Name && ev.host().ResolveName(pr.root.str, ev.sheet(), ev.origin(), &out)) return out;  // Table1[]
       }
       return Er(Err::Ref);
     }
