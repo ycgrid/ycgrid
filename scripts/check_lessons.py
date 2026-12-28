@@ -40,7 +40,7 @@ RULES = [
          r"if \(\w+\.bad\) (return|continue)",
          files=["src/engine/**/*.cpp", "src/formula/**/*.cpp"]),
     Rule("pending-clear",
-         "The pending set is emptied with its indexes (pending_tiles_, new_pending_, pending_spills_) through "
+         "The pending set is emptied with its indexes (new_pending_, pending_spills_, late_marks_) through "
          "Document::ClearPending only: Undo cleared it and left an anchor in pending_spills_, and every range over that "
          "spill waited for a cell nobody calculated (SUM read 0).",
          r"\bpending_(\.clear\(\)|\s*=\s*\{\})",

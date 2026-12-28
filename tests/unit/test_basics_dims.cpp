@@ -2221,6 +2221,95 @@ TEST_CASE("A copy of the rows a filter shows brings each row's rules, taken once
   CHECK(clip.validations.front().rule.ranges == std::vector<Rect>{Rect{0, 0, clip.rows - 1, 2}});
 }
 
+TEST_CASE("The set of waiting cells holds what a hash set of them holds") {
+  // PendingSet: a bit a cell in the tiles that hold some, with the tiles and the columns that hold one known
+  using yc::engine::PendingSet;
+  uint64_t seed = 9;
+  const auto next = [&](uint32_t n) {
+    seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+    return static_cast<uint32_t>((seed >> 33) % n);
+  };
+  const auto key = [](uint32_t sheet, uint32_t r, uint32_t c) { return yc::core::CellKey(sheet, r, c); };
+  PendingSet set;
+  std::set<uint64_t> ref;
+  const auto same = [&] {
+    REQUIRE(set.size() == ref.size());
+    REQUIRE(set.empty() == ref.empty());
+    std::vector<uint64_t> got(set.begin(), set.end());
+    REQUIRE(std::set<uint64_t>(got.begin(), got.end()).size() == got.size());  // each once
+    std::sort(got.begin(), got.end());
+    REQUIRE(got == std::vector<uint64_t>(ref.begin(), ref.end()));
+    std::set<uint64_t> tiles, cols;
+    for (const uint64_t k : ref) {
+      tiles.insert(((k >> 48) << 48) | ((((k >> 16) & 0xFFFFFFFFu) / 256) << 16) | ((k & 0xFFFF) / 16));
+      cols.insert(((k >> 48) << 32) | (k & 0xFFFF));
+    }
+    REQUIRE(set.tile_count() == tiles.size());
+    size_t live = 0;
+    for (const PendingSet::Tile& t : set.tiles()) {
+      if (t.count == 0) continue;
+      ++live;
+      REQUIRE(tiles.count(t.key) == 1);
+      REQUIRE(set.HasTile(t.key));
+    }
+    REQUIRE(live == tiles.size());
+    for (uint32_t sheet = 1; sheet <= 2; ++sheet) {
+      for (uint32_t c = 0; c < 40; ++c) REQUIRE(set.HasCol(sheet, c) == (cols.count((uint64_t{sheet} << 32) | c) == 1));
+    }
+  };
+  same();
+  for (int round = 0; round < 60; ++round) {
+    // a list's columns marked down their rows, cells here and there, and what a calculation takes back, in runs
+    const uint32_t sheet = 1 + next(2), c0 = next(36), r0 = next(3000);
+    const uint32_t rows = 1 + next(700), cols = 1 + next(3);
+    for (uint32_t r = r0; r < r0 + rows; ++r) {
+      for (uint32_t c = c0; c < c0 + cols; ++c) {
+        const uint64_t k = key(sheet, r, c);
+        CHECK(set.insert(k) == ref.insert(k).second);
+      }
+    }
+    for (int i = 0; i < 50; ++i) {
+      const uint64_t k = key(1 + next(2), next(4000), next(40));
+      CHECK(set.insert(k) == ref.insert(k).second);
+      CHECK(set.count(k) == 1);
+    }
+    for (int i = 0; i < 300; ++i) {
+      const uint64_t k = key(1 + next(2), next(4000), next(40));
+      CHECK(set.count(k) == ref.count(k));
+      CHECK(set.erase(k) == (ref.erase(k) == 1));
+      CHECK(set.count(k) == 0);
+    }
+    if (round % 4 == 1) {  // a run of rows taken back, as their formulas are calculated
+      const uint32_t e0 = next(3000), en = next(1500);
+      for (uint32_t r = e0; r < e0 + en; ++r) {
+        for (uint32_t c = 0; c < 40; ++c) {
+          const uint64_t k = key(sheet, r, c);
+          CHECK(set.erase(k) == (ref.erase(k) == 1));
+        }
+      }
+    }
+    if (round % 9 == 8) {  // every cell calculated: the set is empty and starts again
+      const std::vector<uint64_t> all(ref.begin(), ref.end());
+      for (const uint64_t k : all) CHECK(set.erase(k));
+      ref.clear();
+      CHECK(set.empty());
+      CHECK(set.begin() == set.end());
+      CHECK(set.tile_count() == 0);
+    }
+    if (round % 13 == 12) {
+      set.clear();
+      ref.clear();
+    }
+    same();
+  }
+  // the last rows and columns of a sheet, and a sheet's id at its largest
+  for (const uint64_t k : {key(65535, yc::core::kMaxRows - 1, yc::core::kMaxCols - 1), key(1, 0, 0), key(1, 255, 15), key(1, 256, 16)}) {
+    CHECK(set.insert(k) == ref.insert(k).second);
+    CHECK(set.count(k) == 1);
+  }
+  same();
+}
+
 TEST_CASE("Rows of many runs hidden or shown at once are the rows a run at a time hides, in a moment") {
   // HideLineRuns hid each run through HideRows, a row or two at a time, each moving the entries after it: the 120,000
   // runs a filter shows of a 300,000-row list took 3 s

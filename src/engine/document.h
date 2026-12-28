@@ -30,6 +30,7 @@
 #include "engine/analysis.h"
 #include "engine/bind.h"
 #include "engine/dep_index.h"
+#include "engine/pending_set.h"
 #include "engine/format_match.h"
 #include "formula/ast.h"
 #include "formula/eval.h"
@@ -1983,7 +1984,9 @@ class Document : public formula::SheetResolver {
   model::Workbook wb_;
   std::unordered_map<std::string, uint32_t> formula_ids_;  // SerializeKey -> id
   DepIndex deps_;
-  std::unordered_set<uint64_t> pending_;
+  // (its tiles and columns that hold a waiting cell are known: a range of a column beside pending ones in the same
+  // tiles, A:A next to a calculated column of a million formulas, waits for nothing without a look at each cell)
+  PendingSet pending_;
   std::vector<uint64_t> entered_;  // formulas entered while calculation is manual (CalcEntered)
   bool stale_reads_ = false;       // CalcEntered: pending cells are read with the value they show
   // RecalcSheet / RecalcRange: pending cells of other sheets (outside only_rect_) are read with the value they show
@@ -2065,10 +2068,6 @@ class Document : public formula::SheetResolver {
   bool SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64_t* waits_for = nullptr, std::vector<uint64_t>* settled_part = nullptr,
                             const std::vector<uint64_t>* pass_cells = nullptr);
   void RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula);  // RecalcSheet / RecalcRange
-  std::unordered_map<uint64_t, uint32_t> pending_tiles_;  // tile key -> number of pending cells
-  // (sheet << 32 | column) -> number of pending cells: a range of a column beside pending ones in the same tiles
-  // (A:A next to a calculated column of a million formulas) is known to wait for nothing without a look at each cell
-  std::unordered_map<uint64_t, uint32_t> pending_cols_;
   std::unordered_set<uint64_t> volatile_;
   std::unordered_set<uint64_t> in_progress_;
   std::unordered_set<uint64_t> cycle_break_;

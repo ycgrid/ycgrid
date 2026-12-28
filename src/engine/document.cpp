@@ -94,10 +94,11 @@ class CalcHost final : public formula::EvalHost {
     const uint32_t sid = static_cast<uint32_t>(sheet);
     uint64_t a = 0;
     if (!d_.pending_spills_.empty() && d_.PendingSpillIn(sid, Rect{0, col, core::kMaxRows - 1, col}, &a)) return false;
-    if (!d_.pending_cols_.count((uint64_t{sid} << 32) | col)) return true;
+    if (!d_.pending_.HasCol(sid, col)) return true;
     if (all_settled) return false;
-    for (const auto& [tk, n] : d_.pending_tiles_) {
-      if ((tk >> 48) != sid || (tk & 0xFFFF) != col / model::kTileCols) continue;
+    for (const PendingSet::Tile& t : d_.pending_.tiles()) {
+      const uint64_t tk = t.key;
+      if (t.count == 0 || (tk >> 48) != sid || (tk & 0xFFFF) != col / model::kTileCols) continue;
       const uint32_t r0 = static_cast<uint32_t>((tk >> 16) & 0xFFFFFFFFu) * model::kTileRows;
       for (uint32_t r = r0; r < r0 + model::kTileRows; ++r) {
         if (d_.pending_.count(Key(sid, r, col))) rows->push_back(r);
@@ -975,35 +976,21 @@ void Document::RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, b
 void Document::AddPending(uint64_t key) {
   if (!calc_off_.empty() && calc_off_.count(KeySheet(key))) return;  // Worksheet.EnableCalculation = False
   if (key == storing_) storing_read_itself_ = true;
-  if (pending_.insert(key).second) {
-    ++pending_tiles_[TileKeyOf(key)];
-    ++pending_cols_[(uint64_t{KeySheet(key)} << 32) | KeyCol(key)];
+  if (pending_.insert(key)) {
     new_pending_.push_back(key);
     if (!spill_anchor_.empty() && spill_anchor_.count(key)) pending_spills_.insert(key);
   }
 }
 
 void Document::ClearPending() {
-  if (pending_.size() > 100000) {  // freed on a thread of its own (half a second here with millions)
-    std::thread([old = std::move(pending_)]() mutable { old.clear(); }).detach();
-    pending_ = {};  // lesson-ok: pending-clear moved to the thread above
-  }
   pending_.clear();  // lesson-ok: pending-clear the one place the set is emptied, with its indexes
   late_marks_.clear();
-  pending_tiles_.clear();
-  pending_cols_.clear();
   new_pending_.clear();
   pending_spills_.clear();
 }
 
 void Document::ErasePending(uint64_t key) {
-  if (pending_.erase(key)) {
-    auto it = pending_tiles_.find(TileKeyOf(key));
-    if (it != pending_tiles_.end() && --it->second == 0) pending_tiles_.erase(it);
-    auto ic = pending_cols_.find((uint64_t{KeySheet(key)} << 32) | KeyCol(key));
-    if (ic != pending_cols_.end() && --ic->second == 0) pending_cols_.erase(ic);
-    if (!pending_spills_.empty()) pending_spills_.erase(key);
-  }
+  if (pending_.erase(key) && !pending_spills_.empty()) pending_spills_.erase(key);
 }
 
 bool Document::PendingInRect(uint32_t sheet, const Rect& rect, uint64_t* first) const {
@@ -1014,7 +1001,7 @@ bool Document::PendingInRect(uint32_t sheet, const Rect& rect, uint64_t* first) 
     const uint32_t r0 = std::max(rect.r0, rt * model::kTileRows), r1 = std::min(rect.r1, rt * model::kTileRows + model::kTileRows - 1);
     const uint32_t c0 = std::max(rect.c0, ct * model::kTileCols), c1 = std::min(rect.c1, ct * model::kTileCols + model::kTileCols - 1);
     for (uint32_t c = c0; c <= c1; ++c) {
-      if (!pending_cols_.count((uint64_t{sheet} << 32) | c)) continue;  // nothing in this column waits
+      if (!pending_.HasCol(sheet, c)) continue;  // nothing in this column waits
       for (uint32_t r = r0; r <= r1; ++r) {
         const uint64_t k = Key(sheet, r, c);
         if (pending_.count(k) && !cycle_break_.count(k)) {
@@ -1026,9 +1013,10 @@ bool Document::PendingInRect(uint32_t sheet, const Rect& rect, uint64_t* first) 
     return false;
   };
   const uint64_t ntiles = (uint64_t{rt1} - rt0 + 1) * (uint64_t{ct1} - ct0 + 1);
-  if (ntiles > pending_tiles_.size()) {
-    for (const auto& [tk, n] : pending_tiles_) {
-      if ((tk >> 48) != sheet) continue;
+  if (ntiles > pending_.tile_count()) {
+    for (const PendingSet::Tile& t : pending_.tiles()) {
+      const uint64_t tk = t.key;
+      if (t.count == 0 || (tk >> 48) != sheet) continue;
       const uint32_t rt = static_cast<uint32_t>((tk >> 16) & 0xFFFFFFFFu), ct = static_cast<uint32_t>(tk & 0xFFFF);
       if (rt < rt0 || rt > rt1 || ct < ct0 || ct > ct1) continue;
       if (scan_tile(rt, ct)) return true;
@@ -1037,7 +1025,7 @@ bool Document::PendingInRect(uint32_t sheet, const Rect& rect, uint64_t* first) 
   }
   for (uint32_t rt = rt0; rt <= rt1; ++rt) {
     for (uint32_t ct = ct0; ct <= ct1; ++ct) {
-      if (!pending_tiles_.count((uint64_t{sheet} << 48) | (uint64_t{rt} << 16) | ct)) continue;
+      if (!pending_.HasTile((uint64_t{sheet} << 48) | (uint64_t{rt} << 16) | ct)) continue;
       if (scan_tile(rt, ct)) return true;
     }
   }
@@ -1054,7 +1042,7 @@ bool Document::FirstPendingInReadingOrder(uint32_t sheet, const Rect& rect, uint
     const uint32_t c0 = std::max(rect.c0, ct * model::kTileCols), c1 = std::min(rect.c1, ct * model::kTileCols + model::kTileCols - 1);
     if (!better(r0, c0)) return;  // a cell found before this tile's first one
     for (uint32_t c = c0; c <= c1; ++c) {
-      if (!pending_cols_.count((uint64_t{sheet} << 32) | c)) continue;
+      if (!pending_.HasCol(sheet, c)) continue;
       for (uint32_t r = r0; r <= r1 && better(r, c); ++r) {
         const uint64_t k = Key(sheet, r, c);
         if (pending_.count(k) && !cycle_break_.count(k)) {
@@ -1067,9 +1055,10 @@ bool Document::FirstPendingInReadingOrder(uint32_t sheet, const Rect& rect, uint
   const uint32_t rt0 = rect.r0 / model::kTileRows, rt1 = rect.r1 / model::kTileRows;
   const uint32_t ct0 = rect.c0 / model::kTileCols, ct1 = rect.c1 / model::kTileCols;
   const uint64_t ntiles = (uint64_t{rt1} - rt0 + 1) * (uint64_t{ct1} - ct0 + 1);
-  if (ntiles > pending_tiles_.size()) {
-    for (const auto& [tk, n] : pending_tiles_) {
-      if ((tk >> 48) != sheet) continue;
+  if (ntiles > pending_.tile_count()) {
+    for (const PendingSet::Tile& t : pending_.tiles()) {
+      const uint64_t tk = t.key;
+      if (t.count == 0 || (tk >> 48) != sheet) continue;
       const uint32_t rt = static_cast<uint32_t>((tk >> 16) & 0xFFFFFFFFu), ct = static_cast<uint32_t>(tk & 0xFFFF);
       if (rt < rt0 || rt > rt1 || ct < ct0 || ct > ct1) continue;
       scan_tile(rt, ct);
@@ -1077,7 +1066,7 @@ bool Document::FirstPendingInReadingOrder(uint32_t sheet, const Rect& rect, uint
   } else {
     for (uint32_t rt = rt0; rt <= rt1 && !found; ++rt) {  // tile rows in order: a find in one row is before the next
       for (uint32_t ct = ct0; ct <= ct1; ++ct) {
-        if (pending_tiles_.count((uint64_t{sheet} << 48) | (uint64_t{rt} << 16) | ct)) scan_tile(rt, ct);
+        if (pending_.HasTile((uint64_t{sheet} << 48) | (uint64_t{rt} << 16) | ct)) scan_tile(rt, ct);
       }
     }
   }
