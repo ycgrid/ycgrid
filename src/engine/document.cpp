@@ -412,14 +412,32 @@ class CalcHost final : public formula::EvalHost {
     } depth(name_depth_);
     std::string_view text = found->refers_to;
     if (!text.empty() && text[0] == '=') text.remove_prefix(1);
-    // relative references are kept relative to A1 (Excel's relative names): they reach the same offsets from the cell
-    // that uses the name
-    auto pr = std::make_shared<formula::ParseResult>(formula::Parse(text, core::CellPos{0, 0}, &d_));
+    std::shared_ptr<formula::ParseResult> pr;
+    bool relative = false;
+    if (d_.calculating_) {  // parsed once for the calculation (Document::parsed_names_)
+      const std::lock_guard<std::mutex> lock(d_.parsed_names_mu_);
+      Document::ParsedName& known = d_.parsed_names_[found];
+      if (!known.parsed || known.text != found->refers_to) {
+        known.text = found->refers_to;
+        known.parsed = std::make_shared<formula::ParseResult>(formula::Parse(text, core::CellPos{0, 0}, &d_));
+        known.relative = known.parsed->ok && formula::HasRelativeRef(known.parsed->root);
+      }
+      pr = known.parsed;
+      relative = known.relative;
+    } else {
+      pr = std::make_shared<formula::ParseResult>(formula::Parse(text, core::CellPos{0, 0}, &d_));
+      relative = pr->ok && formula::HasRelativeRef(pr->root);
+    }
     if (!pr->ok) {
       *out = formula::EV::Err(core::Err::Name);
       return true;
     }
-    if (formula::HasRelativeRef(pr->root)) formula::RelativeTo(pr->root, origin);
+    // relative references are kept relative to A1 (Excel's relative names): they reach the same offsets from the cell
+    // that uses the name, in a tree of its own
+    if (relative) {
+      pr = std::make_shared<formula::ParseResult>(*pr);
+      formula::RelativeTo(pr->root, origin);
+    }
     formula::Evaluator ev(*this, current_sheet, origin);
     ev.owner = pr;  // a LAMBDA defined by the name points into this tree
     *out = ev.Eval(pr->root);
@@ -3519,49 +3537,57 @@ void Document::SetDynamicDeps(uint64_t key, std::vector<std::pair<int32_t, Rect>
   deps_.Remove(key);
   const RefInfo& info = RefInfoOf(fid, f);
   const core::CellPos at{r, c};
+  // what it waits for whatever it read: its own references, and the cells its names stand for where they are steady.
+  // A formula that is dynamic by its names alone, each of them steady, waits for those cells and the cells it read
+  // like a formula that names them itself (FORMULATEXT of a name reads no value there). One that calls OFFSET,
+  // INDIRECT, a volatile function or a function of the user's waits at every calculation, as before.
+  std::vector<std::pair<uint32_t, Rect>> held;
   for (const auto& spec : info.refs) {
     if (spec.lost_sheet) continue;
     formula::ResolvedRef ref;
-    if (formula::ResolveRef(spec, at, &ref)) deps_.Add(key, ref.sheet < 0 ? sheet : static_cast<uint32_t>(ref.sheet), ref.rect);
+    if (formula::ResolveRef(spec, at, &ref)) held.emplace_back(ref.sheet < 0 ? sheet : static_cast<uint32_t>(ref.sheet), ref.rect);
   }
-  if (info.table) AddTableDeps(key, sheet, at, f->root);
-  std::sort(reads.begin(), reads.end(), [](const auto& a, const auto& b) {
-    return std::tie(a.first, a.second.r0, a.second.c0, a.second.r1, a.second.c1) < std::tie(b.first, b.second.r0, b.second.c0, b.second.r1, b.second.c1);
-  });
-  reads.erase(std::unique(reads.begin(), reads.end()), reads.end());
-  size_t n = 0;
-  bool all = true;  // every cell it read is registered
-  for (const auto& [rs, rect] : reads) {
-    if (rs < 0 || IsExternalSheet(rs) || ++n > 4096) {
-      all = false;
-      continue;
-    }
-    deps_.Add(key, static_cast<uint32_t>(rs), rect);
-  }
-  // A formula that is dynamic by its names alone, each of them steady, now waits for the cells it read and the cells
-  // its names stand for (FORMULATEXT of a name reads no value there), like a formula that names them itself. One that
-  // calls OFFSET, INDIRECT, a volatile function or a function of the user's waits at every calculation, as before.
   constexpr uint32_t kAlways = model::FormulaDef::kVolatile | model::FormulaDef::kUdf | model::FormulaDef::kStream;
-  bool steady = all && !(f->flags & kAlways) && !info.names.empty() && names_state_known_;
-  std::vector<std::pair<uint32_t, Rect>> named;
+  bool steady = !(f->flags & kAlways) && !info.names.empty() && names_state_known_;
   bool by_table = false;
+  const size_t own = held.size();
   for (size_t i = 0; steady && i < info.names.size(); ++i) {
     const int32_t on = info.names[i].second;
     const NameInfo& ni = NameInfoOf(info.names[i].first, on >= 0 ? static_cast<uint32_t>(on) : sheet);
     steady = ni.steady;
     by_table = by_table || ni.by_table;
-    named.insert(named.end(), ni.refs.begin(), ni.refs.end());
+    held.insert(held.end(), ni.refs.begin(), ni.refs.end());
   }
-  if (!steady) {
+  if (!steady) held.resize(own);
+  for (const auto& h : held) deps_.Add(key, h.first, h.second);
+  if (info.table) AddTableDeps(key, sheet, at, f->root);
+  // the cells it read that those don't hold already. A lookup in a named list reads each cell of the list: a hundred
+  // registrations for one formula, and a sort of them, were most of the time such formulas took to calculate
+  bool all = true;  // every cell it read is registered
+  size_t kept = 0;
+  for (size_t i = 0; i < reads.size(); ++i) {
+    const int32_t rs = reads[i].first;
+    const Rect rect = reads[i].second;
+    if (rs < 0 || IsExternalSheet(rs)) {
+      all = false;
+      continue;
+    }
+    const bool is_held = std::any_of(held.begin(), held.end(), [&](const auto& h) { return h.first == static_cast<uint32_t>(rs) && h.second.Contains(rect); });
+    if (!is_held) reads[kept++] = reads[i];
+  }
+  reads.resize(kept);
+  std::sort(reads.begin(), reads.end(), [](const auto& x, const auto& y) {
+    return std::tie(x.first, x.second.r0, x.second.c0, x.second.r1, x.second.c1) < std::tie(y.first, y.second.r0, y.second.c0, y.second.r1, y.second.c1);
+  });
+  reads.erase(std::unique(reads.begin(), reads.end()), reads.end());
+  if (reads.size() > 4096) {
+    all = false;
+    reads.resize(4096);
+  }
+  for (const auto& rd : reads) deps_.Add(key, static_cast<uint32_t>(rd.first), rd.second);
+  if (!steady || !all) {
     if (!steady_.empty() && steady_.erase(key)) volatile_.insert(key);
     return;
-  }
-  for (const auto& [rs, rect] : named) {
-    if (!std::binary_search(reads.begin(), reads.end(), std::make_pair(static_cast<int32_t>(rs), rect), [](const auto& a, const auto& b) {
-          return std::tie(a.first, a.second.r0, a.second.c0, a.second.r1, a.second.c1) < std::tie(b.first, b.second.r0, b.second.c0, b.second.r1, b.second.c1);
-        })) {
-      deps_.Add(key, rs, rect);
-    }
   }
   volatile_.erase(key);
   steady_[key] = by_table;

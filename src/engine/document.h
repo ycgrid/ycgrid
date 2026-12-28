@@ -46,6 +46,7 @@
 #include <set>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -1767,6 +1768,7 @@ class Document : public formula::SheetResolver {
     explicit Calculating(Document& doc) : d(doc), was(doc.calculating_) {
       d.MarkLate();
       d.calculating_ = true;
+      if (!was) d.parsed_names_.clear();
     }
     ~Calculating() { d.calculating_ = was; }
   };
@@ -2091,6 +2093,17 @@ class Document : public formula::SheetResolver {
     std::vector<std::pair<uint32_t, Rect>> refs;  // the cells its text names
   };
   std::unordered_map<std::string, NameInfo> name_info_;  // by the sheet asked on and the name, for names_state_
+  // A name's formula as parsed, for the calculation going on (CalcHost::ResolveName): every formula that read a name
+  // parsed its text again, most of the time of 300,000 lookups in a named list. Emptied when a calculation begins:
+  // while one goes on the names, the sheets and the tables stay as they are. (The formulas of a wave ask on several
+  // threads.)
+  struct ParsedName {
+    std::string text;
+    std::shared_ptr<formula::ParseResult> parsed;
+    bool relative = false;
+  };
+  std::mutex parsed_names_mu_;
+  std::unordered_map<const model::NameDef*, ParsedName> parsed_names_;
   uint64_t names_state_ = 0;        // the names and sheets as steady_ and name_info_ took them,
   uint64_t tables_state_ = 0;       // and the tables
   bool names_state_known_ = false;  // (not worked out while no formula could be steady)
