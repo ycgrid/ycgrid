@@ -690,6 +690,13 @@ const Document::RefInfo& Document::RefInfoOf(uint32_t id, const formula::Compile
     // (a name may stand for either)
     ri.hidden_rows = (f->flags & model::FormulaDef::kDynamicRef) || f->key.find("SUBTOTAL(") != std::string::npos ||
                      f->key.find("AGGREGATE(") != std::string::npos;
+    if (f->flags & model::FormulaDef::kDynamicRef) {
+      const std::function<void(const formula::Node&)> walk = [&](const formula::Node& n) {
+        if (n.kind == formula::NK::Name) ri.names.emplace_back(n.str, n.ref.sheet);
+        for (const formula::Node& k : n.kids) walk(k);
+      };
+      walk(f->root);
+    }
     info = ref_info_.emplace(id, std::move(ri)).first;
   }
   last_ref_id_ = id;
@@ -701,7 +708,7 @@ void Document::RegisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c, uint3
   const uint64_t k = Key(sheet, r, c);
   if (!fresh) {
     deps_.Remove(k);
-    volatile_.erase(k);
+    ForgetDynamic(k);
   }
   const formula::CompiledFormula* f = Formula(id);
   if (!f) return;
@@ -718,6 +725,7 @@ void Document::RegisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c, uint3
   }
   if (info.table) AddTableDeps(k, sheet, at, f->root);
   if (f->flags & (model::FormulaDef::kVolatile | model::FormulaDef::kDynamicRef)) volatile_.insert(k);
+  if ((f->flags & (model::FormulaDef::kVolatile | model::FormulaDef::kDynamicRef)) == model::FormulaDef::kDynamicRef) name_formulas_ = true;
   if (register_pending_) {
     AddPending(k);
     if (!fresh) fresh_formulas_.insert(k);  // entered, not loaded: shows 0 if a circular reference keeps it uncalculated
@@ -882,7 +890,7 @@ std::vector<std::pair<std::string, int64_t>> Document::DebugCounts() const {
 void Document::UnregisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c) {
   const uint64_t k = Key(sheet, r, c);
   deps_.Remove(k);
-  volatile_.erase(k);
+  ForgetDynamic(k);
   ErasePending(k);
   if (spill_hook_ && spill_anchor_.count(k)) ClearSpill(k, nullptr);  // the formula is gone: so are its spilled values
 }
@@ -898,6 +906,8 @@ void Document::RebuildAll(bool mark_pending) {
   deps_.Clear();
   ClearPending();
   volatile_.clear();
+  steady_.clear();
+  name_formulas_ = false;
   RebuildSpillIndex();
   size_t n = 0;  // room for every formula first: the tables grew step by step through millions of them
   for (const auto& sc : wb_.sheets) {
@@ -944,6 +954,7 @@ void Document::RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, b
   MarkLate();
   deps_.RemoveSheet(sheet);
   for (auto it = volatile_.begin(); it != volatile_.end();) it = KeySheet(*it) == sheet ? volatile_.erase(it) : std::next(it);
+  for (auto it = steady_.begin(); it != steady_.end();) it = KeySheet(*it) == sheet ? steady_.erase(it) : std::next(it);
   if (mark_pending) {  // what waits elsewhere still waits; this sheet's formulas are all marked below
     std::vector<uint64_t> here;
     for (const uint64_t k : pending_) {
@@ -970,7 +981,7 @@ void Document::RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, b
     const Sheet* rs = S(KeySheet(k));
     const uint32_t fid = rs ? rs->GetFormula(KeyRow(k), KeyCol(k)) : 0;
     deps_.Remove(k);
-    volatile_.erase(k);
+    ForgetDynamic(k);
     if (fid) RegisterFormulaCell(KeySheet(k), KeyRow(k), KeyCol(k), fid, true);  // (as RebuildAll: no formula entered)
   }
   register_pending_ = true;
@@ -2273,6 +2284,7 @@ void Document::Recalc() {
   } clear_interrupt{interrupt};
   if (!spill_anchor_.empty()) DropOrphanSpills();
   RecheckBlockedSpills();
+  FollowNames();
   // volatile formulas are calculated again when something changed since the last calculation, as Excel's: a command
   // that only read (a status bar's sum, Python's ui.state, a selection) calculated them all, and a million
   // =TEXT(NOW(),"yyyy") down a column made every such request wait 3 s (chaos seed 8248)
@@ -2345,6 +2357,8 @@ void Document::Recalc() {
       AddPending(k);
       any = true;
     }
+    for (const uint64_t k : steady_) AddPending(k);  // (they read through names too)
+    any = any || !steady_.empty();
     if (!any) break;
     for (int pass = 0; pass < 64 && !Settled(); ++pass) {
       Propagate();
@@ -3514,10 +3528,39 @@ void Document::SetDynamicDeps(uint64_t key, std::vector<std::pair<int32_t, Rect>
   });
   reads.erase(std::unique(reads.begin(), reads.end()), reads.end());
   size_t n = 0;
+  bool all = true;  // every cell it read is registered
   for (const auto& [rs, rect] : reads) {
-    if (rs < 0 || IsExternalSheet(rs) || ++n > 4096) continue;
+    if (rs < 0 || IsExternalSheet(rs) || ++n > 4096) {
+      all = false;
+      continue;
+    }
     deps_.Add(key, static_cast<uint32_t>(rs), rect);
   }
+  // A formula that is dynamic by its names alone, each of them steady, now waits for the cells it read and the cells
+  // its names stand for (FORMULATEXT of a name reads no value there), like a formula that names them itself. One that
+  // calls OFFSET, INDIRECT, a volatile function or a function of the user's waits at every calculation, as before.
+  constexpr uint32_t kAlways = model::FormulaDef::kVolatile | model::FormulaDef::kUdf | model::FormulaDef::kStream;
+  bool steady = all && !(f->flags & kAlways) && !info.names.empty() && names_state_known_;
+  std::vector<std::pair<uint32_t, Rect>> named;
+  for (size_t i = 0; steady && i < info.names.size(); ++i) {
+    const int32_t on = info.names[i].second;
+    const NameInfo& ni = NameInfoOf(info.names[i].first, on >= 0 ? static_cast<uint32_t>(on) : sheet);
+    steady = ni.steady;
+    named.insert(named.end(), ni.refs.begin(), ni.refs.end());
+  }
+  if (!steady) {
+    if (!steady_.empty() && steady_.erase(key)) volatile_.insert(key);
+    return;
+  }
+  for (const auto& [rs, rect] : named) {
+    if (!std::binary_search(reads.begin(), reads.end(), std::make_pair(static_cast<int32_t>(rs), rect), [](const auto& a, const auto& b) {
+          return std::tie(a.first, a.second.r0, a.second.c0, a.second.r1, a.second.c1) < std::tie(b.first, b.second.r0, b.second.c0, b.second.r1, b.second.c1);
+        })) {
+      deps_.Add(key, rs, rect);
+    }
+  }
+  volatile_.erase(key);
+  steady_.insert(key);
 }
 
 const formula::RunSoFar* CalcHost::RunDown(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) {

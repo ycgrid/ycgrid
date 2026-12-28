@@ -163,6 +163,124 @@ std::string ShownNameUnion(const std::string& refers_to, const formula::SheetRes
   return refers_to.substr(0, eq) + std::string(body.substr(2, body.size() - 4));
 }
 
+// What decides the cells a name stands for: the names, the tables (a table's name alone is its data rows, and a
+// name may read one) and the sheets. Asked at every calculation while a formula is steady, so everything that changes
+// one of them is followed whatever path made the change (a name defined or deleted, rows inserted through its range,
+// a table grown, Undo, a sheet deleted).
+uint64_t Document::NamesState() const {
+  uint64_t h = 1469598103934665603ull;
+  const auto bytes = [&](const void* p, size_t n) {
+    const auto* b = static_cast<const unsigned char*>(p);
+    for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
+  };
+  const auto text = [&](std::string_view s) {
+    bytes(s.data(), s.size());
+    bytes("", 1);
+  };
+  const auto number = [&](uint64_t v) { bytes(&v, sizeof v); };
+  for (const NameDef& d : *wb_.names) {
+    text(d.name);
+    number(static_cast<uint64_t>(static_cast<int64_t>(d.sheet_scope)));
+    text(d.refers_to);
+  }
+  for (const auto& sc : wb_.sheets) {
+    number(sc->id);
+    text(sc->name);
+    for (const model::Table& t : *sc->tables) {
+      text(t.name);
+      number((uint64_t{t.range.r0} << 32) | t.range.r1);
+      number((uint64_t{t.range.c0} << 32) | t.range.c1);
+      number((t.header ? 1u : 0u) | (t.totals ? 2u : 0u));
+      for (const auto& col : t.columns) text(col.name);
+    }
+  }
+  return h;
+}
+
+void Document::FollowNames() {
+  if (!name_formulas_) {
+    names_state_known_ = false;
+    return;
+  }
+  const uint64_t now = NamesState();
+  if (names_state_known_ && now == names_state_) return;
+  names_state_ = now;
+  names_state_known_ = true;
+  name_info_.clear();
+  // the formulas that read through names wait, and wait at every calculation again until they are calculated
+  for (const uint64_t k : steady_) {
+    volatile_.insert(k);
+    AddPending(k);
+  }
+  steady_.clear();
+}
+
+const Document::NameInfo& Document::NameInfoOf(std::string_view name, uint32_t scope, int depth) {
+  std::string key = std::to_string(scope) + '!' + LowerStr(name);
+  if (const auto it = name_info_.find(key); it != name_info_.end()) return it->second;
+  NameInfo info;
+  // the name as a formula on that sheet finds it (CalcHost::ResolveName): the sheet's own before the workbook's
+  const std::string lo = LowerStr(name);
+  const NameDef* found = nullptr;
+  for (const NameDef& d : *wb_.names) {
+    if (LowerStr(d.name) != lo) continue;
+    if (d.sheet_scope == static_cast<int32_t>(scope)) {
+      found = &d;
+      break;
+    }
+    if (d.sheet_scope < 0 && !found) found = &d;
+  }
+  if (!found) {
+    uint32_t ts = 0;
+    if (lo == "print_area") {
+      info.steady = false;  // (a sheet's print area: Page Setup isn't part of NamesState)
+    } else if (const model::Table* t = model::FindTable(wb_, name, &ts)) {
+      Rect r = t->Data();
+      if (r.r0 > r.r1) r.r1 = r.r0;
+      info.steady = true;
+      info.refs.emplace_back(ts, r);
+    } else {
+      info.steady = true;  // no such name: #NAME? until the names change
+    }
+  } else if (depth < 32) {
+    std::string_view body = found->refers_to;
+    if (!body.empty() && body[0] == '=') body.remove_prefix(1);
+    const formula::ParseResult pr = formula::Parse(body, core::CellPos{0, 0}, this);
+    if (!pr.ok) {
+      info.steady = true;  // an error whatever the cells hold
+    } else {
+      // relative references reach other cells from each formula, and what a volatile function, OFFSET, INDIRECT or
+      // a function of the user's gives is another matter: such a name's formulas wait at every calculation
+      constexpr uint32_t kAlways = model::FormulaDef::kVolatile | model::FormulaDef::kUdf | model::FormulaDef::kStream;
+      info.steady = !(formula::ComputeFlags(pr.root) & kAlways) && !formula::HasRelativeRef(pr.root);
+      if (info.steady) {
+        std::vector<formula::RefSpec> specs;
+        formula::CollectRefSpecs(pr.root, &specs);
+        for (const formula::RefSpec& spec : specs) {
+          formula::ResolvedRef ref;
+          if (!spec.lost_sheet && formula::ResolveRef(spec, core::CellPos{0, 0}, &ref)) {
+            info.refs.emplace_back(ref.sheet < 0 ? scope : static_cast<uint32_t>(ref.sheet), ref.rect);
+          }
+        }
+        // the names its text reads, asked on the same sheet
+        std::vector<std::pair<std::string, int32_t>> inner;
+        const std::function<void(const formula::Node&)> walk = [&](const formula::Node& x) {
+          if (x.kind == formula::NK::Name) inner.emplace_back(x.str, x.ref.sheet);
+          for (const formula::Node& k : x.kids) walk(k);
+        };
+        walk(pr.root);
+        for (size_t i = 0; info.steady && i < inner.size(); ++i) {
+          const NameInfo& sub = NameInfoOf(inner[i].first, inner[i].second >= 0 ? static_cast<uint32_t>(inner[i].second) : scope, depth + 1);
+          info.steady = sub.steady;
+          info.refs.insert(info.refs.end(), sub.refs.begin(), sub.refs.end());
+        }
+        if (!info.steady) info.refs.clear();
+      }
+    }
+  }
+  return name_info_.emplace(std::move(key), std::move(info)).first->second;
+}
+
 // the formulas that use one of these names, or a name that reads one of them (at any depth, a LAMBDA's name as a
 // function too), wait to be calculated with the volatile ones. Defining a name calculated every formula of the
 // workbook: seconds a name on a workbook of hundreds of sheets (test_excel_macros' one instance, 5.5 s at 900 sheets)

@@ -146,9 +146,9 @@ void Document::ReadGrownTable(uint32_t sheet, const Rect& old, const Rect& now) 
     const Sheet* rs = S(KeySheet(k));
     const uint32_t fid = rs ? rs->GetFormula(KeyRow(k), KeyCol(k)) : 0;
     const formula::CompiledFormula* f = fid ? Formula(fid) : nullptr;
-    if (!f || !RefInfoOf(fid, f).table) continue;
+    if (!f || !RefInfoOf(fid, f).table) continue;  // (what reads the table through a name: FollowNames)
     deps_.Remove(k);
-    volatile_.erase(k);
+    ForgetDynamic(k);
     RegisterFormulaCell(KeySheet(k), KeyRow(k), KeyCol(k), fid, true);  // (it waits: register_pending_)
   }
 }
