@@ -651,3 +651,63 @@ TEST_CASE("a live table keeps what the feed sent since a step that is taken back
     CHECK(at(300, "Bid") == 4);
   }
 }
+
+TEST_CASE("rows a feed adds at a live table's end leave the person's steps, but for those taken back with the whole workbook") {
+  yctest::Doc t;
+  MakeChain(t);
+  const uint32_t sh = t.sheet();
+  REQUIRE(Apply(t, Frame(FrameOp::Upsert, {"Strike", "Bid"}, {{N(100), N(200)}, {N(1), N(2)}})));
+  auto typed = [&](uint32_t r, uint32_t c, const char* text) {
+    t.d.Begin("Typing");
+    t.d.SetInput(sh, r, c, text);
+    t.d.Commit();
+  };
+  SECTION("a new key: the table takes the empty row under it") {
+    t.d.Begin("Insert");
+    t.d.InsertRows(sh, 40, 1);  // taken back with the whole workbook: it would take the new row with it
+    t.d.Commit();
+    typed(5, 9, "note");
+    typed(6, 9, "another");
+    REQUIRE(t.d.UndoDepth() == 3);
+    REQUIRE(Apply(t, Frame(FrameOp::Upsert, {"Strike", "Bid"}, {{N(300)}, {N(3)}})));
+    CHECK(t.d.UndoDepth() == 2);  // the two typed steps
+    REQUIRE(t.d.Undo());
+    CHECK(t.d.GetValue(sh, 6, 9).IsEmpty());
+    REQUIRE(t.d.Undo());
+    CHECK(t.d.GetValue(sh, 5, 9).IsEmpty());
+    CHECK_FALSE(t.d.Undo());
+    const yc::model::Table* tb = yc::model::FindTable(t.d.wb(), "Chain");
+    REQUIRE(tb->Data().Rows() == 3);
+    CHECK(t.d.GetValue(sh, tb->Data().r1, tb->Data().c0).AsDouble() == 300);  // the feed's row stays
+    REQUIRE(t.d.Redo());
+    CHECK(std::string(t.d.GetValue(sh, 5, 9).str()) == "note");
+  }
+  SECTION("rows appended") {
+    typed(5, 9, "note");
+    REQUIRE(Apply(t, Frame(FrameOp::Append, {"Strike", "Bid"}, {{N(300), N(400)}, {N(3), N(4)}})));
+    CHECK(t.d.UndoDepth() == 1);
+    REQUIRE(t.d.Undo());
+    CHECK(t.d.GetValue(sh, 5, 9).IsEmpty());
+    CHECK(yc::model::FindTable(t.d.wb(), "Chain")->Data().Rows() == 4);
+  }
+  SECTION("cells under the table in the way move down: every step ends") {
+    const yc::model::Table* tb = yc::model::FindTable(t.d.wb(), "Chain");
+    typed(tb->Data().r1 + 2, tb->Data().c0, "in the way");  // (the row right under a table would become its next row)
+    typed(5, 9, "note");
+    REQUIRE(Apply(t, Frame(FrameOp::Upsert, {"Strike", "Bid"}, {{N(300), N(400)}, {N(3), N(4)}})));
+    CHECK(t.d.UndoDepth() == 0);
+  }
+  SECTION("a step on cells the table has grown over since: the feed's values stay") {
+    const yc::model::Table* tb = yc::model::FindTable(t.d.wb(), "Chain");
+    const uint32_t r = tb->Data().r1 + 2, c = tb->Data().c0 + static_cast<uint32_t>(tb->ColumnIndex("Bid"));
+    typed(r, c, "7");
+    typed(r, c, "");  // typed and emptied again: two steps on a cell two rows under the table
+    REQUIRE(t.d.UndoDepth() == 2);
+    REQUIRE(Apply(t, Frame(FrameOp::Upsert, {"Strike", "Bid"}, {{N(300), N(400)}, {N(3), N(4)}})));
+    REQUIRE(t.d.UndoDepth() == 2);
+    REQUIRE(t.d.Undo());  // would put 7 back in what is now the last row's Bid
+    CHECK(t.d.GetValue(sh, r, c).AsDouble() == 4);
+    REQUIRE(t.d.Undo());
+    CHECK(t.d.GetValue(sh, r, c).AsDouble() == 4);
+  }
+}

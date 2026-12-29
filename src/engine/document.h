@@ -2229,7 +2229,8 @@ class Document : public formula::SheetResolver {
   std::unordered_map<std::string, BindRt> bind_rt_;
   int64_t input_newest_ns_ = 0, input_oldest_ns_ = 0;
   uint64_t bind_cells_written_ = 0;
-  bool BindGrow(uint32_t sheet, uint32_t table_id, uint32_t rows, std::string* error);
+  // shifted: cells under the table were in the way and moved down (every place below it changed)
+  bool BindGrow(uint32_t sheet, uint32_t table_id, uint32_t rows, std::string* error, bool* shifted = nullptr);
   void BindSyncTimes(BindRt& rt, const model::BoundTable& def, const model::Table& t, size_t rows);
   void BindApplyFormats(const model::BoundTable& def, uint32_t sheet, const Rect& rows);
   void BindRebuildMap(BindRt& rt, uint32_t sheet, const model::Table& t, int key_col);

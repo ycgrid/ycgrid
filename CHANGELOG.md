@@ -33,6 +33,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   reads a sheet that was already freed. The write drops the steps that would take it back, and the version of the
   sheet the write had started from could go with them while the write still read it: memory read after it was
   freed, which can end the program. What a command drops now lives until the command has ended.
+- Ctrl+Z works while a feed adds rows to a live table. A row added at the table's end (a new key, `append`), or a
+  column at its right, ended every step the person had made: beside a blotter that gets a fill every few seconds,
+  Ctrl+Z did nothing. Only the steps taken back with the whole workbook end now, which would take the new rows with
+  them; the others stay. Rows deleted or replaced by the feed, and cells in the table's way pushed down, still end
+  them all: the places below have moved.
 - Ctrl+Z no longer takes back an alert rule, a parameter cell, the safety settings, the change log's lines or the
   file's password. None of them is a step, but a step made before them and taken back with the whole workbook (a row
   inserted, a rule, a name) brought the workbook back as it was then: an alert added since was gone without a word,

@@ -2383,6 +2383,22 @@ class Round12Test(unittest.TestCase):
             safety.remove_parameter(f"'{ws.Name}'!C2")
             safety.on_kill("")
 
+    def test_a_row_the_feed_adds_leaves_the_steps_just_made(self):
+        # a blotter that got a row every few seconds ended every step the person had made: Ctrl+Z did nothing
+        from yc import data, ui
+
+        ws = self.ws
+        t = data.bind(ws, {"Id": [1, 2], "Qty": [10.0, 20.0]}, key="Id", name="Blotter" + ws.Name, at="D10", record=False)
+        self.keys("g:H2|w:1|t:note|k:Enter")
+        t.update({"Id": [3], "Qty": [30.0]}, wait=True)       # a new key: a row at the table's end
+        t.append({"Id": [4], "Qty": [40.0]})
+        t.update({"Id": [4], "Qty": [41.0]}, wait=True)
+        self.assertEqual(ui.state()["undo"]["depth"], 1)
+        self.keys("k:c-Z")
+        self.assertIsNone(ws.Range("H2").Value)
+        self.assertEqual([r[0] for r in ws.Range("E11:E14").Value], [10.0, 20.0, 30.0, 41.0])
+        t.unbind(delete=True)
+
     def test_a_scripts_cut_ends_the_steps_on_the_cells_it_moved(self):
         # Ctrl+Z after a script cut the cell a value was typed in put the value from before the typing back where the
         # cell had been: the list then held both, the old value and the moved one
