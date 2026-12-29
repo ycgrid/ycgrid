@@ -5001,12 +5001,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           }
         }
         // like Excel: the cells move, and formulas that refer to them follow
-        const model::Sheet* from = d.S(sheet);
-        const Rect moved = from ? Clamp(*from, r) : r;
         if (d.MoveCells(sheet, r, dsheet, dest.r0, dest.c0)) {
-          // a person's step on the cells that moved would be taken back at their old places: Ctrl+Z after a typed
-          // value was cut away put the value from before the typing back where the cell had been, beside the moved one
-          d.ForgetStepsOver(sheet, moved, dsheet, Rect{dest.r0, dest.c0, dest.r0 + moved.r1 - moved.r0, dest.c0 + moved.c1 - moved.c0});
+          // the person's steps name places and hold formulas that read places: the cells moved, and the formulas that
+          // read them followed. They end, as when a script sorts or inserts rows: Ctrl+Z after a typed value was cut
+          // away put the value from before the typing back where the cell had been, beside the moved one
+          d.ClearUndo();
           d.GrowTablesOver(dsheet, Rect{dest.r0, dest.c0, dest.r0 + static_cast<uint32_t>(r.Rows()) - 1, dest.c0 + static_cast<uint32_t>(r.Cols()) - 1});
           for (const Rect& m : undone) d.Unmerge(dsheet, m);
         }

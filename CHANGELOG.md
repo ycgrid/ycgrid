@@ -33,6 +33,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   reads a sheet that was already freed. The write drops the steps that would take it back, and the version of the
   sheet the write had started from could go with them while the write still read it: memory read after it was
   freed, which can end the program. What a command drops now lives until the command has ended.
+- Ctrl+Z works while a feed adds rows to a live table. A row added at the table's end (a new key, `append`), or a
+  column at its right, ended every step the person had made: beside a blotter that gets a fill every few seconds,
+  Ctrl+Z did nothing. Only the steps taken back with the whole workbook end now, which would take the new rows with
+  them; the others stay. Rows deleted or replaced by the feed, and cells in the table's way pushed down, still end
+  them all: the places below have moved.
 - Ctrl+Z no longer takes back an alert rule, a parameter cell, the safety settings, the change log's lines or the
   file's password. None of them is a step, but a step made before them and taken back with the whole workbook (a row
   inserted, a rule, a name) brought the workbook back as it was then: an alert added since was gone without a word,
@@ -47,8 +52,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   order an app had handled, its settings. (`ThisWorkbook.Store` already stayed.)
 - Ctrl+Z after a script cut cells to another place (`Range.Cut` with a destination) no longer puts an old value
   back where the cells had been. A value typed over 50, then moved by the script, left both in the list after
-  Ctrl+Z: the typed one where the script had put it and 50 where it had been. The steps on cells a script moved, and
-  the ones before them, end as they do when a script sorts or inserts rows; the steps elsewhere stay.
+  Ctrl+Z: the typed one where the script had put it and 50 where it had been. The person's steps end when a script
+  moves cells, as they do when it sorts or inserts rows: their places, and the places their formulas read, have moved.
 - A table Python feeds by key (`ws.bind`, `update`, `sync`) keeps what the feed sent when a step is taken back. Ctrl+Z
   of a sort of the table, and of any step that is taken back with the whole workbook (rows inserted or deleted, a
   rule, a name, a chart, on any sheet), put the table's cells back as they were when the step was made: quotes and

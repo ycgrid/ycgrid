@@ -1220,9 +1220,6 @@ class Document : public formula::SheetResolver {
   // Python wrote cells, formats or objects (not undoable, ADR 0013): the user's changes stay undoable, except the ones
   // undone by putting a whole version back (they would undo Python's writes too)
   void ForeignWrite();
-  // Python moved the cells of these rectangles (Range.Cut to a destination): a step that puts cells back there by
-  // their places would put them where other cells are now. It goes, with every older one; the steps elsewhere stay
-  void ForgetStepsOver(uint32_t sheet_a, const Rect& a, uint32_t sheet_b, const Rect& b);
   void OutsideStep();  // before a change of the workbook that no step holds (document_safety.cpp)
   size_t undo_limit = 100;
   // the cells the undo list may hold the old versions of, summed over its steps: past it the oldest steps go, the
@@ -2229,7 +2226,8 @@ class Document : public formula::SheetResolver {
   std::unordered_map<std::string, BindRt> bind_rt_;
   int64_t input_newest_ns_ = 0, input_oldest_ns_ = 0;
   uint64_t bind_cells_written_ = 0;
-  bool BindGrow(uint32_t sheet, uint32_t table_id, uint32_t rows, std::string* error);
+  // shifted: cells under the table were in the way and moved down (every place below it changed)
+  bool BindGrow(uint32_t sheet, uint32_t table_id, uint32_t rows, std::string* error, bool* shifted = nullptr);
   void BindSyncTimes(BindRt& rt, const model::BoundTable& def, const model::Table& t, size_t rows);
   void BindApplyFormats(const model::BoundTable& def, uint32_t sheet, const Rect& rows);
   void BindRebuildMap(BindRt& rt, uint32_t sheet, const model::Table& t, int key_col);

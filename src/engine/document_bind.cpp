@@ -215,7 +215,8 @@ void Document::KeepLiveTableValues(const model::Workbook& left, const model::Wor
     std::vector<bool> take(static_cast<size_t>(d.Rows()), regions == nullptr);
     bool any = regions == nullptr;
     if (regions) {
-      if (!ms) continue;  // (what the step left isn't known: its cells stay as they were put back)
+      // (without the workbook the step left, the table wasn't under the step's cells then: it has grown over them
+      // since, and what it holds there is the feed's)
       for (const CellChange& rg : *regions) {
         if (rg.sheet != sid || (rg.source & kUndoFormatOnly) || !rg.rect.Intersects(d)) continue;
         for (uint32_t r = std::max(rg.rect.r0, d.r0); r <= std::min(rg.rect.r1, d.r1); ++r) take[r - d.r0] = true;
@@ -456,7 +457,7 @@ void Document::BindFlushTable(const std::string& name, BindRt& rt, int64_t now, 
 }
 
 // adds rows at the end of the table body; cells below move down when they aren't empty
-bool Document::BindGrow(uint32_t sheet, uint32_t table_id, uint32_t rows, std::string* error) {
+bool Document::BindGrow(uint32_t sheet, uint32_t table_id, uint32_t rows, std::string* error, bool* shifted) {
   const Table* t = TableById(sheet, table_id);
   if (!t || rows == 0) return t != nullptr;
   if (t->range.r1 + rows >= S(sheet)->row_limit) EnsureRowLimit(sheet, t->range.r1 + rows);
@@ -468,6 +469,7 @@ bool Document::BindGrow(uint32_t sheet, uint32_t table_id, uint32_t rows, std::s
   }
   // the first data row of a new table is the blank row AddTable made: fill it before adding more
   if (!empty && !InsertCells(sheet, band, true)) return false;  // refused: the table would take the cells in the way
+  if (!empty && shifted) *shifted = true;
   t = TableById(sheet, table_id);
   if (!t) return false;
   const Rect old_body = t->Data();
@@ -546,7 +548,11 @@ bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindRe
   if (Refuse(sid, &t->range)) return fail(TR("The sheet is protected"));
   const uint32_t tid = t->id;
   BindRt& rt = bind_rt_[Lower(def.name)];
-  bool structural = false;
+  // structural: cells moved (rows deleted, cells under or beside the table pushed away): the person's steps name
+  // places that are others now, and all end. grew: the table took empty cells at its end, and nothing moved: only the
+  // steps taken back with the whole workbook end (they would take the new rows back), as when a script writes cells.
+  // A blotter that got a row every few seconds ended every step the person had made
+  bool structural = false, grew = false;
   // columns: unknown ones are added at the right of the table
   std::vector<int> col_of(f.names.size(), -1);
   for (size_t i = 0; i < f.names.size(); ++i) {
@@ -560,8 +566,11 @@ bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindRe
         Rect nr = t->range;
         nr.c1 += 1;
         if (!ResizeTable(sid, tid, nr, error)) return false;
+        grew = true;
       } else if (!TableInsertColumn(sid, tid, -1)) {
         return fail(TR("The column couldn't be added: ") + f.names[i]);
+      } else {
+        structural = true;
       }
       t = TableById(sid, tid);
       const uint32_t c = t->range.c1;
@@ -569,7 +578,6 @@ bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindRe
       SyncTableHeaders(sid);
       t = TableById(sid, tid);
       idx = t->ColumnIndex(f.names[i]);
-      structural = true;
     }
     col_of[i] = idx;
   }
@@ -636,7 +644,7 @@ bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindRe
       const uint32_t have = t->HasData() ? static_cast<uint32_t>(d.Rows()) : 0;
       if (f.nrows > have) {
         if (!BindGrow(sid, tid, f.nrows - have, error)) return false;
-        structural = true;
+        structural = true;  // (the rows before were cleared and written anew: Replace)
       } else if (f.nrows < have && f.nrows > 0) {
         Rect nr = t->range;
         nr.r1 = d.r0 + f.nrows - 1;
@@ -681,8 +689,9 @@ bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindRe
         const uint32_t have = tt->HasData() ? static_cast<uint32_t>(tt->Data().Rows()) : 0;
         const uint32_t need = rows + static_cast<uint32_t>(fresh.size());
         if (need > have) {
-          if (!BindGrow(sid, tid, need - have, error)) return false;
-          structural = true;
+          bool shifted = false;
+          if (!BindGrow(sid, tid, need - have, error, &shifted)) return false;
+          (shifted ? structural : grew) = true;
         }
         for (size_t j = 0; j < fresh.size(); ++j) {
           target[fresh[j]] = rows + static_cast<uint32_t>(j);
@@ -801,6 +810,7 @@ bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindRe
   }
   bind_cells_written_ += res.cells;
   if (structural) ClearUndo();
+  else if (grew) ForeignWrite();
   res.rows = rt.rows;
   if (result) *result = res;
   wb_.dirty = true;

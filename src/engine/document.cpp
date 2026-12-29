@@ -5152,25 +5152,6 @@ void Document::ForeignWrite() {
   if (std::any_of(redo_.begin(), redo_.end(), [](const UndoEntry& e) { return !e.Selective(); })) DropUndo(std::move(redo_));
 }
 
-void Document::ForgetStepsOver(uint32_t sheet_a, const Rect& a, uint32_t sheet_b, const Rect& b) {
-  auto over = [&](const UndoEntry& e) {
-    if (!e.Selective()) return true;
-    for (const CellChange& rg : e.regions) {
-      if ((rg.sheet == sheet_a && rg.rect.Intersects(a)) || (rg.sheet == sheet_b && rg.rect.Intersects(b))) return true;
-    }
-    return false;
-  };
-  for (size_t i = undo_.size(); i-- > 0;) {
-    if (!over(undo_[i])) continue;
-    // (with every older one: undoing an older step across it would skip a change)
-    std::vector<UndoEntry> gone(std::make_move_iterator(undo_.begin()), std::make_move_iterator(undo_.begin() + static_cast<std::ptrdiff_t>(i) + 1));
-    undo_.erase(undo_.begin(), undo_.begin() + static_cast<std::ptrdiff_t>(i) + 1);
-    DropUndo(std::move(gone));
-    break;
-  }
-  if (std::any_of(redo_.begin(), redo_.end(), over)) DropUndo(std::move(redo_));
-}
-
 void Document::MarkWholeIfOtherStateChanged(UndoEntry& e) const {
   if (!e.Selective()) return;
   const model::Workbook& a = e.wb;  // before the change
