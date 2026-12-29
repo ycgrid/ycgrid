@@ -52,8 +52,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   order an app had handled, its settings. (`ThisWorkbook.Store` already stayed.)
 - Ctrl+Z after a script cut cells to another place (`Range.Cut` with a destination) no longer puts an old value
   back where the cells had been. A value typed over 50, then moved by the script, left both in the list after
-  Ctrl+Z: the typed one where the script had put it and 50 where it had been. The steps on cells a script moved, and
-  the ones before them, end as they do when a script sorts or inserts rows; the steps elsewhere stay.
+  Ctrl+Z: the typed one where the script had put it and 50 where it had been. The person's steps end when a script
+  moves cells, as they do when it sorts or inserts rows: their places, and the places their formulas read, have moved.
 - A table Python feeds by key (`ws.bind`, `update`, `sync`) keeps what the feed sent when a step is taken back. Ctrl+Z
   of a sort of the table, and of any step that is taken back with the whole workbook (rows inserted or deleted, a
   rule, a name, a chart, on any sheet), put the table's cells back as they were when the step was made: quotes and
