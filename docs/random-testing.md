@@ -6,7 +6,7 @@ the right values is closed as `ignored`, without measuring it in Excel.
 
 | Tool | What it does | What fails |
 |---|---|---|
-| `scripts/common_use.py` | an afternoon of ordinary work on a trade list, its price list, summary and common functions: typing, sorting, filtering, inserting, Undo, PivotTables, saving, `.xlsx`, `.csv`; 40 to 400 rows, or 300,000 with `--big` | any cell of any sheet that isn't what a Python model says, an error, a dialog left open, a window still for 3 s |
+| `scripts/common_use.py` | an afternoon of ordinary work on a trade list, its price list, summary and common functions: typing, sorting, filtering, inserting, Undo, PivotTables, saving, `.xlsx`, `.csv`, a quote board a feed writes; 40 to 400 rows, or 300,000 with `--big` | any cell of any sheet that isn't what a Python model says, an error, a dialog left open, a window still for 3 s |
 | `tests/fuzz/doc_fuzz.cpp` (`yc_doc_fuzz`) | the engine alone, thousands of random steps a second (`--more`, `--wide`, `--gaps`, `--xlsx`) | Undo / Redo or a saved file that doesn't give back the same content, an exception |
 | `tests/fuzz/open_fuzz.cpp` (`yc_open_fuzz`) | damaged copies of workbook files, thousands a second: a change inside a `.ycg` chunk with its checksums made right, inside an `.xlsx` part, in a `.csv` | a crash, a hang, memory taken by a length the file gave |
 | `tests/fuzz/input_fuzz.cpp` (`yc_input_fuzz`) | any text, a million a minute: typed into a cell, given to the functions that read text, as a number format, as a line of a file | a crash, a hang, a cell's value that a save doesn't give back |
