@@ -31,8 +31,9 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   that takes all by value and names the view holds a copy of it, its selection's areas too.
 - A change on one sheet rebuilds that sheet's dependencies (`RebuildForSheet`), not the workbook's (`RebuildAll`); a
   change that writes no value (hiding, a width) goes through `MarkRowsColsChanged`, never `MarkChanged`.
-- Dropping large state (undo entries, snapshots) goes to a release thread (`release_later`, `ReleaseLater`). Undo is
-  bounded by the cells it holds (`undo_cell_budget`); what an entry keeps beside its version is shared.
+- Dropping large state (undo entries, snapshots) goes to a release thread (`release_later`, `ReleaseLater`) once the
+  command that dropped it has ended. Undo is bounded by what its steps keep (`undo_cell_budget`): an entry weighs the
+  tiles no later version shares, not only the cells its step names; what it keeps beside its version is shared.
 - What is kept to save work (`RangeCache`, `SharedPivotSource`) is made only after the work it saves was done a few times,
   and is bounded by the cells it holds: a form for each window of `=AVERAGE(B2:B201)` filled 8 GB.
 - A calculation over many formulas goes through `EvaluatePendingTogether`, in manual calculation and for one sheet too.

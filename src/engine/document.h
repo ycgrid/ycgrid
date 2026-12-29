@@ -1222,7 +1222,8 @@ class Document : public formula::SheetResolver {
   size_t undo_limit = 100;
   // the cells the undo list may hold the old versions of, summed over its steps: past it the oldest steps go, the
   // newest always stays (finder f21-5: 40 fills of a million formulas kept 21 GB and memory ran out; a step keeps what
-  // it replaced, about 250 bytes a formula cell)
+  // it replaced, about 250 bytes a formula cell). A step weighs the cells it changed, and once the next step is made,
+  // the tiles it keeps that no later version shares, whoever wrote them since (Commit)
   uint64_t undo_cell_budget = 12'000'000;
 
   // ---- Recalculation ----

@@ -1547,14 +1547,16 @@ TEST_CASE("finder f21-1: a ticking topic doesn't empty the undo list; Undo of de
 
 TEST_CASE("finder f21-5: the undo list keeps a budget of cells, dropping its oldest steps") {
   yctest::Doc t;
-  t.d.undo_cell_budget = 2500;
+  t.d.undo_cell_budget = 40'000;
   for (int i = 0; i < 5; ++i) {
     t.d.Begin("Fill");
     std::vector<yc::core::Value> v(1000, yc::core::Value::Number(i));
     t.d.SetValues(t.sheet(), yc::core::Rect{0, 0, 999, 0}, v, yc::engine::kSrcUser);
     t.d.Commit();
   }
-  CHECK(t.d.UndoDepth() == 2);  // two steps of 1,000 cells fit in 2,500
+  // a step keeps the four tiles its 1,000 cells are in (16,384 cells): two of them fit in 40,000, with the newest,
+  // which weighs its 1,000 cells until the next step tells what it keeps
+  CHECK(t.d.UndoDepth() == 3);
   t.d.Undo();
   CHECK(t.V("A1").AsDouble() == 3);
 }
