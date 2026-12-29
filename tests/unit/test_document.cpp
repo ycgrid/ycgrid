@@ -1720,6 +1720,77 @@ TEST_CASE("a step taken back keeps what a script keeps in the sheet's store, and
   CHECK(t.d.wb().protect_structure);
 }
 
+TEST_CASE("a step taken back leaves alerts, parameter cells, safety settings, the change log and the file's password") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  auto typed = [&] {
+    t.d.Begin("Typing");
+    t.d.SetInput(sh, 3, 3, "9");
+    t.d.Commit();
+  };
+  auto inserted = [&] {
+    t.d.Begin("Insert");
+    t.d.InsertRows(sh, 8, 1);  // taken back with the whole workbook
+    t.d.Commit();
+  };
+  inserted();
+  typed();
+  REQUIRE(t.d.UndoDepth() == 2);
+  SECTION("an alert rule set in its dialog or by a script") {
+    yc::model::AlertRule rule;
+    rule.name = "Limit";
+    rule.sheet = sh;
+    rule.range = Rect::Cell(0, 0);
+    t.d.SetAlert(rule);
+    CHECK(t.d.UndoDepth() == 1);  // the step taken back by its cell stays
+    REQUIRE(t.d.Undo());
+    CHECK_FALSE(t.d.Undo());
+    CHECK(t.d.wb().alerts->size() == 1);
+    inserted();
+    CHECK(t.d.RemoveAlert("Limit"));
+    CHECK_FALSE(t.d.Undo());
+    CHECK(t.d.wb().alerts->empty());
+  }
+  SECTION("a parameter cell") {
+    yc::model::ParameterDef def;
+    def.sheet = sh;
+    def.row = 0;
+    def.col = 0;
+    def.has_max = true;
+    def.max = 10;
+    REQUIRE(t.d.SetParameter(def, nullptr));
+    CHECK(t.d.UndoDepth() == 1);
+    REQUIRE(t.d.Undo());
+    CHECK_FALSE(t.d.Undo());
+    CHECK(t.d.wb().parameters->size() == 1);
+  }
+  SECTION("the safety settings") {
+    yc::model::SafetySettings s = *t.d.wb().safety;
+    s.kill_macro = "flatten_all";
+    t.d.SetSafetySettings(s);
+    CHECK(t.d.UndoDepth() == 1);
+    REQUIRE(t.d.Undo());
+    CHECK_FALSE(t.d.Undo());
+    CHECK(t.d.wb().safety->kill_macro == "flatten_all");
+  }
+  SECTION("the change log and the file's password stay, with the steps") {
+    yc::model::AuditEntry e;
+    e.kind = "order";
+    e.target = "TXF";
+    t.d.AddAudit(e);
+    t.d.wb_mut().open_password = "secret";
+    CHECK(t.d.UndoDepth() == 2);  // a line of the log ends no step
+    REQUIRE(t.d.Undo());
+    REQUIRE(t.d.Undo());
+    CHECK(t.d.wb().audit_log->size() == 1);
+    CHECK(t.d.wb().open_password == "secret");
+    REQUIRE(t.d.Redo());
+    CHECK(t.d.wb().audit_log->size() == 1);
+    CHECK(t.d.wb().open_password == "secret");
+  }
+}
+
 TEST_CASE("a script's cut ends the steps on the cells it moved, and those before them") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();

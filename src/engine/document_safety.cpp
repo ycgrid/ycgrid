@@ -29,6 +29,13 @@ const ParameterDef* Document::ParameterAt(uint32_t sheet, uint32_t r, uint32_t c
   return nullptr;
 }
 
+// Parameter cells, alert rules and the safety settings are set in their dialogs or by a script, not in a step. A step
+// made before and taken back with the whole workbook would take them back too: an alert rule gone without a word, a
+// parameter's limits, the kill switch's macro. Such steps end, as they do when a script writes cells (ForeignWrite)
+void Document::OutsideStep() {
+  if (txn_depth_ == 0 && !(undo_.empty() && redo_.empty())) ForeignWrite();
+}
+
 bool Document::SetParameter(ParameterDef def, std::string* error) {
   if (RefuseReadOnly(def.sheet)) return false;  // read-only mode: parameters, alerts and safety settings stay
   if (!S(def.sheet)) {
@@ -39,6 +46,7 @@ bool Document::SetParameter(ParameterDef def, std::string* error) {
     if (error) *error = TR("The minimum is larger than the maximum");
     return false;
   }
+  OutsideStep();
   auto& v = wb_.parameters.mut();
   bool replaced = false;
   for (auto& p : v) {
@@ -55,6 +63,7 @@ bool Document::SetParameter(ParameterDef def, std::string* error) {
 
 bool Document::RemoveParameter(uint32_t sheet, uint32_t r, uint32_t c) {
   if (RefuseReadOnly(sheet)) return false;
+  OutsideStep();
   auto& v = wb_.parameters.mut();
   const size_t n = v.size();
   v.erase(std::remove_if(v.begin(), v.end(), [&](const ParameterDef& p) { return p.sheet == sheet && p.row == r && p.col == c; }), v.end());
@@ -116,12 +125,14 @@ void Document::AddAudit(AuditEntry e) {
 
 void Document::SetSafetySettings(const model::SafetySettings& s) {
   if (RefuseReadOnly()) return;
+  OutsideStep();
   wb_.safety.mut() = s;
   wb_.dirty = true;
 }
 
 void Document::SetAlert(model::AlertRule rule) {
   if (RefuseReadOnly(rule.sheet)) return;
+  OutsideStep();
   auto& v = wb_.alerts.mut();
   for (auto& r : v) {
     if (Lower(r.name) == Lower(rule.name)) {
@@ -136,6 +147,7 @@ void Document::SetAlert(model::AlertRule rule) {
 
 bool Document::RemoveAlert(const std::string& name) {
   if (RefuseReadOnly()) return false;
+  OutsideStep();
   auto& v = wb_.alerts.mut();
   const size_t n = v.size();
   v.erase(std::remove_if(v.begin(), v.end(), [&](const model::AlertRule& r) { return Lower(r.name) == Lower(name); }), v.end());

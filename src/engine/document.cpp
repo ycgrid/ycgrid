@@ -5447,6 +5447,8 @@ void Document::RestoreFrom(model::Workbook&& target, const std::vector<CellChang
   if (effects && (now == target.store->end() || now->second != *effects)) target.store.mut()["view.theme_effects"] = *effects;
   if (!effects && now != target.store->end()) target.store.mut().erase("view.theme_effects");
   target.doc_props = wb_.doc_props;
+  target.audit_log = wb_.audit_log;          // the change log only grows: nothing takes an entry back
+  target.open_password = wb_.open_password;  // (File > Info > Encrypt with Password is no step either)
   target.path = wb_.path;
   target.layout_json = wb_.layout_json;
   target.dirty = true;

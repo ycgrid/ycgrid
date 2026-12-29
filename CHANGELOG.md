@@ -33,6 +33,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   reads a sheet that was already freed. The write drops the steps that would take it back, and the version of the
   sheet the write had started from could go with them while the write still read it: memory read after it was
   freed, which can end the program. What a command drops now lives until the command has ended.
+- Ctrl+Z no longer takes back an alert rule, a parameter cell, the safety settings, the change log's lines or the
+  file's password. None of them is a step, but a step made before them and taken back with the whole workbook (a row
+  inserted, a rule, a name) brought the workbook back as it was then: an alert added since was gone without a word,
+  the kill switch had no macro again, a parameter lost its limits, the change log its newest lines, and the next save
+  wrote the file without its password. They stay now, whatever is taken back.
 - A sheet's protection can't be taken off with Ctrl+Z. A step made before the sheet was protected (a row inserted,
   a rule, a name) and taken back afterwards brought the workbook back as it was then, unprotected, whatever the
   password; the other steps put earlier values back into locked cells. Protecting a sheet or the workbook's structure
