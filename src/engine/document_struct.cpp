@@ -1168,6 +1168,26 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     const Sheet* fsh = S(KeySheet(k));
     if (moved_to(k, &r, &c) && fsh && fsh->GetFormula(r, c)) cycle_readers_.push_back(Key(KeySheet(k), r, c));
   }
+  // the cells that asked a Python function or a web request are known by their places: at their new places an answer
+  // still to come reaches them, and so does the question asked again when the host starts anew (a slow function's
+  // cell under an inserted row waited for good)
+  if (!udf_cells_.empty() || !udf_no_host_cells_.empty()) {
+    for (auto& [key, cells] : udf_cells_) {
+      if (std::none_of(cells.begin(), cells.end(), [&](uint64_t k) { return KeySheet(k) == sheet; })) continue;
+      std::unordered_set<uint64_t> at_now;
+      for (const uint64_t k : cells) {
+        uint32_t r, c;
+        if (moved_to(k, &r, &c)) at_now.insert(Key(KeySheet(k), r, c));
+      }
+      cells = std::move(at_now);
+    }
+    size_t n = 0;
+    for (const uint64_t k : udf_no_host_cells_) {
+      uint32_t r, c;
+      if (moved_to(k, &r, &c)) udf_no_host_cells_[n++] = Key(KeySheet(k), r, c);
+    }
+    udf_no_host_cells_.resize(n);
+  }
   // a table the shift moved may lie beside formulas now whose reference to their own row of it named no cells
   ReadTablesAgain();
   RebuildTopicCells();  // after the rebuild emptied the pending set: the =QUOTE cells are calculated at their new places
@@ -3258,10 +3278,18 @@ uint32_t Document::CopySheet(uint32_t id, int32_t new_index) {
     for (auto [r, c, fid] : cells) RegisterFormulaCell(nid, r, c, fid, true);  // new cells: nothing to take out first
     register_pending_ = true;
     // a =QUOTE of the copy is calculated once: a formula hears of its topic from the calculation that asks for it, and
-    // the copy's showed the values they were copied with whatever was pushed since
+    // the copy's showed the values they were copied with whatever was pushed since. So is one that calls a Python
+    // function, whose answer goes to the cells that asked: the copy of a cell still waiting waited for good, and the
+    // copies kept their values when the host, started again, answered otherwise
     if (!topics_.empty()) {
       for (const auto& [r, c, fid] : cells) {
         if (UsesTopics(fid)) AddPending(Key(nid, r, c));
+      }
+    }
+    if (!udf_cells_.empty() || !udf_no_host_cells_.empty()) {
+      for (const auto& [r, c, fid] : cells) {
+        const auto* f = Formula(fid);
+        if ((f && (f->flags & model::FormulaDef::kUdf)) || ns->GetValue(r, c).IsPending()) AddPending(Key(nid, r, c));
       }
     }
     // a copy of a sheet whose calculation is off calculates (Excel 16, measured: the copy's EnableCalculation is True

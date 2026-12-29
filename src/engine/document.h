@@ -1268,6 +1268,8 @@ class Document : public formula::SheetResolver {
   void MarkAllVolatileDirty();
   const CalcStats& last_stats() const { return stats_; }
   bool has_pending() const { return !pending_.empty() || !late_marks_.empty(); }
+  // the calls of Python functions (and web requests) asked and not answered yet, while a host is there to answer
+  size_t CallsWaiting() const { return provider ? udf_requested_.size() : 0; }
   bool IsPendingCell(uint32_t sheet, uint32_t r, uint32_t c) const { return IsPending(Key(sheet, r, c)); }  // for tests
   // the cells of a rectangle that wait to be calculated (Format Stale Values draws the ones in view), at most `cap`
   void PendingIn(uint32_t sheet, const Rect& rect, size_t cap, std::vector<uint64_t>* out) const;
@@ -2151,6 +2153,7 @@ class Document : public formula::SheetResolver {
   // cell (finder f21-7: the moved cells stopped ticking and a tick recalculated whatever had moved into the old place)
   void RebuildTopicCells();
   bool UsesTopics(uint32_t fid);  // the formula calls QUOTE or STREAM
+  void RebuildUdfCells();         // the same for the formulas that call a Python function, after a version came back
   bool topic_formulas_ = false;   // such a formula was registered or calculated since a rebuild found none
   // the sheets' live bindings (Sheet::live) as they were when topics_'s bound cells were worked out: a sheet's map
   // shared or another sheet list means the index is worked out again (RefreshLiveIndex)

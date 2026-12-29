@@ -7,7 +7,17 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Changed
+- `Application.CalculationState` is `xlCalculating` while Python functions the formulas called haven't answered yet, so
+  a macro can wait for their cells. It was `xlDone` as soon as the request returned, and a cell that adds a waiting
+  call to an error shows the error meanwhile, so the cells didn't tell either.
+
 ### Fixed
+- A formula that calls a slow Python function gets its answer though its cell moved while the function ran (a row or
+  column inserted or deleted, cells inserted), and so do the cells of a copy made of its sheet meanwhile. The answer
+  went to the place that had asked: the moved cell and the copy's kept waiting until something else calculated
+  them. Moved cells and copies also follow when the project is loaded again and a function answers otherwise, and a
+  step taken back after the answer came no longer leaves the cell waiting.
 - A copied sheet's `=QUOTE` and `=STREAM` cells follow their feed. They kept the values the sheet was copied with,
   whatever was pushed since, while the sheet they came from went on: a copy of a quote board showed old prices until
   the workbook was calculated in full or opened again.

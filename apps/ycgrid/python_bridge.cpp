@@ -6485,6 +6485,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   }
   if (m == "calc.get") {
     return eng.Call([&](Document& d) {
+      // (what was written or answered just before is calculated first, as before a read of the cells: an answer's
+      // cells may ask the next function)
+      d.SettleForRead();
       MV x = MV::Map();
       x.Set("auto", MV::Bool(d.auto_calc));
       x.Set("data_tables", MV::Bool(d.auto_data_tables));
@@ -6494,6 +6497,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       // Application.CalculationState: formulas waiting (manual calculation; with automatic calculation they are done by
       // the time any request reads them)
       x.Set("pending", MV::Bool(!d.auto_calc && d.has_pending()));
+      // ... and xlCalculating while Python functions (or web requests) the formulas asked haven't answered: a cell
+      // that adds a waiting call to an error shows the error meanwhile, so the cells don't tell
+      x.Set("waiting", MV::Int(static_cast<int64_t>(d.CallsWaiting())));
       return x;
     });
   }

@@ -277,6 +277,84 @@ TEST_CASE("The Python host starting again asks each call once; the cells keep th
   t.d.provider = nullptr;
 }
 
+TEST_CASE("A Python function's answer reaches the cell that asked wherever the cell went meanwhile") {
+  // (a slow function: rows move, the sheet is copied or a step is taken back before or after the answer comes)
+  using yc::core::Value;
+  const auto ask = [](yctest::Doc& t, CountingProvider& pv) {
+    t.d.provider = &pv;
+    t.d.ProviderChanged();
+    t.Set("A3", "5");
+    t.Set("B3", "=MYFN(A3)");  // asked, not answered yet
+    REQUIRE(pv.keys.size() == 1);
+    REQUIRE(t.V("B3").IsPending());
+  };
+  const auto rows = [](yctest::Doc& t) {
+    t.d.Begin("rows");
+    t.d.InsertRows(t.sheet(), 1, 1);
+    t.d.Commit();
+    t.d.Recalc();
+  };
+  SECTION("a row inserted above before the answer") {
+    yctest::Doc t;
+    CountingProvider pv;
+    ask(t, pv);
+    rows(t);
+    t.d.SetUdfResult(pv.keys[0], Value::Number(50));
+    t.d.Recalc();
+    CHECK(t.N("B4") == 50);
+    t.d.provider = nullptr;
+  }
+  SECTION("the row taken back after the answer") {
+    yctest::Doc t;
+    CountingProvider pv;
+    ask(t, pv);
+    rows(t);
+    t.d.SetUdfResult(pv.keys[0], Value::Number(50));
+    t.d.Recalc();
+    REQUIRE(t.d.Undo());  // the version that comes back holds the cell still waiting
+    t.d.Recalc();
+    CHECK(t.N("B3") == 50);
+    t.d.provider = nullptr;
+  }
+  SECTION("the sheet copied before the answer") {
+    yctest::Doc t;
+    CountingProvider pv;
+    ask(t, pv);
+    const uint32_t cp = t.d.CopySheet(t.sheet());
+    REQUIRE(cp != 0);
+    t.d.Recalc();
+    t.d.SetUdfResult(pv.keys[0], Value::Number(50));
+    t.d.Recalc();
+    CHECK(t.N("B3") == 50);
+    CHECK(t.N("B3", cp) == 50);
+    CHECK(pv.keys.size() == 1);  // (one question for both)
+    t.d.provider = nullptr;
+  }
+  SECTION("the host started again answers otherwise: cells that moved, and a copy's, follow") {
+    yctest::Doc t;
+    CountingProvider pv;
+    ask(t, pv);
+    t.d.SetUdfResult(pv.keys[0], Value::Number(50));
+    t.d.Recalc();
+    REQUIRE(t.N("B3") == 50);
+    rows(t);
+    const uint32_t cp = t.d.CopySheet(t.sheet());
+    REQUIRE(cp != 0);
+    t.d.Recalc();
+    t.d.provider = nullptr;
+    t.d.ProviderChanged();
+    t.d.provider = &pv;
+    t.d.ProviderChanged();
+    t.d.RecalcUdfCells();
+    REQUIRE(pv.keys.size() == 2);
+    t.d.SetUdfResult(pv.keys[1], Value::Number(70));
+    t.d.Recalc();
+    CHECK(t.N("B4") == 70);
+    CHECK(t.N("B4", cp) == 70);
+    t.d.provider = nullptr;
+  }
+}
+
 TEST_CASE("Formulas calculated without a host are asked when it comes only if they call one of its functions") {
   yctest::Doc t;
   CountingProvider pv;

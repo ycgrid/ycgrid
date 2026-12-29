@@ -4616,6 +4616,23 @@ void Document::UpdateTopic(const std::string& topic, Value v) {
   }
 }
 
+void Document::RebuildUdfCells() {
+  // the cells that asked a Python function are known by their places, as a topic's cells are: where a whole version
+  // comes back they are found again by calculating them (the answer is kept for those that had it; one still waiting
+  // hears of it at its place now). A version taken back after the answer came held the cell still waiting.
+  if (udf_cells_.empty() && udf_no_host_cells_.empty()) return;
+  for (const auto& sc : wb_.sheets) {
+    const Sheet& sh = sc.get();
+    sh.meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
+      if (t.formula_count == 0) return;
+      for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
+        const auto* f = t.formula[idx] ? Formula(t.formula[idx]) : nullptr;
+        if (f && (f->flags & model::FormulaDef::kUdf)) AddPending(Key(sh.id, rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows));
+      }
+    });
+  }
+}
+
 bool Document::UsesTopics(uint32_t fid) {
   if (auto it = topic_formula_.find(fid); it != topic_formula_.end()) return it->second;
   bool found = false;
@@ -5399,6 +5416,7 @@ bool Document::Undo() {
   extra_src_bits = bits;
   ReapplyLiveValues();  // the version taken back holds older prices: the latest go in again (finder f21-1)
   RebuildTopicCells();  // (and the =QUOTE cells where the version has them: finder f21-7)
+  if (redo.structural) RebuildUdfCells();
   redo_.push_back(std::move(redo));
   return true;
 }
@@ -5439,6 +5457,7 @@ bool Document::Redo() {
   extra_src_bits = bits;
   ReapplyLiveValues();
   RebuildTopicCells();  // (and the =QUOTE cells where the version has them: finder f21-7)
+  if (undo.structural) RebuildUdfCells();
   undo_.push_back(std::move(undo));
   return true;
 }

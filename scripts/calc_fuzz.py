@@ -3,7 +3,7 @@ r"""Random edits against a hidden YCGrid, checked against what the answer must b
 docs/random-testing.md).
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\calc_fuzz.py --mode recalc|undo|files [--names] [--tables] [--data] [--lists] [--edits] [--arrays] [--sheets] [--live]
-        [--manual] [--seed N] [--steps S] [--exe path]
+        [--udf] [--manual] [--seed N] [--steps S] [--exe path]
 
 recalc: Python writes values and formulas (sums, lookups, whole columns and rows, OFFSET, ROW(), dynamic arrays,
         other sheets) and inserts / deletes rows, columns and cells, cuts, copies, clears, copies and deletes sheets.
@@ -27,6 +27,9 @@ recalc: Python writes values and formulas (sums, lookups, whole columns and rows
         --sheets: sheets renamed and moved, references through several sheets (Sheet1:Sheet3!A1), INDIRECT.
         --live: =QUOTE cells and formulas over them, with values pushed to their topics between the steps: each
         =QUOTE cell must show the last value pushed, wherever the steps moved it.
+        --udf: formulas that call Python functions of the workbook's project, one of them slow: its answers come
+        while the next steps move the cells that asked. No cell may wait for good, and each shows what its
+        function gives for the cell it reads.
         --manual: calculation is manual and several steps wait together for Calculate (F9), so what waits has to
         move with the rows, columns and cells that are inserted, deleted, cut and sorted meanwhile.
 undo:   the same kinds of changes made in the UI (typing, Insert / Delete rows and columns, Ctrl+D, Delete, copy and
@@ -68,8 +71,43 @@ class Fuzz:
         # arrays wait). After every step, such a mistake never met the step that shows it
         self.check = random.Random(a.seed * 7919 + 1)
         self.pushed = {}   # --live: topic -> the last value pushed
-        self.p = yc.launch(hidden=True, exe=a.exe, lang="en", size=(1600, 900))
+        self.p = yc.launch(self.project() if a.udf else None, hidden=True, exe=a.exe, lang="en", size=(1600, 900))
         self.conn = yc.connect(target=self.p.pid)
+        self.waited = False   # --udf: a cell that waited for good was reported
+        if a.udf:   # the Python host is up when a function answers
+            ws = yc.excel.Worksheets(1)
+            ws.Range("Z200").Formula = "=Twice(21)"
+            end = time.time() + 60
+            while time.time() < end and ws.Range("Z200").Value2 != 42:
+                time.sleep(0.2)
+            if ws.Range("Z200").Value2 != 42:
+                raise RuntimeError("the workbook's Python host didn't answer in 60 s")
+            ws.Range("Z200").ClearContents()
+
+    def project(self):
+        """--udf: a workbook in a project of its own, whose main.py holds the functions the formulas call."""
+        import shutil
+        import subprocess
+
+        import yc
+
+        proj = os.path.join(tempfile.gettempdir(), f"calc_fuzz_udf{self.a.seed}")
+        shutil.rmtree(proj, ignore_errors=True)
+        lib = os.path.join(os.path.dirname(os.path.abspath(self.a.exe)), "python")
+        subprocess.run([sys.executable, "-E", "-s", "-c", f"import sys;sys.path.insert(0,r'{lib}');from yc.cli import main;sys.exit(main())",
+                        "init", proj, "--sheet", "Sheet1=Sheet1"], check=True, capture_output=True)
+        with open(os.path.join(proj, "main.py"), "w", encoding="utf-8") as f:
+            f.write("from yc.excel import *\nimport time\n\n\n@udf\ndef Twice(x):\n    return x * 2\n\n\n"
+                    "@udf\ndef Slow(x):\n    time.sleep(0.05)\n    return x + 1\n")
+        book = os.path.join(proj, "Book.ycg")
+        p0 = yc.launch(hidden=True, exe=self.a.exe, lang="en")
+        try:
+            yc.connect(target=p0.pid)
+            yc.excel.ThisWorkbook.SaveAs(book)
+        finally:
+            p0.terminate()
+            p0.wait(10)
+        return book
 
     # ---- what to write ----
     def cell(self):
@@ -93,6 +131,9 @@ class Fuzz:
                              f"=IF({self.cell()}>20,Rate,Twice)"])
         if self.a.tables and r.random() < 0.3:
             return self.table_formula()
+        if self.a.udf and r.random() < 0.3:
+            return r.choice([f"=Twice({self.cell()})", f"=Slow({self.cell()})", f"=Twice({self.cell()})", f"=Slow({self.cell()})+Twice({self.cell()})",
+                             f"=IFERROR(Twice(SUM({self.rng()})),0)", f"=IFERROR(Slow({self.cell()})*2,-1)"])
         if self.a.live and r.random() < 0.3:
             t, u = r.randint(0, 15), r.randint(0, 15)
             return r.choice([f"=QUOTE(BQT{t}BQ)", f"=QUOTE(BQT{t}BQ)", f"=QUOTE(BQT{t}BQ)*2+{self.cell()}",
@@ -153,11 +194,40 @@ class Fuzz:
     def snap(self):
         from yc import excel as X
 
+        if self.a.udf:   # the cells are read once the Python functions asked so far have answered
+            end = time.time() + 15
+            while X.Application.CalculationState == 1 and time.time() < end:
+                time.sleep(0.02)
         out = {}
         for ws in X.Worksheets:
             r = ws.Range(f"A1:L{self.rows + 15}")
             out[ws.Name] = (r.Value2, r.Formula)
+        if self.a.udf:
+            waits = [f"{n}!{chr(65 + j)}{i + 1} ({f[i][j]})" for n, (v, f) in out.items() for i, row in enumerate(v) for j, x in enumerate(row)
+                     if type(x).__name__ == "Pending"]
+            if waits and not self.waited:   # (reported once: it stays)
+                self.waited = True
+                self.problem("UDF: a cell still waits for a Python function that has answered", waits)
+            self.functions_answer(out)
         return out
+
+    def functions_answer(self, cells):
+        """--udf: a cell that holds =Twice(B3) or =Slow(B3) alone shows what the function gives for the number in B3."""
+        lines = []
+        for n, (values, formulas) in cells.items():
+            for i, row in enumerate(formulas):
+                for j, f in enumerate(row):
+                    m = re.fullmatch(r"=(Twice|Slow)\(([A-L])([0-9]+)\)", f) if isinstance(f, str) and f[:2] in ("=T", "=S") else None
+                    if not m or int(m.group(3)) > len(values):
+                        continue
+                    x = values[int(m.group(3)) - 1][ord(m.group(2)) - 65]
+                    if isinstance(x, bool) or not isinstance(x, (int, float)):
+                        continue
+                    want = x * 2 if m.group(1) == "Twice" else x + 1
+                    if values[i][j] != want:
+                        lines.append(f"{n}!{chr(65 + j)}{i + 1} {f} shows {values[i][j]!r} beside {x!r} in {m.group(2)}{m.group(3)}")
+        if lines:
+            self.problem("UDF: a cell doesn't show its Python function's answer", lines)
 
     @staticmethod
     def diff(a, b, what):
@@ -695,7 +765,8 @@ class Fuzz:
                 self.quotes_show_the_last_push(self.snap())
             if self.problems > 3:
                 return
-        if not self.problems and not self.a.live:   # (a workbook opened again has no feed: its =QUOTE cells show #CONNECT!)
+        # (a workbook opened again has no feed: its =QUOTE cells show #CONNECT!; and a copy saved elsewhere has no project)
+        if not self.problems and not self.a.live and not self.a.udf:
             self.reopened_equals()
 
     def reopened_equals(self):
@@ -949,7 +1020,7 @@ class Fuzz:
             if self.problems > 3:
                 return
         # save / reopen
-        if self.a.live:   # (a workbook opened again has no feed: its =QUOTE cells show #CONNECT!)
+        if self.a.live or self.a.udf:   # (a workbook opened again has no feed: its =QUOTE cells show #CONNECT!)
             return
         import yc
 
@@ -1057,6 +1128,7 @@ def main() -> int:
     ap.add_argument("--arrays", action="store_true", help="dynamic arrays whose size follows the data, and what reads them")
     ap.add_argument("--sheets", action="store_true", help="references through several sheets and INDIRECT; recalc: sheets renamed and moved")
     ap.add_argument("--live", action="store_true", help="=QUOTE cells, with values pushed to their topics between the steps")
+    ap.add_argument("--udf", action="store_true", help="formulas that call Python functions, one of them slow")
     ap.add_argument("--manual", action="store_true", help="calculation is manual, several steps wait together for Calculate")
     ap.add_argument("--every", action="store_true", help="compare with a full calculation after every step: finds the step of a failing seed")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))

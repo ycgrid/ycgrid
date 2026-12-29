@@ -36,6 +36,12 @@ def WhoCalls():
     return c.Address if c is not None else "none"
 
 
+@udf
+def SlowPlusOne(x):
+    time.sleep(0.6)
+    return x + 1
+
+
 def Workbook_Open():
     Application.MacroOptions(Macro="PriceBS", Description="Prices a call.", Category="Financial",
                              ArgumentDescriptions=["the underlying's price", "the volatility"])
@@ -928,6 +934,31 @@ class ProjectTest(unittest.TestCase):
         while time.time() < end and ws.Range("C7").Value != "$C$7":
             time.sleep(0.2)
         self.assertEqual(ws.Range("C7").Value, "$C$7")
+
+    def test_a_slow_function_answers_cells_that_moved_meanwhile(self):
+        """The cell of a formula moves while its Python function runs, and its sheet is copied: both cells get the answer,
+        and CalculationState is xlCalculating until it is in."""
+        from yc import excel
+
+        ws = excel.Worksheets(1)
+        ws.Range("K3").Value = 41
+        ws.Range("L3").Formula = "=SlowPlusOne(K3)"
+        self.assertEqual(excel.Application.CalculationState, 1)  # xlCalculating: asked, not answered
+        ws.Rows(2).Insert()  # the cell is L4 now
+        ws.Copy(After=ws)
+        cp = excel.Worksheets(ws.Index + 1)
+        try:
+            end = time.time() + 20
+            while time.time() < end and excel.Application.CalculationState != 0:
+                time.sleep(0.05)
+            self.assertEqual(excel.Application.CalculationState, 0)
+            self.assertEqual(ws.Range("L4").Value2, 42)
+            self.assertEqual(cp.Range("L4").Value2, 42)
+        finally:
+            excel.Application.DisplayAlerts = False
+            cp.Delete()
+            ws.Rows(2).Delete()
+            ws.Range("K3:L3").ClearContents()
 
     def test_macro_options_show_in_insert_function(self):
         from yc import ui
