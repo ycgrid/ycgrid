@@ -3311,7 +3311,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       // (`ClearWholeArrays`): Range("A1:D6").Value = -3 over the table A1:D6 leaves 24 cells of -3 and no table, a
       // one-column table and an empty value alike, where an array of values keeps the table (Excel 16, measured
       // 2026-12-15, macro_diff seed 612: the headers became -3, -32, -33, -34)
-      if (scalar) d.ClearTablesIn(sheet, r);
+      if (scalar) {
+        d.ClearTablesIn(sheet, r);
+        s = d.S(sheet);  // (the sheet as it is now: a write may have made a new version of it)
+        if (!s) return;
+      }
       auto cell = [&](uint32_t i, uint32_t j) -> const MV* {
         if (scalar) return vals;
         if (i >= vals->a.size()) return nullptr;
@@ -3360,6 +3364,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           inside.push_back(sp.rect);
         }
         for (const Rect& a : inside) d.ClearContents(sheet, a, engine::kSrcPython);
+        if (!inside.empty()) s = d.S(sheet);
+        if (!s) return;
       } else {
         // and so does a value: Range("2:3").Value = "00123" through {=B2:B4*2} in G2:G4 changes nothing and raises
         // nothing, as 5 does (Excel 16, measured 2026-12-10, excel_diff); a text went cell by cell, wrote row 2 up to
@@ -3485,7 +3491,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
                 areas.swap(next);
               }
             }
-            const bool grow_once = !d.defer_table_growth && !s->tables->empty();
+            const model::Sheet* now = d.S(sheet);  // (after the formula's write)
+            const bool grow_once = !d.defer_table_growth && now && !now->tables->empty();
             if (grow_once) d.defer_table_growth = true;
             d.FillFrom(sheet, sr, sc, areas);
             if (grow_once) {
@@ -3519,7 +3526,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           // column's formula replaced in every row (Excel 16, measured 2026-11-28: B2:D2 =ROW() over a table whose D
           // is =[@Qty]*[@Px] fills D3:D6; a formula over D3:D4, two rows, fills nothing more); one of several areas
           // fills nothing either (Range("E2,E5").Formula keeps E3, E4 and E6, measured 2026-12-10; feature walk f2-21)
-          if (r.r0 == r.r1 && sb && !sb->tables->empty() && !p.GetBool("one_of_areas")) {
+          const model::Sheet* filled = d.S(sheet);
+          if (r.r0 == r.r1 && filled && !filled->tables->empty() && !p.GetBool("one_of_areas")) {
             for (uint32_t j = r.c0; j <= r.c1 && j < core::kMaxCols; ++j) {
               if (!covered(r.r0, j)) d.FillCalculatedColumn(sheet, r.r0, j, true);
             }

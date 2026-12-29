@@ -13,6 +13,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   call to an error shows the error meanwhile, so the cells didn't tell either.
 
 ### Fixed
+- A script's write right after Ctrl+Z (a script that writes all the time, and a step taken back meanwhile) no longer
+  reads a sheet that was already freed. The write drops the steps that would take it back, and the version of the
+  sheet the write had started from could go with them while the write still read it: memory read after it was
+  freed, which can end the program. What a command drops now lives until the command has ended.
 - Cells bound to a feed (`Range.BindTopics`) are beside their own rows again after Ctrl+Z or Ctrl+Y of a sort, of a
   cut and paste, and of Remove Duplicates. The rows went back and the bindings stayed where the step had put them:
   on a quote board each row then showed another symbol's price, and went on showing it with every push. Remove

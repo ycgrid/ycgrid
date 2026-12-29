@@ -176,6 +176,38 @@ TEST_CASE("The engine's user commands, publish interval and Call") {
   eng.Stop();
 }
 
+TEST_CASE("The version a command started from lives until the command ends, whatever the undo list drops") {
+  engine::Engine eng(model::Workbook::NewDefault("Sheet"));
+  eng.Start();
+  const uint32_t first = eng.Current()->wb.sheets[0]->id;
+  std::weak_ptr<const model::Sheet> held;
+  size_t steps = 0;
+  const bool alive = eng.Call([&](engine::Document& d) {
+    // two steps: the second, on another sheet and taken back with its whole version, is then the only other owner
+    // of the first sheet as it is now
+    d.Begin("Typing");
+    d.SetInput(first, 0, 0, "1");
+    d.Commit();
+    const uint32_t second = d.AddSheet("Other");
+    d.Begin("Insert");
+    d.InsertRows(second, 0, 1);
+    d.Commit();
+    steps = d.UndoDepth();
+    held = d.wb().sheets[0].share();
+    const model::Sheet* s = d.S(first);
+    // a script's write: the sheet is copied for it and the steps go, and with them the sheet's last owner
+    d.SetValue(first, 1, 0, yc::core::Value::Number(2), engine::kSrcPython);
+    engine::WaitForReleases();
+    return !held.expired() && s->GetValue(0, 0).AsDouble() == 1;
+  });
+  CHECK(steps >= 1);
+  CHECK(alive);
+  eng.Sync();
+  engine::WaitForReleases();
+  CHECK(held.expired());  // and is freed once it has
+  eng.Stop();
+}
+
 TEST_CASE("Number formats: conditions, colors, sections and text") {
   CHECK(F(150, "[>100]\"big\";[<=100]\"small\"") == "big");  // conditions pick the section
   CHECK(F(50, "[>100]\"big\";[<=100]\"small\"") == "small");

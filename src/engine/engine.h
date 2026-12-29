@@ -23,6 +23,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <vector>
 
 namespace yc::engine {
 
@@ -174,12 +175,25 @@ class Engine {
   bool stop_ = false;
   std::thread thread_;
   std::atomic<std::thread::id> thread_id_;
+  // What the document drops while a command runs (the undo entries a script's write ends) is kept until the command
+  // has ended, then freed on the worker: a command holds pointers into the version it started from, and that version's
+  // last owner may be an entry it drops (a script's write right after Ctrl+Z read a sheet the worker had freed)
+  std::vector<std::shared_ptr<void>> dropped_;
+  void KeepDropped();     // sets the document's release_later
+  void ReleaseDropped();
 };
 
 template <class F>
 auto Engine::Call(F&& f) -> std::invoke_result_t<F, Document&> {
   using R = std::invoke_result_t<F, Document&>;
-  if (OnEngineThread() || !thread_.joinable()) return f(*doc_);
+  if (OnEngineThread()) return f(*doc_);
+  if (!thread_.joinable()) {  // not started: the caller's thread is the engine's
+    struct After {
+      Engine& e;
+      ~After() { e.ReleaseDropped(); }
+    } after{*this};
+    return f(*doc_);
+  }
   auto prom = std::make_shared<std::promise<R>>();
   auto fut = prom->get_future();
   // the answer is handed back after the engine counted this call's refusals (PostThen), not from inside the
