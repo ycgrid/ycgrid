@@ -149,7 +149,7 @@ class CalcHost final : public formula::EvalHost {
         blocked_ = true;
         return kEmpty;
       }
-      if (d_.only_sheet_ >= 0) ReadStale();  // read as it shows: the reader waits for the next calculation too
+      if (d_.only_sheet_ >= 0 || d_.stale_reads_) ReadStale();  // read as it shows: the reader waits for the next calculation too
     }
     // a cell of a circular reference (or one that reads it) that this calculation doesn't calculate: its readers aren't
     // calculated either (Excel)
@@ -305,7 +305,7 @@ class CalcHost final : public formula::EvalHost {
       blocked_ = true;
       return;
     }
-    if (d_.only_sheet_ >= 0 && d_.PendingInRect(static_cast<uint32_t>(sheet), rect, &first)) ReadStale();
+    if ((d_.only_sheet_ >= 0 || d_.stale_reads_) && d_.PendingInRect(static_cast<uint32_t>(sheet), rect, &first)) ReadStale();
     ForEachValueRowMajor(*s, rect, fn);
   }
 
@@ -2253,19 +2253,31 @@ void Document::CalcEntered() {
     new_pending_ = std::move(marked);
   }
   stale_reads_ = true;
+  // one calculated from a value that still waits (another formula just entered, a cell changed since the last F9) waits
+  // on: F9 calculates it again from the new value. Left to the cells it reads to tell it, a formula entered after
+  // they were marked, or met here under another's place after rows moved, kept what it showed for good
+  std::vector<uint64_t> kept;
   for (uint64_t k : entered_) {
     if (!IsPending(k)) continue;
     Value v;
     std::shared_ptr<formula::Array> arr;
+    stale_hit_ = false;
     try {
       v = EvaluateFormulaCell(k, &arr);
     } catch (const std::exception&) {
       v = Value::Error(core::Err::Calc);
     }
+    const bool waits = stale_hit_;
     StoreResult(k, std::move(v), std::move(arr));
+    if (waits) kept.push_back(k);
   }
+  stale_hit_ = false;
   stale_reads_ = false;
   entered_.clear();
+  for (const uint64_t k : kept) {
+    const Sheet* ks = S(KeySheet(k));
+    if (ks && ks->GetFormula(KeyRow(k), KeyCol(k))) AddPending(k);
+  }
 }
 
 void Document::PendingIn(uint32_t sheet, const Rect& rect, size_t cap, std::vector<uint64_t>* out) const {
@@ -5260,6 +5272,7 @@ void Document::RestoreFrom(model::Workbook&& target, const std::vector<CellChang
   wb_ = std::move(target);
   formula::SetDate1904(wb_.date1904);  // Undo of the 1904 date system brings the other back
   Reindex();
+  const bool complete = settled;  // the version's values were all calculated when it was taken
   // a circular reference is only found by calculating its cells: with one in the workbook, everything is calculated
   // again and the cycle is reported where the restored version has it
   if (!circular_cells.empty()) settled = false;
@@ -5322,6 +5335,12 @@ void Document::RestoreFrom(model::Workbook&& target, const std::vector<CellChang
     restoring_cells_ = false;
   }
   spill_hook_ = true;
+  // a version taken while formulas waited comes back whole, with the values they showed then: they wait again. (With
+  // manual calculation a step over an array's cells made while a formula waited, taken back after F9, brought the
+  // formula's old value back, and nothing calculated it again.)
+  if (!complete) {
+    for (const auto& sc : wb_.sheets) MarkDirty(sc->id, Rect{0, 0, core::kMaxRows - 1, core::kMaxCols - 1});
+  }
 }
 
 void Document::RebuildDepsInRegion(uint32_t sheet, const Rect& rect, const model::Workbook& leaving) {

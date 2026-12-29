@@ -27,6 +27,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - Rows deleted through the header row of a filtered list show the rows the filter hid, and `SUBTOTAL` and `AGGREGATE`
   over them count them: they kept what they gave while the rows were hidden, and so did the formulas that read them,
   until the workbook was calculated in full.
+- With manual calculation, formulas entered that read each other (one formula over a range with Ctrl+Enter, a macro's
+  writes) followed at once by a row inserted or deleted are all calculated by F9: some kept the value they got as they
+  were entered, from cells not calculated yet. So is a formula entered after the cells it reads were set to wait.
+- With manual calculation, a step made while formulas wait and taken back after F9 leaves them calculated. A step
+  over an array's cells is taken back by its whole version, which held the values the formulas showed before F9:
+  they came back, and nothing calculated them again.
 - With manual calculation, a sheet copied while formulas wait for F9 is calculated by F9 as the sheet it came from.
   The copy's formulas kept the values the sheet showed when it was copied, and its arrays their old sizes, until the
   cells they read changed again or the workbook was calculated in full (Ctrl+Alt+F9).

@@ -3,6 +3,7 @@
 
 #include "test_helpers.h"
 #include "engine/navigate.h"
+#include "io/content_dump.h"
 
 #include <cmath>
 
@@ -871,6 +872,74 @@ TEST_CASE("manual calculation: a sheet copied while its formulas wait is calcula
     CHECK(t.N("G100", s) == 2);
   }
   CHECK_FALSE(t.d.has_pending());
+}
+
+TEST_CASE("manual calculation: formulas entered that read each other, then a row inserted, are all calculated by F9") {
+  // (two steps before the entered formulas are calculated once: a macro's, or two commands in quick succession)
+  for (const int then : {0, 1, 2}) {
+    CAPTURE(then);
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (uint32_t r = 0; r < 30; ++r) {
+      for (uint32_t c = 0; c < 8; ++c) t.d.SetValue(sh, r, c, yc::core::Value::Number((r * 7 + c * 3) % 50), yc::engine::kSrcUser);
+    }
+    t.d.Recalc();
+    t.d.auto_calc = false;
+    t.d.Begin("enter");  // =C7*1 in A2, over A2:E20: A reads C, C reads E, E reads G
+    for (uint32_t r = 1; r < 20; ++r) {
+      for (uint32_t c = 0; c < 5; ++c) t.d.SetInput(sh, r, c, "=" + yc::core::CellA1(r + 5, c + 2) + "*1");
+    }
+    t.d.Commit();
+    if (then == 1) {
+      t.d.Begin("rows");
+      t.d.InsertRows(sh, 3, 1);
+      t.d.Commit();
+    } else if (then == 2) {
+      t.d.CalcEntered();  // calculated once as entered, some from cells not calculated yet
+      t.d.Begin("type");
+      t.d.SetInput(sh, 20, 7, "=A2+1");  // H21 reads one of them
+      t.d.Commit();
+    }
+    t.d.CalcEntered();
+    t.d.CalculateNow();
+    const std::string got = yc::io::ContentDump(t.d.wb());
+    t.d.RecalcAll();
+    CHECK(got == yc::io::ContentDump(t.d.wb()));
+    CHECK_FALSE(t.d.has_pending());
+  }
+}
+
+TEST_CASE("manual calculation: a step made while a formula waits and taken back after F9 leaves the formula calculated") {
+  // (a step undone by its whole version: one that writes over an array's cells)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "5");
+  t.Set("B1", "=A1*2");
+  t.Set("D1", "=SEQUENCE(3)");
+  REQUIRE(t.N("D3") == 3);
+  t.d.auto_calc = false;
+  t.d.Begin("type");
+  t.d.SetInput(sh, 0, 0, "7");  // B1 waits, showing 10
+  t.d.Commit();
+  t.d.CalcEntered();
+  REQUIRE(t.N("B1") == 10);
+  t.d.Begin("type");
+  t.d.SetInput(sh, 1, 3, "9");  // D2, in the array's way
+  t.d.Commit();
+  t.d.CalcEntered();
+  t.d.CalculateNow();
+  REQUIRE(t.N("B1") == 14);
+  REQUIRE(t.d.Undo());
+  t.d.CalculateNow();
+  CHECK(t.N("B1") == 14);
+  CHECK(t.N("D3") == 3);
+  REQUIRE(t.d.Redo());
+  t.d.CalculateNow();
+  CHECK(t.N("B1") == 14);
+  REQUIRE(t.d.Undo());
+  REQUIRE(t.d.Undo());  // A1 is 5 again
+  t.d.CalculateNow();
+  CHECK(t.N("B1") == 10);
 }
 
 TEST_CASE("manual calculation: typed and array formulas are computed as they are entered, pasted and filled ones at F9") {

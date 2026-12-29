@@ -1188,6 +1188,15 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     }
     udf_no_host_cells_.resize(n);
   }
+  // (and the formulas entered under manual calculation that are still to be calculated once: CalcEntered)
+  if (!entered_.empty()) {
+    size_t n = 0;
+    for (const uint64_t k : entered_) {
+      uint32_t r, c;
+      if (moved_to(k, &r, &c)) entered_[n++] = Key(KeySheet(k), r, c);
+    }
+    entered_.resize(n);
+  }
   // a table the shift moved may lie beside formulas now whose reference to their own row of it named no cells
   ReadTablesAgain();
   RebuildTopicCells();  // after the rebuild emptied the pending set: the =QUOTE cells are calculated at their new places

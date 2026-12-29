@@ -76,7 +76,7 @@ class Fuzz:
         self.waited = False   # --udf: a cell that waited for good was reported
         if a.udf:   # the Python host is up when a function answers
             ws = yc.excel.Worksheets(1)
-            ws.Range("Z200").Formula = "=Twice(21)"
+            ws.Range("Z200").Formula = "=PyTwice(21)"
             end = time.time() + 60
             while time.time() < end and ws.Range("Z200").Value2 != 42:
                 time.sleep(0.2)
@@ -97,8 +97,8 @@ class Fuzz:
         subprocess.run([sys.executable, "-E", "-s", "-c", f"import sys;sys.path.insert(0,r'{lib}');from yc.cli import main;sys.exit(main())",
                         "init", proj, "--sheet", "Sheet1=Sheet1"], check=True, capture_output=True)
         with open(os.path.join(proj, "main.py"), "w", encoding="utf-8") as f:
-            f.write("from yc.excel import *\nimport time\n\n\n@udf\ndef Twice(x):\n    return x * 2\n\n\n"
-                    "@udf\ndef Slow(x):\n    time.sleep(0.05)\n    return x + 1\n")
+            f.write("from yc.excel import *\nimport time\n\n\n@udf\ndef PyTwice(x):\n    return x * 2\n\n\n"
+                    "@udf\ndef PySlow(x):\n    time.sleep(0.05)\n    return x + 1\n")
         book = os.path.join(proj, "Book.ycg")
         p0 = yc.launch(hidden=True, exe=self.a.exe, lang="en")
         try:
@@ -132,8 +132,8 @@ class Fuzz:
         if self.a.tables and r.random() < 0.3:
             return self.table_formula()
         if self.a.udf and r.random() < 0.3:
-            return r.choice([f"=Twice({self.cell()})", f"=Slow({self.cell()})", f"=Twice({self.cell()})", f"=Slow({self.cell()})+Twice({self.cell()})",
-                             f"=IFERROR(Twice(SUM({self.rng()})),0)", f"=IFERROR(Slow({self.cell()})*2,-1)"])
+            return r.choice([f"=PyTwice({self.cell()})", f"=PySlow({self.cell()})", f"=PyTwice({self.cell()})", f"=PySlow({self.cell()})+PyTwice({self.cell()})",
+                             f"=IFERROR(PyTwice(SUM({self.rng()})),0)", f"=IFERROR(PySlow({self.cell()})*2,-1)"])
         if self.a.live and r.random() < 0.3:
             t, u = r.randint(0, 15), r.randint(0, 15)
             return r.choice([f"=QUOTE(BQT{t}BQ)", f"=QUOTE(BQT{t}BQ)", f"=QUOTE(BQT{t}BQ)*2+{self.cell()}",
@@ -196,28 +196,39 @@ class Fuzz:
 
         if self.a.udf:   # the cells are read once the Python functions asked so far have answered
             end = time.time() + 15
-            while X.Application.CalculationState == 1 and time.time() < end:
+            while time.time() < end:
+                state = X.Application.CalculationState
+                if state == 0:
+                    break
+                if state == 2:   # manual calculation: the cells an answer came for wait for F9, and may ask again
+                    X.Application.Calculate()
                 time.sleep(0.02)
         out = {}
         for ws in X.Worksheets:
             r = ws.Range(f"A1:L{self.rows + 15}")
             out[ws.Name] = (r.Value2, r.Formula)
         if self.a.udf:
+            # (the cells that call a function: a waiting value pasted as a value stays one, and so does what reads it)
             waits = [f"{n}!{chr(65 + j)}{i + 1} ({f[i][j]})" for n, (v, f) in out.items() for i, row in enumerate(v) for j, x in enumerate(row)
-                     if type(x).__name__ == "Pending"]
-            if waits and not self.waited:   # (reported once: it stays)
+                     if type(x).__name__ == "Pending" and "Py" in str(f[i][j])]
+            # (a =QUOTE of a topic nothing was pushed to waits too, and what reads it: Replace makes T48 of T4)
+            unknown = any(m not in self.pushed for n, (v, f) in out.items() for row in f for x in row if isinstance(x, str) and "QUOTE(" in x
+                          for m in re.findall(r'QUOTE\("([^"]*)"', x))
+            # (and so does what reads a circular reference: it keeps the value it has, a waiting one too)
+            unknown = unknown or (waits and any(w.CircularReference is not None for w in X.Worksheets))
+            if waits and not unknown and not self.waited:   # (reported once: it stays)
                 self.waited = True
                 self.problem("UDF: a cell still waits for a Python function that has answered", waits)
             self.functions_answer(out)
         return out
 
     def functions_answer(self, cells):
-        """--udf: a cell that holds =Twice(B3) or =Slow(B3) alone shows what the function gives for the number in B3."""
+        """--udf: a cell that holds =PyTwice(B3) or =PySlow(B3) alone shows what the function gives for the number in B3."""
         lines = []
         for n, (values, formulas) in cells.items():
             for i, row in enumerate(formulas):
                 for j, f in enumerate(row):
-                    m = re.fullmatch(r"=(Twice|Slow)\(([A-L])([0-9]+)\)", f) if isinstance(f, str) and f[:2] in ("=T", "=S") else None
+                    m = re.fullmatch(r"=Py(Twice|Slow)\(([A-L])([0-9]+)\)", f) if isinstance(f, str) and f[:3] == "=Py" else None
                     if not m or int(m.group(3)) > len(values):
                         continue
                     x = values[int(m.group(3)) - 1][ord(m.group(2)) - 65]
@@ -335,6 +346,15 @@ class Fuzz:
             for ws in X.Worksheets:
                 for c in COLS[4:]:
                     ws.Range(f"{c}1:{c}{self.rows}").Formula = self.family(c, 1)
+        if self.a.live:   # every topic has a value: with a Python host a =QUOTE waits for its first one, as a function's cell does
+            from yc import ui
+
+            names = [f"T{i}" for i in range(16)]
+            vals = [float(i + 1) for i in range(16)]
+            topics = X.Application.Topics
+            topics.Push(topics.Register(names), vals)
+            ui._rq("sync")
+            self.pushed.update(zip(names, vals))
 
     # ---- recalc: Python changes ----
     def name_step(self, ws):
