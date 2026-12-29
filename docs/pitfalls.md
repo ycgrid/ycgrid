@@ -70,9 +70,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - What the Document keeps beside the workbook about its cells (spills, blocked anchors, circular references, pending
   cells) is restored by Undo / Redo, made for a copied sheet, and moved by inserted rows. Empty the pending set only
   through `ClearPending`.
-- A version that comes back (Undo with the whole workbook) brings everything the workbook holds. What isn't a step (a
-  dialog's setting, what a script or a feed keeps or wrote) is kept as it is in `RestoreFrom`, or ends those steps when
-  it changes (`OutsideStep`, `ForeignWrite`); what moves with cells and isn't their content goes back with a step's cells.
+- A version that comes back (Undo with the whole workbook) brings all the workbook holds: what isn't a step (a dialog's
+  setting, a script's or a feed's state) is kept in `RestoreFrom`, or ends those steps when it changes (`OutsideStep`).
 - Every text that names cells is walked through `model/ref_texts.h`; every kept rectangle or cell gets its slot in
   `test_ref_registry.cpp`; every model field its line in `schema/model_fields.yaml`.
 - Walks that move references ask `RefSpec::HasCells`, never `!bad`. A reference pushed past the sheet is #REF!, the same
