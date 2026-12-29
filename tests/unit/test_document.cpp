@@ -4,6 +4,7 @@
 #include "test_helpers.h"
 #include "engine/navigate.h"
 #include "io/content_dump.h"
+#include "io/ycg.h"
 
 #include <algorithm>
 #include <cmath>
@@ -234,6 +235,68 @@ struct CountingProvider : yc::engine::ExternalProvider {
   void Subscribe(const std::string&, const std::vector<yc::core::Value>&) override {}
 };
 }  // namespace
+
+TEST_CASE("Formulas no cell holds any more are forgotten, and the ones a step taken back brings again are kept") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "5");
+  t.Set("C1", "=A1+100");
+  const uint32_t before = t.d.wb().formulas->size();
+  // a macro's way: the same cells given a formula with another number in it, again and again
+  for (int i = 1; i <= 300; ++i) {
+    for (uint32_t r = 0; r < 4; ++r) t.d.SetInput(sh, r, 1, "=A1*" + std::to_string(i * 10 + static_cast<int>(r)), nullptr, yc::engine::kSrcPython);
+  }
+  t.d.Recalc();
+  CHECK(t.d.wb().formulas->size() == before + 1200);
+  CHECK(t.d.CollectFormulas() == 0);  // not yet: the table hasn't grown by 32,768
+  CHECK(t.d.CollectFormulas(true) == 1196);
+  CHECK(t.d.CollectFormulas(true) == 0);
+  CHECK(t.N("B1") == 5 * 3000);
+  CHECK(t.F("B4") == "=A1*3003");
+  CHECK(t.N("C1") == 105);
+  // a formula written again after it was forgotten is a new one, and reads the same
+  t.d.SetInput(sh, 6, 1, "=A1*10", nullptr, yc::engine::kSrcPython);
+  t.d.Recalc();
+  CHECK(t.N("B7") == 50);
+  // a step taken back brings its formula again: the versions the undo list keeps hold it
+  t.d.Begin("Typing");
+  t.d.SetInput(sh, 0, 2, "=A1+200");
+  t.d.Commit();
+  t.d.Begin("Typing");
+  t.d.SetInput(sh, 0, 2, "7");
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.d.CollectFormulas(true) == 0);  // =A1+100 and =A1+200 are in versions kept
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.F("C1") == "=A1+200");
+  CHECK(t.N("C1") == 205);
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.F("C1") == "=A1+100");
+  CHECK(t.N("C1") == 105);
+  REQUIRE(t.d.Redo());
+  REQUIRE(t.d.Redo());
+  t.d.Recalc();
+  CHECK(t.N("C1") == 7);
+  // the steps gone (a script's structure change ends the list), their formulas go too
+  t.d.ClearUndo();
+  CHECK(t.d.CollectFormulas(true) == 2);
+  // thousands of them: whole blocks of the table hold nothing any more, and the ids after them read as before
+  for (int i = 1; i <= 9000; ++i) t.d.SetInput(sh, 20, 1, "=A1+" + std::to_string(i), nullptr, yc::engine::kSrcPython);
+  t.d.Recalc();
+  CHECK(t.d.CollectFormulas(true) == 8999);
+  CHECK(t.N("B21") == 9005);
+  CHECK(t.F("B1") == "=A1*3000");
+  t.d.SetInput(sh, 21, 1, "=A1+1", nullptr, yc::engine::kSrcPython);  // one of those forgotten, written again
+  t.d.Recalc();
+  CHECK(t.N("B22") == 6);
+  CHECK(t.d.CollectFormulas(true) == 0);
+  const auto bytes = yc::io::SaveYcgToBytes(t.d.wb(), yc::io::SaveOptions{});
+  yc::io::LoadResult lr = yc::io::LoadYcgFromBytes(bytes);
+  REQUIRE(lr.ok);
+  CHECK(yc::io::ContentDump(lr.wb) == yc::io::ContentDump(t.d.wb()));
+}
 
 TEST_CASE("A function of a value that keeps changing: the calls no formula makes any more are forgotten") {
   yctest::Doc t;

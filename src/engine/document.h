@@ -1562,6 +1562,11 @@ class Document : public formula::SheetResolver {
   // ---- Formula registration (loading, tests) ----
   uint32_t InternFormula(formula::Node root);
   const formula::CompiledFormula* Formula(uint32_t id) const;
+  // The formulas no cell holds any more, in the workbook or in a version the undo list keeps, are forgotten once the
+  // table has grown by as many as were in use (32,768 at least): a macro that writes =B2*<rate> at every tick left a
+  // kilobyte each time, for as long as the workbook stayed open. Answers how many went. Only between commands (the
+  // engine's loop): a command may hold the id of a formula it hasn't put in a cell yet
+  size_t CollectFormulas(bool force = false);
   // rebuild the formula dedup table and the dependency index, and mark every formula pending (mark_pending false:
   // the caller marks what changed itself; two million set insertions it then threw away)
   void RebuildAll(bool mark_pending = true);
@@ -2017,6 +2022,8 @@ class Document : public formula::SheetResolver {
 
   model::Workbook wb_;
   std::unordered_map<std::string, uint32_t> formula_ids_;  // SerializeKey -> id
+  uint32_t formulas_collected_at_ = 0;  // the table's size when CollectFormulas last looked, and the formulas in use then
+  size_t formulas_in_use_then_ = 0;
   DepIndex deps_;
   // (its tiles and columns that hold a waiting cell are known: a range of a column beside pending ones in the same
   // tiles, A:A next to a calculated column of a million formulas, waits for nothing without a look at each cell)

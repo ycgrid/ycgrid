@@ -18,6 +18,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   as long as the workbook stayed open: 640 bytes a call, 320 MB after 500 cells had followed 1,000 ticks, 2 GB an
   hour at two ticks a second. A call no formula makes any more is now forgotten (the newest 20,000 of them keep
   their answers, for a value that comes back): 2.5 million calls stay at +25 MB.
+- Memory no longer grows with every formula a macro writes. A macro that puts a number in the formula's text
+  (`Range("C2").Formula = "=B2*" & rate`, at every tick) makes a new formula each time, and each was kept for as long
+  as the workbook stayed open, a kilobyte apiece: 500 MB after 500 cells were written 1,000 times. The formulas no
+  cell holds any more, in the workbook or in a step the Undo list can bring back, are now forgotten: two million of
+  them leave memory where it was.
 - Memory no longer grows with every step that moves a long list's rows. A row or a column inserted or deleted, or
   any other step taken back with the whole workbook, kept a copy of the sheet for Undo without counting it: a row
   inserted in a list of 300,000 rows and ten columns kept 97 MB, forty of them 3.9 GB, and the list keeps a hundred

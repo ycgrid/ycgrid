@@ -365,6 +365,7 @@ void Engine::Loop() {
         if (!queue_.empty() && batch.size() < 4096) batch.swap(queue_);
       }
     }
+    if (dirty) doc_->CollectFormulas();  // (between commands: none holds a formula it hasn't put in a cell)
     const int interval = publish_interval_ms_.load();
     const bool due = clock::now() - last_pub >= std::chrono::milliseconds(interval);
     if (!dirty || !(urgent || !waiters.empty() || interval <= 0 || due)) continue;

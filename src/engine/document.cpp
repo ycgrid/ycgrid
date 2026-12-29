@@ -697,6 +697,68 @@ uint32_t Document::InternFormula(formula::Node root) {
   return id;
 }
 
+size_t Document::CollectFormulas(bool force) {
+  const uint32_t n = wb_.formulas->size();
+  if (!force && n - formulas_collected_at_ < std::max<size_t>(32'768, formulas_in_use_then_)) return 0;
+  if (txn_depth_ > 0) return 0;
+  // every cell of every version kept: the workbook's, the undo and redo lists' (a tile they share is read once)
+  std::vector<bool> used(size_t{n} + 1, false);
+  std::unordered_set<const model::MetaTile*> seen;
+  auto mark = [&](const model::Workbook& w) {
+    for (const auto& sc : w.sheets) {
+      sc->meta.ForEach([&](uint32_t, uint32_t, const model::MetaTile& t) {
+        if (t.formula_count == 0 || !seen.insert(&t).second) return;
+        for (uint32_t i = 0; i < model::kTileCells; ++i) {
+          if (t.formula[i] && t.formula[i] <= n) used[t.formula[i]] = true;
+        }
+      });
+    }
+  };
+  auto mark_entry = [&](const UndoEntry& e) {
+    mark(e.wb);
+    if (e.after) mark(*e.after);
+  };
+  mark(wb_);
+  for (const UndoEntry& e : undo_) mark_entry(e);
+  for (const UndoEntry& e : redo_) mark_entry(e);
+  mark_entry(pending_undo_);
+  if (restored_version_) mark(*restored_version_);
+  std::vector<uint32_t> gone;
+  size_t in_use = 0;
+  for (uint32_t id = 1; id <= n; ++id) {
+    if (used[id]) ++in_use;
+    else if (wb_.formulas->Get(id)) gone.push_back(id);
+  }
+  formulas_collected_at_ = n;
+  formulas_in_use_then_ = in_use;
+  if (gone.empty()) return 0;
+  auto& table = wb_.formulas.mut();
+  for (const uint32_t id : gone) {
+    if (const auto* f = static_cast<const formula::CompiledFormula*>(table.Get(id)); f && !f->key.empty()) {
+      if (const auto it = formula_ids_.find(f->key); it != formula_ids_.end() && it->second == id) formula_ids_.erase(it);
+    }
+    table.Drop(id);
+    ref_info_.erase(id);  // (what is kept of a formula by its id goes with it)
+    topic_formula_.erase(id);
+  }
+  table.DropEmptyBlocks();
+  last_ref_id_ = 0;
+  last_ref_info_ = nullptr;
+  // the versions kept held the table they were made with, and with it every formula dropped here: they read the
+  // workbook's (a version that comes back takes it anyway, RestoreFrom)
+  auto share = [&](UndoEntry& e) {
+    e.wb.formulas = wb_.formulas;
+    if (e.after) {
+      auto w = std::make_shared<model::Workbook>(*e.after);
+      w->formulas = wb_.formulas;
+      e.after = std::move(w);
+    }
+  };
+  for (UndoEntry& e : undo_) share(e);
+  for (UndoEntry& e : redo_) share(e);
+  return gone.size();
+}
+
 const formula::CompiledFormula* Document::Formula(uint32_t id) const {
   return static_cast<const formula::CompiledFormula*>(wb_.formulas->Get(id));
 }
@@ -721,7 +783,7 @@ const Document::RefInfo& Document::RefInfoOf(uint32_t id, const formula::Compile
     info = ref_info_.emplace(id, std::move(ri)).first;
   }
   last_ref_id_ = id;
-  last_ref_info_ = &info->second;  // a node's address survives rehashing, and entries are never erased
+  last_ref_info_ = &info->second;  // a node's address survives rehashing; CollectFormulas, which erases, forgets it
   return info->second;
 }
 
