@@ -2345,6 +2345,8 @@ class Round12Test(unittest.TestCase):
             t.update({"Sym": ["A", "B"], "Px": [3.0 + i, 4.0 + i]}, wait=True)
         self.keys("k:c-Z|w:6")
         self.assertEqual(ws.Range("A3").Value, 30)
+        # and the table shows what the feed sent since the rows were deleted, not what it held then
+        self.assertEqual([r[0] for r in ws.Range("E11:E12").Value], [7.0, 8.0])
 
     def test_protecting_a_protected_workbook_asks_its_password(self):
         # finder f26-1: Excel 16 (measured 2026-12-12) raises and keeps the protection and its password

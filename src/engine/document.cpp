@@ -4919,6 +4919,7 @@ void Document::Commit() {
     const int32_t before = pending_undo_.wb.IndexOfId(sp->id);
     if (before >= 0 && pending_undo_.wb.sheets[static_cast<size_t>(before)]->live.operator->() != sp->live.operator->()) pending_undo_.live = true;
   }
+  if (StepTouchesLiveTable(pending_undo_)) pending_undo_.after = std::make_shared<const model::Workbook>(wb_);
   // the cells the step holds are the version's it keeps, replaced by the step: a fill over empty cells keeps none of
   // them (counted in the current sheet, Ctrl+D down the whole sheet weighed 16 million cells and dropped the steps
   // before it: basics seq103, used_to_end_all)
@@ -5442,8 +5443,10 @@ bool Document::Undo() {
   if (wb_.precision_as_displayed) CalculateUnderNewFormats(redo.regions);
   extra_src_bits = bits;
   ReapplyLiveValues();  // the version taken back holds older prices: the latest go in again (finder f21-1)
+  KeepLiveTableValues(redo.wb, e.after.get(), e.Selective() ? &e.regions : nullptr);
   RebuildTopicCells();  // (and the =QUOTE cells where the version has them: finder f21-7)
   if (redo.structural) RebuildUdfCells();
+  if (e.after) redo.after = std::make_shared<const model::Workbook>(wb_);
   redo_.push_back(std::move(redo));
   return true;
 }
@@ -5484,8 +5487,10 @@ bool Document::Redo() {
   if (wb_.precision_as_displayed) CalculateUnderNewFormats(undo.regions);
   extra_src_bits = bits;
   ReapplyLiveValues();
+  KeepLiveTableValues(undo.wb, e.after.get(), e.Selective() ? &e.regions : nullptr);
   RebuildTopicCells();  // (and the =QUOTE cells where the version has them: finder f21-7)
   if (undo.structural) RebuildUdfCells();
+  if (e.after) undo.after = std::make_shared<const model::Workbook>(wb_);
   undo_.push_back(std::move(undo));
   return true;
 }

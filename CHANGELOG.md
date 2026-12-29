@@ -17,6 +17,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   reads a sheet that was already freed. The write drops the steps that would take it back, and the version of the
   sheet the write had started from could go with them while the write still read it: memory read after it was
   freed, which can end the program. What a command drops now lives until the command has ended.
+- A table Python feeds by key (`ws.bind`, `update`, `sync`) keeps what the feed sent when a step is taken back. Ctrl+Z
+  of a sort of the table, and of any step that is taken back with the whole workbook (rows inserted or deleted, a
+  rule, a name, a chart, on any sheet), put the table's cells back as they were when the step was made: quotes and
+  positions from before, which stayed until the feed sent each of them again, and a feed that sends only what
+  changed (`sync`) never did. The rows go back and each shows its latest values, found by its key; a value typed
+  into the table is still taken back, unless the feed has written the cell since.
 - Cells bound to a feed (`Range.BindTopics`) are beside their own rows again after Ctrl+Z or Ctrl+Y of a sort, of a
   cut and paste, and of Remove Duplicates. The rows went back and the bindings stayed where the step had put them:
   on a quote board each row then showed another symbol's price, and went on showing it with every push. Remove

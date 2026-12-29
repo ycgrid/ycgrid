@@ -568,3 +568,86 @@ TEST_CASE("tapes: a recording cut short (YCGrid ended mid-recording) opens with 
   w.Close();
   fs::remove(path);
 }
+
+TEST_CASE("a live table keeps what the feed sent since a step that is taken back") {
+  yctest::Doc t;
+  MakeChain(t);
+  const uint32_t sh = t.sheet();
+  REQUIRE(Apply(t, Frame(FrameOp::Upsert, {"Strike", "Bid", "Ask"}, {{N(100), N(200), N(300)}, {N(1), N(2), N(3)}, {N(1.5), N(2.5), N(3.5)}})));
+  struct Place {
+    uint32_t r = 0, c = 0;
+    bool found = false;
+  };
+  // the cell of a strike's column, wherever its row is now
+  auto place = [&](double strike, const char* column) {
+    const yc::model::Table* tb = yc::model::FindTable(t.d.wb(), "Chain");
+    const yc::core::Rect d = tb->Data();
+    const uint32_t kc = d.c0 + static_cast<uint32_t>(tb->ColumnIndex("Strike"));
+    for (uint32_t r = d.r0; r <= d.r1; ++r) {
+      if (t.d.GetValue(sh, r, kc).AsDouble() == strike) return Place{r, d.c0 + static_cast<uint32_t>(tb->ColumnIndex(column)), true};
+    }
+    return Place{};
+  };
+  auto at = [&](double strike, const char* column) {
+    const Place p = place(strike, column);
+    return p.found ? t.d.GetValue(sh, p.r, p.c).AsDouble() : -1.0;
+  };
+  auto top = [&] {
+    const yc::model::Table* tb = yc::model::FindTable(t.d.wb(), "Chain");
+    return t.d.GetValue(sh, tb->Data().r0, tb->Data().c0 + static_cast<uint32_t>(tb->ColumnIndex("Strike"))).AsDouble();
+  };
+  auto feed = [&](double strike, const char* column, double v) { REQUIRE(Apply(t, Frame(FrameOp::Upsert, {"Strike", column}, {{N(strike)}, {N(v)}}))); };
+  SECTION("a sort") {
+    const yc::model::Table* tb = yc::model::FindTable(t.d.wb(), "Chain");
+    const yc::core::Rect d = tb->Data();
+    t.d.Begin("Sort");
+    t.d.Sort(sh, d, {yc::engine::SortKey{d.c0 + static_cast<uint32_t>(tb->ColumnIndex("Strike")), true}}, false);
+    t.d.Commit();
+    REQUIRE(top() == 300);
+    feed(100, "Bid", 9);
+    REQUIRE(t.d.Undo());
+    CHECK(top() == 100);
+    CHECK(at(100, "Bid") == 9);  // what the feed sent since the sort
+    CHECK(at(200, "Bid") == 2);
+    CHECK(at(300, "Ask") == 3.5);
+    feed(200, "Ask", 8);
+    REQUIRE(t.d.Redo());
+    CHECK(top() == 300);
+    CHECK(at(100, "Bid") == 9);
+    CHECK(at(200, "Ask") == 8);
+    CHECK(at(300, "Bid") == 3);
+  }
+  SECTION("a step elsewhere, taken back with its whole version") {
+    t.d.Begin("Insert");
+    t.d.InsertRows(sh, 30, 1);
+    t.d.Commit();
+    feed(200, "Bid", 7);
+    feed(300, "Ask", 6);
+    REQUIRE(t.d.Undo());
+    CHECK(at(200, "Bid") == 7);
+    CHECK(at(300, "Ask") == 6);
+    CHECK(at(100, "Bid") == 1);
+    feed(100, "Bid", 5);
+    REQUIRE(t.d.Redo());
+    CHECK(at(100, "Bid") == 5);
+    CHECK(at(200, "Bid") == 7);
+    CHECK(at(300, "Ask") == 6);
+  }
+  SECTION("a value typed into the table goes back, unless the feed wrote the cell since") {
+    const Place p = place(200, "Bid");
+    REQUIRE(p.found);
+    t.d.Begin("Typing");
+    t.d.SetInput(sh, p.r, p.c, "999");
+    t.d.Commit();
+    feed(300, "Bid", 4);
+    REQUIRE(t.d.Undo());
+    CHECK(at(200, "Bid") == 2);  // the typing is taken back
+    CHECK(at(300, "Bid") == 4);
+    REQUIRE(t.d.Redo());
+    CHECK(at(200, "Bid") == 999);
+    feed(200, "Bid", 2.25);
+    REQUIRE(t.d.Undo());
+    CHECK(at(200, "Bid") == 2.25);  // the feed's value stays
+    CHECK(at(300, "Bid") == 4);
+  }
+}

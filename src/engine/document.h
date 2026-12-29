@@ -1589,6 +1589,10 @@ class Document : public formula::SheetResolver {
     // the step moved live bindings (a sort, a cut, Remove Duplicates): they go back with its cells. Without it the
     // bindings of the cells stay as Python last made them, like everything else the step didn't change
     bool live = false;
+    // the workbook as the step left it, kept when the step changed cells of a table Python feeds (ws.bind) or is taken
+    // back with its whole version: what such a table's cells got since then stays when the step is taken back
+    // (KeepLiveTableValues)
+    std::shared_ptr<const model::Workbook> after;
     std::vector<StructOp> ops;  // its structural changes (co-authoring sends their inverses on undo)
     std::shared_ptr<const StepSelection> sel;  // what was selected when it was made (nothing: the cells it changed)
     bool settled = false;  // nothing waited for calculation when wb was taken: its values are complete
@@ -2167,6 +2171,12 @@ class Document : public formula::SheetResolver {
   // emptied the undo list of row and table steps (finder f21-1: deleted rows lost while a price ticked)
   bool live_topic_write_ = false;
   void ReapplyLiveValues();
+  // The same for the tables Python feeds by key, whose latest values are in their cells only: after a step was taken
+  // back (left: the workbook before that; made: as the step had left it, null when it wasn't kept; regions: the cells
+  // put back, null for a whole version), a row's cell that changed since the step shows what it showed, found by the
+  // row's key. A cell the step itself wrote and nothing changed since goes back with the step
+  void KeepLiveTableValues(const model::Workbook& left, const model::Workbook* made, const std::vector<CellChange>* regions);
+  bool StepTouchesLiveTable(const UndoEntry& e) const;
   uint64_t topic_updates_ = 0;
 
   // bound tables at run time: key -> body row, and the rows' update times (by lowercase table name)
