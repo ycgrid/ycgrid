@@ -33,6 +33,13 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   reads a sheet that was already freed. The write drops the steps that would take it back, and the version of the
   sheet the write had started from could go with them while the write still read it: memory read after it was
   freed, which can end the program. What a command drops now lives until the command has ended.
+- A sheet's protection can't be taken off with Ctrl+Z. A step made before the sheet was protected (a row inserted,
+  a rule, a name) and taken back afterwards brought the workbook back as it was then, unprotected, whatever the
+  password; the other steps put earlier values back into locked cells. Protecting a sheet or the workbook's structure
+  now ends the steps made before, as in Excel, through the dialog and through `Worksheet.Protect`.
+- What a script keeps in `Worksheet.Store` stays when a step is taken back. Ctrl+Z of a row inserted, or of any step
+  taken back with the whole workbook, took the sheet's store back to what it held when the step was made: the last
+  order an app had handled, its settings. (`ThisWorkbook.Store` already stayed.)
 - Ctrl+Z after a script cut cells to another place (`Range.Cut` with a destination) no longer puts an old value
   back where the cells had been. A value typed over 50, then moved by the script, left both in the list after
   Ctrl+Z: the typed one where the script had put it and 50 where it had been. The steps on cells a script moved, and

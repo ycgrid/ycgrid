@@ -1669,6 +1669,57 @@ TEST_CASE("finder f21-5: the undo list keeps a budget of cells, dropping its old
   CHECK(t.V("A1").AsDouble() == 3);
 }
 
+TEST_CASE("a step taken back keeps what a script keeps in the sheet's store, and protection ends the steps before it") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  auto store = [&](const char* key) {
+    const auto& m = *t.d.S(sh)->store;
+    const auto it = m.find(key);
+    return it == m.end() ? std::string("(none)") : it->second;
+  };
+  t.d.M(sh)->store.mut()["last_order"] = "100";
+  t.d.Begin("Insert");
+  t.d.InsertRows(sh, 5, 1);  // taken back with the whole workbook
+  t.d.Commit();
+  t.d.M(sh)->store.mut()["last_order"] = "250";  // the script goes on
+  t.d.M(sh)->store.mut()["added"] = "x";
+  REQUIRE(t.d.Undo());
+  CHECK(store("last_order") == "250");
+  CHECK(store("added") == "x");
+  REQUIRE(t.d.Redo());
+  CHECK(store("last_order") == "250");
+  // a sheet protected: the steps before can't be taken back, with their whole version (which wasn't protected) or by
+  // their cells (which are locked now)
+  t.d.Begin("Typing");
+  t.d.SetInput(sh, 0, 0, "2");
+  t.d.Commit();
+  REQUIRE(t.d.UndoDepth() == 2);
+  yc::model::SheetProtection p;
+  REQUIRE(t.d.ProtectSheet(sh, p, "pw"));
+  CHECK(t.d.UndoDepth() == 0);
+  CHECK_FALSE(t.d.Undo());
+  CHECK(t.d.S(sh)->protection->on);
+  // protected again the same way: nothing changes, nothing ends
+  REQUIRE(t.d.UnprotectSheet(sh, "pw"));
+  t.d.Begin("Typing");
+  t.d.SetInput(sh, 0, 0, "3");
+  t.d.Commit();
+  REQUIRE(t.d.ProtectSheet(sh, p, "pw"));
+  CHECK(t.d.UndoDepth() == 0);
+  REQUIRE(t.d.ProtectSheet(sh, p, "pw"));
+  // the workbook's structure protected: a sheet added before stays
+  REQUIRE(t.d.UnprotectSheet(sh, "pw"));
+  t.d.Begin("Insert Sheet");
+  t.d.AddSheet("Second");
+  t.d.Commit();
+  const size_t sheets = t.d.wb().sheets.size();
+  REQUIRE(t.d.ProtectWorkbook("pw", true, false));
+  CHECK_FALSE(t.d.Undo());
+  CHECK(t.d.wb().sheets.size() == sheets);
+  CHECK(t.d.wb().protect_structure);
+}
+
 TEST_CASE("a script's cut ends the steps on the cells it moved, and those before them") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();

@@ -2331,6 +2331,29 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(ws.Range("G1").Text, "1")
         self.assertEqual(ws.Range("H3").Value, 6)
 
+    def test_a_step_taken_back_keeps_the_sheets_store_and_protection(self):
+        # Ctrl+Z of a row inserted took back what a script had kept in Worksheet.Store since, and took a sheet's
+        # protection off without its password when the sheet was protected after the step
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:A5").Value = [[1], [2], [3], [4], [5]]
+        ws.Store["last_order"] = 100
+        self.keys("g:9:9|w:1|x:InsertRows")
+        ws.Store["last_order"] = 250
+        self.keys("k:c-Z")
+        self.assertEqual(ws.Store.get("last_order"), 250)
+        self.keys("g:9:9|w:1|x:InsertRows")
+        self.keys("g:A2|w:1|t:999|k:Enter")
+        ws.Protect("pw")
+        try:
+            self.assertEqual(ui.state()["undo"]["depth"], 0)
+            self.keys("k:c-Z")
+            self.assertTrue(ws.ProtectContents)
+            self.assertEqual(ws.Range("A2").Value, 999)
+        finally:
+            ws.Unprotect("pw")
+
     def test_a_scripts_cut_ends_the_steps_on_the_cells_it_moved(self):
         # Ctrl+Z after a script cut the cell a value was typed in put the value from before the typing back where the
         # cell had been: the list then held both, the old value and the moved one

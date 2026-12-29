@@ -5437,6 +5437,12 @@ void Document::RestoreFrom(model::Workbook&& target, const std::vector<CellChang
     target.styles.mut().default_font_size = font_size;
   }
   target.store = wb_.store;
+  // and each sheet's, which only a script writes (Worksheet.Store): a step taken back took with it what the script had
+  // kept there since, the last order it handled or its settings
+  for (auto& ts : target.sheets) {
+    const int32_t i = wb_.IndexOfId(ts->id);
+    if (i >= 0 && ts->store.operator->() != wb_.sheets[static_cast<size_t>(i)]->store.operator->()) ts.mut().store = wb_.sheets[static_cast<size_t>(i)]->store;
+  }
   const auto now = target.store->find("view.theme_effects");
   if (effects && (now == target.store->end() || now->second != *effects)) target.store.mut()["view.theme_effects"] = *effects;
   if (!effects && now != target.store->end()) target.store.mut().erase("view.theme_effects");
