@@ -8,7 +8,7 @@ commands  run every UI command once on a sample OHLC sheet: the process must sta
 dialogs   open every dialog, press Enter (the default button), reopen, press Escape: both must close it (or show its
           result page); a dialog that keeps the keyboard is a failure
 examples  open every example's workbook (examples/<name>/<name>.ycg) in a fresh instance, let its Workbook_Open
-          build the screen and run, screenshot it (look at the pictures)
+          build the screen and run, screenshot it (look at the pictures), and close it as a person does while it runs
 Without arguments all three run. Exit code 1 when something failed. Screenshots go to --out (default: a temp folder).
 """
 from __future__ import annotations
@@ -223,6 +223,23 @@ def sweep_examples(exe, out, failures):
                 over = max(0.0, min(r[2], grid[2]) - max(r[0], grid[0])) * max(0.0, min(r[3], grid[3]) - max(r[1], grid[1]))
                 if over > 0.4 * (grid[2] - grid[0]) * (grid[3] - grid[1]):
                     failures.append(f"example {name}: the figure {f['label']!r} floats over {over / ((grid[2] - grid[0]) * (grid[3] - grid[1])):.0%} of the sheet")
+            # Closed as a person closes it (File > Close) with its feeds and charts still running: it ends, with code 0.
+            # The tests end their YCGrid at once, so this is where the way out is walked; the sanitizer's build ends
+            # with 1 when a thread goes on with what the window has freed (scripts\asan_check.py --only live)
+            if p.poll() is None:
+                from yc import excel
+
+                excel.ActiveWorkbook.Saved = True
+                try:
+                    conn.request("ui.command", {"id": "FileClose"})
+                except Exception:  # noqa: BLE001 (closed before it answered)
+                    pass
+                try:
+                    code = p.wait(60)
+                except Exception:  # noqa: BLE001 (still open)
+                    code = None
+                if code != 0:
+                    failures.append(f"example {name}: closed with its screen running, it " + ("didn't end" if code is None else f"ended with code {code}"))
         except Exception as e:  # noqa: BLE001
             failures.append(f"example {name}: {e}")
         finally:
