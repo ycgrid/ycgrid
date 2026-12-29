@@ -774,6 +774,8 @@ class Scenario:
 
     def task_undo(self):
         """Ctrl+Z over the last tasks, then Ctrl+Y or not."""
+        from yc import ui
+
         # the list keeps the newest steps that fit its budget: on a long list, a few of those that move every row
         depth = ui.state()["undo"]["depth"]
         while self.undo and sum(u[0] for u in self.undo) > depth:
