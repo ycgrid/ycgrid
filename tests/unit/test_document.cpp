@@ -656,6 +656,62 @@ TEST_CASE("BindTopics: pushed values go straight into the bound cells") {
   CHECK(t.d.GetTopicStats().updates == 3);
 }
 
+TEST_CASE("=QUOTE cells go on following their topics after two steps are taken back without a calculation between them") {
+  // (two Ctrl+Z that reach the engine together, Undo of several steps from its list, or manual calculation)
+  for (const bool redo : {false, true}) {
+    CAPTURE(redo);
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "=QUOTE(\"x\")");
+    t.Set("B1", "=A1*2");
+    t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(5));
+    t.d.Recalc();
+    REQUIRE(t.N("B1") == 10);
+    for (const uint32_t at : {5u, 6u}) {
+      t.d.Begin("rows");
+      t.d.InsertRows(sh, at, 1);
+      t.d.Commit();
+      t.d.Recalc();
+    }
+    REQUIRE(t.d.Undo());
+    REQUIRE(t.d.Undo());
+    if (redo) {
+      REQUIRE(t.d.Redo());
+      REQUIRE(t.d.Redo());
+    }
+    t.d.Recalc();
+    t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(7));
+    t.d.Recalc();
+    CHECK(t.N("A1") == 7);
+    CHECK(t.N("B1") == 14);
+  }
+}
+
+TEST_CASE("the workbook's only =QUOTE follows its topic after it is taken back and brought back with the step after it") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(5));
+  t.d.Begin("type");
+  t.d.SetInput(sh, 0, 0, "=QUOTE(\"x\")");
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.N("A1") == 5);
+  t.d.Begin("rows");
+  t.d.InsertRows(sh, 5, 1);
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.d.Undo());
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.V("A1").IsEmpty());
+  REQUIRE(t.d.Redo());
+  REQUIRE(t.d.Redo());  // (no calculation between the two)
+  t.d.Recalc();
+  t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(7));
+  t.d.Recalc();
+  CHECK(t.N("A1") == 7);
+}
+
 TEST_CASE("a copied sheet's =QUOTE cells follow their topics as the cells they were copied from") {
   for (const bool manual : {false, true}) {
     CAPTURE(manual);

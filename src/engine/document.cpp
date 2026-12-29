@@ -554,6 +554,7 @@ class CalcHost final : public formula::EvalHost {
     }
     auto& t = d_.topics_[topic];
     t.cells.insert(d_.current_cell_);
+    d_.topic_formulas_ = true;
     if (!t.subscribed && d_.provider) {
       t.subscribed = true;
       d_.provider->Subscribe(topic, vals);
@@ -742,6 +743,7 @@ void Document::RegisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c, uint3
     }
   }
   if (info.table) AddTableDeps(k, sheet, at, f->root);
+  if (f->flags & model::FormulaDef::kStream) topic_formulas_ = true;  // (RebuildTopicCells)
   if (f->flags & (model::FormulaDef::kVolatile | model::FormulaDef::kDynamicRef)) volatile_.insert(k);
   if ((f->flags & (model::FormulaDef::kVolatile | model::FormulaDef::kDynamicRef)) == model::FormulaDef::kDynamicRef) name_formulas_ = true;
   if (register_pending_) {
@@ -4631,19 +4633,23 @@ bool Document::UsesTopics(uint32_t fid) {
 }
 
 void Document::RebuildTopicCells() {
-  bool any = false;
-  for (const auto& [name, t] : topics_) any = any || !t.cells.empty();
-  if (!any) return;
+  // (not "a topic has cells": they have none from one rebuild until its formulas are calculated, and a second rebuild
+  // before that, two steps taken back in a row or under manual calculation, left the formulas out for good)
+  if (!topic_formulas_) return;
   for (auto& [name, t] : topics_) t.cells.clear();
+  bool any = false;
   for (const auto& sc : wb_.sheets) {
     const uint32_t sid = sc->id;
     sc->meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
       if (t.formula_count == 0) return;
       for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
-        if (t.formula[idx] && UsesTopics(t.formula[idx])) AddPending(Key(sid, rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows));
+        if (!t.formula[idx] || !UsesTopics(t.formula[idx])) continue;
+        AddPending(Key(sid, rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows));
+        any = true;
       }
     });
   }
+  topic_formulas_ = any;
 }
 
 void Document::BindTopics(uint32_t sheet, const Rect& rect, const std::vector<std::string>& topics) {

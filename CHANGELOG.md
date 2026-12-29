@@ -11,6 +11,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - A copied sheet's `=QUOTE` and `=STREAM` cells follow their feed. They kept the values the sheet was copied with,
   whatever was pushed since, while the sheet they came from went on: a copy of a quote board showed old prices until
   the workbook was calculated in full or opened again.
+- `=QUOTE` cells go on following their feed after several steps are taken back or brought back at once (Ctrl+Z pressed
+  twice before the first is calculated, steps chosen from the Undo list, Undo under manual calculation). The second
+  step left the cells out of their topics: they kept the value they had, whatever was pushed since.
 - Rows deleted through the header row of a filtered list show the rows the filter hid, and `SUBTOTAL` and `AGGREGATE`
   over them count them: they kept what they gave while the rows were hidden, and so did the formulas that read them,
   until the workbook was calculated in full.

@@ -31,7 +31,7 @@ recalc: Python writes values and formulas (sums, lookups, whole columns and rows
         move with the rows, columns and cells that are inserted, deleted, cut and sorted meanwhile.
 undo:   the same kinds of changes made in the UI (typing, Insert / Delete rows and columns, Ctrl+D, Delete, copy and
         cut with paste, sorting; --edits: the other fills, merged cells, Paste Values / Formulas / Transpose, Clear
-        All, Ctrl+Enter over a selection); Ctrl+Z must give back exactly the cells before each step, Ctrl+Y the cells after
+        All, Ctrl+Enter over a selection; --manual: one to three steps, then F9; --live: values pushed every few steps); Ctrl+Z must give back exactly the cells before each step, Ctrl+Y the cells after
         it, and the calculated values must equal CalculateFull's. Ends with save / reopen: the same cells.
 files:  cells of every kind (numbers, text, TRUE, errors, dates, formulas of many functions, dynamic arrays, other
         sheets, number formats) saved as .ycg and as .xlsx and opened again: the same values, formulas and formats.
@@ -836,12 +836,21 @@ class Fuzz:
     def run_undo(self):
         from yc import excel as X, ui
 
+        manual = self.a.manual
+        if manual:
+            X.Application.Calculation = X.xlCalculationManual
+
+        def settle():   # manual calculation: what the steps left waiting is calculated (F9) before the cells are compared
+            if manual:
+                self.inp("k:F9|w:3")
+
         first = self.snap()
         # (what, cells before, cells after, entries) of the steps on the undo list, oldest first. entries: a formula typed
         # into a table's column is two, the typing and the column it fills (Excel's Calculated Column)
         steps = []
 
         def check(want, what):
+            settle()
             got = self.snap()
             d = self.diff(want, got, what)
             if d:
@@ -863,22 +872,41 @@ class Fuzz:
                 continue
             if i % 50 == 49:   # Python inserting rows drops the steps undone with their whole version (not all of them)
                 ws0 = X.Worksheets(1)
+                X.Application.CutCopyMode = False   # (with cells copied, Insert would insert them, as in Excel)
                 ws0.Rows(300).Insert()
                 ws0.Rows(300).Delete()
+                settle()
                 first, steps = self.snap(), []
                 self.log.append(f"{i}: (the undo list cleared)")
+            if self.a.live and i % 8 == 7:
+                # a few topics tick: each =QUOTE cell shows the last value pushed, wherever the steps, Undo and Redo took
+                # it. The cells are other cells from here on: the steps before aren't gone back over
+                names = self.rnd.sample([f"T{k}" for k in range(16)], self.rnd.randint(1, 6))
+                vals = [self.rnd.randint(1, 99) + self.rnd.choice([0, 0.5]) for _ in names]
+                topics = X.Application.Topics
+                topics.Push(topics.Register(names), vals)
+                ui._rq("sync")
+                self.pushed.update(zip(names, vals))
+                settle()
+                first, steps = self.snap(), []
+                self.log.append(f"{i}: pushed {dict(zip(names, vals))}")
+                self.quotes_show_the_last_push(first)
             before = steps[-1][2] if steps else first
             u0 = ui.state()["undo"]
             depth0, made0 = u0["depth"], u0.get("made")
             try:
                 what = self.ui_step()
+                for _ in range(self.rnd.randint(0, 2) if manual else 0):   # several steps wait together for F9
+                    what += "; " + self.ui_step()
             except Exception as e:  # noqa: BLE001
                 what = f"(client: {type(e).__name__}: {str(e)[:120]})"
+            settle()
             if any(w.CircularReference is not None for w in X.Worksheets):   # typed or pasted: taken back
                 if ui.state().get("dialog"):   # Excel's circular reference warning (the first time): OK
                     self.inp("k:Enter|w:3")
                 entries = max(1, ui.state()["undo"]["made"] - made0) if made0 is not None else 1
                 self.inp("|".join(["k:c-Z|w:3"] * entries))
+                settle()
                 what += " (circular: undone)"
             st = ui.state()
             if st.get("dialog"):
@@ -888,6 +916,13 @@ class Fuzz:
             if self.p.poll() is not None:
                 self.problem("CRASH", [])
                 return
+            if manual and any(w.CircularReference is not None for w in X.Worksheets):
+                # with manual calculation a formula that reads itself is met when it is next calculated, not when it is
+                # entered (Excel says so at once): it came with an earlier step and is still there. Its cells are cleared,
+                # and the steps so far aren't gone back over
+                self.no_cycles()
+                first, steps = self.snap(), []
+                continue
             after = self.full_equals_incremental() if self.a.every or self.check.random() < 0.3 else self.snap()
             # at the undo list's limit (100) a new step drops the oldest and the depth stays: Python's writes leave the
             # steps undone by their cells, so the list fills up (seed 3028 reported a typed cell as no step). The count
@@ -914,6 +949,8 @@ class Fuzz:
             if self.problems > 3:
                 return
         # save / reopen
+        if self.a.live:   # (a workbook opened again has no feed: its =QUOTE cells show #CONNECT!)
+            return
         import yc
 
         path = os.path.join(tempfile.gettempdir(), f"calc_fuzz{self.a.seed}.ycg")
@@ -1019,8 +1056,8 @@ def main() -> int:
     ap.add_argument("--edits", action="store_true", help="fills, Paste Special, merged cells; recalc: Replace, text split into columns too")
     ap.add_argument("--arrays", action="store_true", help="dynamic arrays whose size follows the data, and what reads them")
     ap.add_argument("--sheets", action="store_true", help="references through several sheets and INDIRECT; recalc: sheets renamed and moved")
-    ap.add_argument("--live", action="store_true", help="recalc: =QUOTE cells, with values pushed to their topics between the steps")
-    ap.add_argument("--manual", action="store_true", help="recalc: calculation is manual, several steps wait together for Calculate")
+    ap.add_argument("--live", action="store_true", help="=QUOTE cells, with values pushed to their topics between the steps")
+    ap.add_argument("--manual", action="store_true", help="calculation is manual, several steps wait together for Calculate")
     ap.add_argument("--every", action="store_true", help="compare with a full calculation after every step: finds the step of a failing seed")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     a = ap.parse_args()
