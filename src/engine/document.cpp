@@ -2215,14 +2215,16 @@ Value Document::EvaluateFormulaCell(uint64_t key, std::shared_ptr<formula::Array
   const formula::CompiledFormula* f = Formula(s->GetFormula(r, c));
   if (!f) return s->GetValue(r, c);
   current_cell_ = key;
-  if (!(f->flags & model::FormulaDef::kUdf) && udf_calls_of_.empty()) {
-    return formula::EvaluateCell(f->root, *host_, static_cast<int32_t>(sheet), core::CellPos{r, c}, spill);
-  }
+  // the calls it makes are collected (CallUdf, WebFetch), whatever the formula: a web request is a built-in function
+  std::vector<std::string> outer;
+  const bool nested = udf_collect_;
+  if (nested) outer.swap(udf_calls_now_);
   udf_calls_now_.clear();
   udf_collect_ = true;
   Value v = formula::EvaluateCell(f->root, *host_, static_cast<int32_t>(sheet), core::CellPos{r, c}, spill);
-  udf_collect_ = false;
-  KeepCallsOf(key);
+  if (!udf_calls_now_.empty() || !udf_calls_of_.empty()) KeepCallsOf(key);
+  udf_collect_ = nested;
+  if (nested) udf_calls_now_.swap(outer);
   return v;
 }
 
