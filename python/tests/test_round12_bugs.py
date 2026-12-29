@@ -2331,6 +2331,24 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(ws.Range("G1").Text, "1")
         self.assertEqual(ws.Range("H3").Value, 6)
 
+    def test_a_scripts_cut_ends_the_steps_on_the_cells_it_moved(self):
+        # Ctrl+Z after a script cut the cell a value was typed in put the value from before the typing back where the
+        # cell had been: the list then held both, the old value and the moved one
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:B6").Value = [[f"k{i}", i * 10] for i in range(1, 7)]
+        self.keys("g:B5|w:1|t:555|k:Enter")
+        self.keys("g:E3|w:1|t:beside|k:Enter")
+        ws.Range("B4:B6").Cut(Destination=ws.Range("D4"))
+        self.assertEqual(ws.Range("D5").Value, 555)
+        self.assertEqual(ui.state()["undo"]["depth"], 1)   # the step beside stays
+        self.keys("k:c-Z")
+        self.assertIsNone(ws.Range("E3").Value)
+        self.keys("k:c-Z")
+        self.assertIsNone(ws.Range("B5").Value)
+        self.assertEqual(ws.Range("D5").Value, 555)
+
     def test_a_live_table_ticking_keeps_the_undo_list(self):
         # finder f21-1: while a live table ticked, Delete Sheet Rows couldn't be undone
         from yc import data, excel, ui

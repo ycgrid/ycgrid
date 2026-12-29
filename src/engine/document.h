@@ -1220,6 +1220,9 @@ class Document : public formula::SheetResolver {
   // Python wrote cells, formats or objects (not undoable, ADR 0013): the user's changes stay undoable, except the ones
   // undone by putting a whole version back (they would undo Python's writes too)
   void ForeignWrite();
+  // Python moved the cells of these rectangles (Range.Cut to a destination): a step that puts cells back there by
+  // their places would put them where other cells are now. It goes, with every older one; the steps elsewhere stay
+  void ForgetStepsOver(uint32_t sheet_a, const Rect& a, uint32_t sheet_b, const Rect& b);
   size_t undo_limit = 100;
   // the cells the undo list may hold the old versions of, summed over its steps: past it the oldest steps go, the
   // newest always stays (finder f21-5: 40 fills of a million formulas kept 21 GB and memory ran out; a step keeps what

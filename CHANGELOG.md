@@ -33,6 +33,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   reads a sheet that was already freed. The write drops the steps that would take it back, and the version of the
   sheet the write had started from could go with them while the write still read it: memory read after it was
   freed, which can end the program. What a command drops now lives until the command has ended.
+- Ctrl+Z after a script cut cells to another place (`Range.Cut` with a destination) no longer puts an old value
+  back where the cells had been. A value typed over 50, then moved by the script, left both in the list after
+  Ctrl+Z: the typed one where the script had put it and 50 where it had been. The steps on cells a script moved, and
+  the ones before them, end as they do when a script sorts or inserts rows; the steps elsewhere stay.
 - A table Python feeds by key (`ws.bind`, `update`, `sync`) keeps what the feed sent when a step is taken back. Ctrl+Z
   of a sort of the table, and of any step that is taken back with the whole workbook (rows inserted or deleted, a
   rule, a name, a chart, on any sheet), put the table's cells back as they were when the step was made: quotes and

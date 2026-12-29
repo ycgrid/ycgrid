@@ -1669,6 +1669,38 @@ TEST_CASE("finder f21-5: the undo list keeps a budget of cells, dropping its old
   CHECK(t.V("A1").AsDouble() == 3);
 }
 
+TEST_CASE("a script's cut ends the steps on the cells it moved, and those before them") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto type = [&](const char* a1, const char* text) {
+    t.d.Begin("Typing");
+    t.d.SetInput(sh, yctest::Doc::P(a1).row, yctest::Doc::P(a1).col, text);
+    t.d.Commit();
+  };
+  type("H1", "oldest");
+  type("B5", "50");
+  type("B5", "555");  // the step on a cell the script moves
+  type("E3", "beside");
+  REQUIRE(t.d.UndoDepth() == 4);
+  REQUIRE(t.d.MoveCells(sh, yctest::Doc::Range("B4:B6"), sh, 3, 3));  // to D4, as Range.Cut does: no step of its own
+  t.d.ForgetStepsOver(sh, yctest::Doc::Range("B4:B6"), sh, yctest::Doc::Range("D4:D6"));
+  CHECK(t.d.UndoDepth() == 1);  // the step beside stays
+  REQUIRE(t.d.Undo());
+  CHECK(t.V("E3").IsEmpty());
+  CHECK_FALSE(t.d.Undo());
+  CHECK(t.N("D5") == 555);
+  CHECK(t.V("B5").IsEmpty());  // nothing came back where the cell had been
+  CHECK(t.T("H1") == "oldest");
+  // a step taken back that would be brought again over the moved cells goes too
+  type("D5", "7");
+  REQUIRE(t.d.Undo());
+  REQUIRE(t.d.RedoDepth() == 1);
+  REQUIRE(t.d.MoveCells(sh, yctest::Doc::Range("D4:D6"), sh, 3, 5));  // to F4
+  t.d.ForgetStepsOver(sh, yctest::Doc::Range("D4:D6"), sh, yctest::Doc::Range("F4:F6"));
+  CHECK(t.d.RedoDepth() == 0);
+  CHECK(t.N("F5") == 555);
+}
+
 TEST_CASE("the undo list's budget counts what a feed or a script rewrote between a person's steps") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();
