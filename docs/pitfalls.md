@@ -49,6 +49,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - Work over a large file or dataset, a call into another process and anything per cell that is slow run on their own
   thread or in slices a frame, with something on screen saying so.
 - A `std::thread` member is assigned and joined by one thread only; a thread's id is set before it starts working.
+- A thread that reads its owner is ended before the owner goes: cancel the wait it sits in (`CancelIoEx` on its pipe)
+  and join it. Detached, it reads the freed owner when the wait returns (a script still connected as YCGrid closes).
 - A click action or an `on_click` handler in Python runs beside live loops: one lock around what both change.
 - `formula::NeedCell` isn't a `std::exception`: code that evaluates outside the calculation loop catches it by name.
 - An evaluation ends by `NeedCell` as a matter of course: what is raised around one (a depth, a flag) is put back by a

@@ -33,6 +33,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   reads a sheet that was already freed. The write drops the steps that would take it back, and the version of the
   sheet the write had started from could go with them while the write still read it: memory read after it was
   freed, which can end the program. What a command drops now lives until the command has ended.
+- YCGrid closed while scripts are still connected (a feed that goes on pushing to a live table, a console left open)
+  ends as it does alone. The threads that served those connections, and the one that applies the rows a feed has
+  sent, went on while the window's objects were freed and used them: memory read and written after it was freed,
+  which can end the program with an error as it closes. They now end before those objects go.
 - Ctrl+Z works while a feed adds rows to a live table. A row added at the table's end (a new key, `append`), or a
   column at its right, ended every step the person had made: beside a blotter that gets a fill every few seconds,
   Ctrl+Z did nothing. Only the steps taken back with the whole workbook end now, which would take the new rows with

@@ -491,11 +491,52 @@ PythonBridge::~PythonBridge() {
     if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h);
   }
   if (ctl_thread_.joinable()) ctl_thread_.join();
+  // The threads that serve the controllers end before the bridge does. One waits in its read for as long as its
+  // script stays connected, so the read is cancelled, again until the thread has ended (a thread between two reads
+  // takes no cancel); one at work on a request gets the time to answer. A request that takes longer is left behind,
+  // and its thread reads nothing of the bridge once the request returns.
+  CloseUi();  // (a request that waits for this thread fails now)
+  std::vector<CtlWorker> workers;
   {
     std::lock_guard<std::mutex> lk(ctl_mu_);
-    for (auto& t : ctl_workers_) {
-      if (t.joinable()) t.detach();
+    workers.swap(ctl_workers_);
+  }
+  const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  for (bool waiting = true; waiting;) {
+    waiting = false;
+    const bool late = std::chrono::steady_clock::now() > give_up;
+    for (CtlWorker& w : workers) {
+      std::lock_guard<std::mutex> lk(w.end->mu);
+      if (w.end->done) continue;
+      if (late) {
+        w.end->left = true;
+      } else {
+        ::CancelIoEx(w.c->read, nullptr);
+        waiting = true;
+      }
     }
+    if (waiting) ::Sleep(1);
+  }
+  for (CtlWorker& w : workers) {
+    if (w.end->left) {
+      w.th.detach();
+    } else {
+      w.th.join();
+    }
+  }
+  // Nobody sends any more. What the feeds sent and the engine hasn't applied yet is dropped, and the engine thread
+  // ends what it is at: a table's drain reads the bridge, and so does what the engine tells it of changed cells. (A
+  // drain that stopped for a publish posts itself once more, after this wait's place in the queue: asked again.)
+  for (int i = 0; i < 100; ++i) {
+    {
+      std::lock_guard<std::mutex> lk(bind_inbox_.mu);
+      bind_inbox_.frames.clear();
+      bind_inbox_.cells = 0;
+    }
+    bind_inbox_.cv.notify_all();
+    if (s_.engine) s_.engine->Sync();
+    std::lock_guard<std::mutex> lk(bind_inbox_.mu);
+    if (!bind_inbox_.posted) break;
   }
   if (!instance_file_.empty()) {
     std::error_code ec;
@@ -1091,19 +1132,44 @@ void PythonBridge::ControllerLoop() {
     c->id = next_conn_++;
     ::GetNamedPipeClientProcessId(h, &c->pid);
     std::lock_guard<std::mutex> lk(ctl_mu_);
-    ctl_workers_.emplace_back([this, c] {
+    // (the threads of the connections that have closed end here: a script that connects all day leaves none behind)
+    std::vector<CtlWorker> open;
+    for (CtlWorker& w : ctl_workers_) {
+      bool done = false;
+      {
+        std::lock_guard<std::mutex> e(w.end->mu);
+        done = w.end->done;
+      }
+      if (done) {
+        w.th.join();
+      } else {
+        open.push_back(std::move(w));
+      }
+    }
+    ctl_workers_ = std::move(open);
+    CtlWorker w;
+    w.c = c;
+    w.th = std::thread([this, c, end = w.end] {
       // named, so that scripts/ui_sampler.py --thread yc-request samples a request working long on this thread
       ::SetThreadDescription(::GetCurrentThread(), L"yc-request");
-      ServeController(c);
-      ConnClosed(*c);
+      ServeController(c, *end);
+      std::lock_guard<std::mutex> e(end->mu);
+      if (!end->left) ConnClosed(*c);
       ::CloseHandle(c->read);
+      end->done = true;
     });
+    ctl_workers_.push_back(std::move(w));
   }
 }
 
-void PythonBridge::ServeController(std::shared_ptr<Conn> c) {
+void PythonBridge::ServeController(std::shared_ptr<Conn> c, CtlWorker::End& end) {
+  // (under the lock the bridge takes to leave this thread behind: while it is held, the bridge is still there)
+  auto serving = [&] {
+    std::lock_guard<std::mutex> lk(end.mu);
+    return !end.left && !ctl_stop_;
+  };
   std::string frame;
-  while (!ctl_stop_ && ReadFrame(*c, &frame)) {
+  while (serving() && ReadFrame(*c, &frame)) {
     io::MsgReader r(frame);
     MV msg;
     if (!io::Decode(r, &msg) || msg.t != MV::T::Array) break;  // out of step: closing it beats a client waiting for ever
@@ -1121,6 +1187,8 @@ void PythonBridge::ServeController(std::shared_ptr<Conn> c) {
       auto blocks = std::make_shared<std::atomic<uint32_t>>(0);
       engine::Engine::BlockScope scope(blocks);
       result = Dispatch(*c, msg.a[2].s, msg.a[3], &code, &err);
+      std::lock_guard<std::mutex> lk(end.mu);
+      if (end.left) return;  // YCGrid ended while the request worked: nobody waits for its answer
       // a value written to part of an array formula is ignored without an error, as Excel's Range.Value does (a
       // clear, an insert or a delete there still raises, as in Excel)
       const bool array_write = s_.engine->block_reason() == static_cast<int>(engine::BlockReason::Array) && std::string_view(msg.a[2].s) == "range.set";
