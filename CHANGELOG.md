@@ -13,6 +13,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   call to an error shows the error meanwhile, so the cells didn't tell either.
 
 ### Fixed
+- Memory no longer grows with every call of a Python function whose arguments keep changing. A formula such as
+  `=Greeks(QUOTE("TXF"), B2, C2)` makes a new call at every tick, and each call was remembered with its answer for
+  as long as the workbook stayed open: 640 bytes a call, 320 MB after 500 cells had followed 1,000 ticks, 2 GB an
+  hour at two ticks a second. A call no formula makes any more is now forgotten (the newest 20,000 of them keep
+  their answers, for a value that comes back): 2.5 million calls stay at +25 MB.
 - Memory no longer grows with every step that moves a long list's rows. A row or a column inserted or deleted, or
   any other step taken back with the whole workbook, kept a copy of the sheet for Undo without counting it: a row
   inserted in a list of 300,000 rows and ten columns kept 97 MB, forty of them 3.9 GB, and the list keeps a hundred

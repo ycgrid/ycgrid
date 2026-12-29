@@ -512,6 +512,7 @@ class CalcHost final : public formula::EvalHost {
       key += "@" + std::to_string(KeySheet(d_.current_cell_)) + ":" + std::to_string(KeyRow(d_.current_cell_)) + ":" + std::to_string(KeyCol(d_.current_cell_));
     }
     d_.udf_cells_[key].insert(d_.current_cell_);
+    if (d_.udf_collect_) d_.udf_calls_now_.push_back(key);
     if (auto ai = d_.udf_arrays_.find(key); ai != d_.udf_arrays_.end()) return formula::EV::A(ai->second);
     auto it = d_.udf_cache_.find(key);
     if (it != d_.udf_cache_.end()) return formula::EV::S(it->second);
@@ -532,6 +533,7 @@ class CalcHost final : public formula::EvalHost {
     if (!d_.net) return formula::EV::Err(core::Err::Value);
     const std::string key = "WEB|" + url;
     d_.udf_cells_[key].insert(d_.current_cell_);
+    if (d_.udf_collect_) d_.udf_calls_now_.push_back(key);
     auto it = d_.udf_cache_.find(key);
     if (it != d_.udf_cache_.end()) return formula::EV::S(it->second);
     if (d_.udf_requested_.insert(key).second) d_.net->Fetch(key, url);
@@ -912,6 +914,7 @@ void Document::UnregisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c) {
   deps_.Remove(k);
   ForgetDynamic(k);
   ErasePending(k);
+  if (!udf_calls_of_.empty()) ForgetCallsOf(k);
   if (spill_hook_ && spill_anchor_.count(k)) ClearSpill(k, nullptr);  // the formula is gone: so are its spilled values
 }
 
@@ -2150,7 +2153,56 @@ Value Document::EvaluateFormulaCell(uint64_t key, std::shared_ptr<formula::Array
   const formula::CompiledFormula* f = Formula(s->GetFormula(r, c));
   if (!f) return s->GetValue(r, c);
   current_cell_ = key;
-  return formula::EvaluateCell(f->root, *host_, static_cast<int32_t>(sheet), core::CellPos{r, c}, spill);
+  if (!(f->flags & model::FormulaDef::kUdf) && udf_calls_of_.empty()) {
+    return formula::EvaluateCell(f->root, *host_, static_cast<int32_t>(sheet), core::CellPos{r, c}, spill);
+  }
+  udf_calls_now_.clear();
+  udf_collect_ = true;
+  Value v = formula::EvaluateCell(f->root, *host_, static_cast<int32_t>(sheet), core::CellPos{r, c}, spill);
+  udf_collect_ = false;
+  KeepCallsOf(key);
+  return v;
+}
+
+void Document::KeepCallsOf(uint64_t cell) {
+  auto it = udf_calls_of_.find(cell);
+  if (it == udf_calls_of_.end()) {
+    if (!udf_calls_now_.empty()) udf_calls_of_.emplace(cell, udf_calls_now_);
+    return;
+  }
+  const std::vector<std::string> before = std::move(it->second);
+  if (udf_calls_now_.empty()) udf_calls_of_.erase(it);
+  else it->second = udf_calls_now_;
+  for (const std::string& key : before) {
+    if (std::find(udf_calls_now_.begin(), udf_calls_now_.end(), key) == udf_calls_now_.end()) RetireCall(key, cell);
+  }
+}
+
+void Document::RetireCall(const std::string& key, uint64_t cell) {
+  const auto it = udf_cells_.find(key);
+  if (it == udf_cells_.end()) return;
+  it->second.erase(cell);
+  if (!it->second.empty()) return;
+  udf_retired_.push_back(key);
+  while (udf_retired_.size() > retired_calls_limit) {
+    // (a call made again since it was retired has its cells: it stays)
+    if (const auto old = udf_cells_.find(udf_retired_.front()); old != udf_cells_.end() && old->second.empty()) {
+      udf_cache_.erase(old->first);
+      udf_arrays_.erase(old->first);
+      udf_stale_.erase(old->first);
+      udf_stale_arrays_.erase(old->first);
+      udf_cells_.erase(old);
+    }
+    udf_retired_.pop_front();
+  }
+}
+
+void Document::ForgetCallsOf(uint64_t cell) {
+  const auto it = udf_calls_of_.find(cell);
+  if (it == udf_calls_of_.end()) return;
+  const std::vector<std::string> keys = std::move(it->second);
+  udf_calls_of_.erase(it);
+  for (const std::string& key : keys) RetireCall(key, cell);
 }
 
 formula::EV Document::EvaluateNodeAt(uint32_t sheet, core::CellPos origin, const formula::Node& n) {
@@ -4537,6 +4589,10 @@ void Document::DropOrphanSpills() {
 // ---- External results ----
 
 void Document::SetUdfArrayResult(const std::string& key, std::shared_ptr<formula::Array> a) {
+  if (!udf_cells_.count(key)) {  // (a call forgotten while it was asked: nobody reads its answer)
+    udf_requested_.erase(key);
+    return;
+  }
   udf_stale_.erase(key);
   udf_stale_arrays_.erase(key);
   udf_cache_.erase(key);
@@ -4551,6 +4607,10 @@ void Document::SetUdfArrayResult(const std::string& key, std::shared_ptr<formula
 }
 
 void Document::SetUdfResult(const std::string& key, Value v) {
+  if (!udf_cells_.count(key)) {  // (a call forgotten while it was asked: nobody reads its answer)
+    udf_requested_.erase(key);
+    return;
+  }
   bool same = false;  // the answer the cells already show (asked again after the host started): nothing to do
   if (auto st = udf_stale_.find(key); st != udf_stale_.end()) {
     same = st->second.SameAs(v);
@@ -4633,6 +4693,12 @@ void Document::RebuildUdfCells() {
   // comes back they are found again by calculating them (the answer is kept for those that had it; one still waiting
   // hears of it at its place now). A version taken back after the answer came held the cell still waiting.
   if (udf_cells_.empty() && udf_no_host_cells_.empty()) return;
+  // (each formula's calls are found again with its place: the ones nobody makes then are retired)
+  udf_calls_of_.clear();
+  for (auto& [key, cells] : udf_cells_) {
+    cells.clear();
+    udf_retired_.push_back(key);
+  }
   for (const auto& sc : wb_.sheets) {
     const Sheet& sh = sc.get();
     sh.meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
@@ -4839,6 +4905,8 @@ void Document::InvalidateUdfCache() {
   udf_stale_arrays_.clear();
   udf_requested_.clear();
   udf_cells_.clear();
+  udf_calls_of_.clear();
+  udf_retired_.clear();
 }
 
 // ---- Transactions and undo ----

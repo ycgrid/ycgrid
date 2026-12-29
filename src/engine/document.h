@@ -42,6 +42,7 @@
 #include <atomic>
 #include <optional>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <set>
 #include <map>
@@ -1271,6 +1272,10 @@ class Document : public formula::SheetResolver {
   bool has_pending() const { return !pending_.empty() || !late_marks_.empty(); }
   // the calls of Python functions (and web requests) asked and not answered yet, while a host is there to answer
   size_t CallsWaiting() const { return provider ? udf_requested_.size() : 0; }
+  size_t CallsKept() const { return udf_cells_.size(); }  // the calls whose cells or answers are remembered
+  // the calls no formula makes any more that keep their answers (a price that comes back finds its answer there); past
+  // it the oldest are forgotten
+  size_t retired_calls_limit = 20'000;
   bool IsPendingCell(uint32_t sheet, uint32_t r, uint32_t c) const { return IsPending(Key(sheet, r, c)); }  // for tests
   // the cells of a rectangle that wait to be calculated (Format Stale Values draws the ones in view), at most `cap`
   void PendingIn(uint32_t sheet, const Rect& rect, size_t cap, std::vector<uint64_t>* out) const;
@@ -1999,6 +2004,16 @@ class Document : public formula::SheetResolver {
   std::vector<uint64_t> new_pending_;
   uint64_t current_cell_ = 0;
   std::unordered_map<std::string, std::unordered_set<uint64_t>> udf_cells_;
+  // The calls each formula made when it was last calculated. A call no formula makes any more is retired, and the
+  // oldest retired ones are forgotten with their answers: kept for good, a function of a ticking price made a new
+  // call at every tick, 640 bytes each (500 cells at two ticks a second: 2 GB an hour)
+  std::unordered_map<uint64_t, std::vector<std::string>> udf_calls_of_;
+  std::vector<std::string> udf_calls_now_;  // of the formula being calculated, while udf_collect_
+  bool udf_collect_ = false;
+  std::deque<std::string> udf_retired_;
+  void KeepCallsOf(uint64_t cell);                        // after its calculation: udf_calls_now_ are its calls
+  void RetireCall(const std::string& key, uint64_t cell);  // the cell doesn't make it any more
+  void ForgetCallsOf(uint64_t cell);                      // its formula is gone
 
   model::Workbook wb_;
   std::unordered_map<std::string, uint32_t> formula_ids_;  // SerializeKey -> id

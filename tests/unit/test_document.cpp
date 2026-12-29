@@ -235,6 +235,51 @@ struct CountingProvider : yc::engine::ExternalProvider {
 };
 }  // namespace
 
+TEST_CASE("A function of a value that keeps changing: the calls no formula makes any more are forgotten") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  CountingProvider pv;
+  t.d.provider = &pv;
+  t.d.ProviderChanged();
+  t.d.retired_calls_limit = 50;
+  t.Set("A1", "1");
+  for (uint32_t r = 1; r <= 3; ++r) t.d.SetInput(sh, r, 1, "=MYFN($A$1," + std::to_string(r) + ")");  // B2:B4
+  t.d.Recalc();
+  auto answer = [&] {
+    for (; t.d.CallsWaiting() > 0 && !pv.keys.empty(); pv.keys.pop_back()) t.d.SetUdfResult(pv.keys.back(), yc::core::Value::Number(static_cast<double>(pv.keys.size())));
+    pv.keys.clear();
+    t.d.Recalc();
+  };
+  answer();
+  REQUIRE(t.d.CallsKept() == 3);
+  size_t asked = 0;
+  for (int tick = 2; tick <= 400; ++tick) {
+    t.Set("A1", std::to_string(tick));
+    asked += pv.keys.size();
+    answer();
+    CHECK(t.V("B2").IsNumber());
+  }
+  CHECK(asked == 399 * 3);          // a new call for each formula at each tick
+  CHECK(t.d.CallsKept() <= 3 + 50);  // the three made now, and the newest of those nobody makes any more
+  CHECK(t.d.CallsWaiting() == 0);
+  // a value that comes back finds its answer: nothing is asked again
+  t.Set("A1", "399");
+  CHECK(pv.keys.empty());
+  CHECK(t.V("B3").IsNumber());
+  t.Set("A1", "400");
+  CHECK(pv.keys.empty());
+  // a formula that is gone takes its calls with it, and so does one whose row is deleted
+  t.d.ClearContents(sh, Rect::Cell(1, 1), yc::engine::kSrcUser);
+  t.d.DeleteRows(sh, 2, 1);
+  t.d.Recalc();
+  for (int tick = 401; tick <= 500; ++tick) {
+    t.Set("A1", std::to_string(tick));
+    answer();
+  }
+  CHECK(t.d.CallsKept() <= 1 + 50);
+  CHECK(t.V("B3").IsNumber());  // (the one formula left, now a row up)
+}
+
 TEST_CASE("The Python host starting again asks each call once; the cells keep their values until it answers") {
   yctest::Doc t;
   CountingProvider pv;

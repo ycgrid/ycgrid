@@ -1181,6 +1181,20 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
       }
       cells = std::move(at_now);
     }
+    if (!udf_calls_of_.empty()) {
+      std::unordered_map<uint64_t, std::vector<std::string>> at_now;
+      std::vector<std::pair<uint64_t, std::vector<std::string>>> gone;
+      for (auto& [k, keys] : udf_calls_of_) {
+        uint32_t r, c;
+        if (KeySheet(k) != sheet) at_now.emplace(k, std::move(keys));
+        else if (moved_to(k, &r, &c)) at_now.emplace(Key(KeySheet(k), r, c), std::move(keys));
+        else gone.emplace_back(k, std::move(keys));
+      }
+      udf_calls_of_ = std::move(at_now);
+      for (const auto& [k, keys] : gone) {
+        for (const std::string& key : keys) RetireCall(key, k);  // (its cell was deleted, and left the call's cells above)
+      }
+    }
     size_t n = 0;
     for (const uint64_t k : udf_no_host_cells_) {
       uint32_t r, c;
