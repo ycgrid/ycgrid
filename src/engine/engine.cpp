@@ -136,13 +136,22 @@ Engine::Engine(model::Workbook wb) : doc_(std::make_unique<Document>(WithItsDate
   thread_id_ = std::this_thread::get_id();
   doc_->block_counter = &protect_blocks_;
   doc_->block_reason = &block_reason_;
-  doc_->release_later = ReleaseOnWorker;
+  KeepDropped();
   doc_->interrupt = &interrupt_;
   formula::SetDate1904(doc_->wb().date1904);  // the workbook's date system, for every thread
   Publish(doc_->TakeChanges());
 }
 
 Engine::~Engine() { Stop(); }
+
+void Engine::KeepDropped() {
+  doc_->release_later = [this](std::shared_ptr<void> held) { dropped_.push_back(std::move(held)); };
+}
+
+void Engine::ReleaseDropped() {
+  for (auto& held : dropped_) ReleaseOnWorker(std::move(held));
+  dropped_.clear();
+}
 
 void Engine::Start() {
   if (thread_.joinable()) return;
@@ -260,7 +269,7 @@ void Engine::Replace(model::Workbook wb) {
     doc_->net = net_;
     doc_->block_counter = &protect_blocks_;
     doc_->block_reason = &block_reason_;
-    doc_->release_later = ReleaseOnWorker;
+    KeepDropped();
     doc_->interrupt = &interrupt_;
     formula::SetDate1904(doc_->wb().date1904);  // the new workbook's date system
   });
@@ -315,6 +324,7 @@ void Engine::Loop() {
     if (const int64_t flush = doc_->BindNextFlush(); flush && PerfCounterNs() >= flush) {
       doc_->python_call = true;  // held-back values of Python's bound tables (UserInterfaceOnly lets them through)
       doc_->BindFlush(PerfCounterNs());
+      ReleaseDropped();
       dirty = true;
     }
     while (!batch.empty()) {
@@ -330,6 +340,7 @@ void Engine::Loop() {
       } catch (const std::exception&) {
         // a failed command doesn't affect the engine; the error goes back through the caller's promise
       }
+      ReleaseDropped();
       // this command's own refusals only: a command that replaced the workbook (Replace: open, new, close) starts a
       // new count at 0, which isn't "minus the old workbook's refusals" (that wrapped around and reported a refusal
       // made long before, e.g. Workbook.Close after a refused write)
@@ -354,6 +365,7 @@ void Engine::Loop() {
         if (!queue_.empty() && batch.size() < 4096) batch.swap(queue_);
       }
     }
+    if (dirty) doc_->CollectFormulas();  // (between commands: none holds a formula it hasn't put in a cell)
     const int interval = publish_interval_ms_.load();
     const bool due = clock::now() - last_pub >= std::chrono::milliseconds(interval);
     if (!dirty || !(urgent || !waiters.empty() || interval <= 0 || due)) continue;
@@ -365,6 +377,7 @@ void Engine::Loop() {
     if (doc_->auto_calc && doc_->CalcInterrupted()) Post([](Document&) {});
     const auto t_pub = clock::now();
     Publish(doc_->TakeChanges());
+    ReleaseDropped();
     last_pub = clock::now();
     us_recalc += std::chrono::duration_cast<std::chrono::microseconds>(t_pub - t_rc).count();
     us_publish += std::chrono::duration_cast<std::chrono::microseconds>(last_pub - t_pub).count();

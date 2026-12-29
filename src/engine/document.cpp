@@ -512,6 +512,7 @@ class CalcHost final : public formula::EvalHost {
       key += "@" + std::to_string(KeySheet(d_.current_cell_)) + ":" + std::to_string(KeyRow(d_.current_cell_)) + ":" + std::to_string(KeyCol(d_.current_cell_));
     }
     d_.udf_cells_[key].insert(d_.current_cell_);
+    if (d_.udf_collect_) d_.udf_calls_now_.push_back(key);
     if (auto ai = d_.udf_arrays_.find(key); ai != d_.udf_arrays_.end()) return formula::EV::A(ai->second);
     auto it = d_.udf_cache_.find(key);
     if (it != d_.udf_cache_.end()) return formula::EV::S(it->second);
@@ -532,6 +533,7 @@ class CalcHost final : public formula::EvalHost {
     if (!d_.net) return formula::EV::Err(core::Err::Value);
     const std::string key = "WEB|" + url;
     d_.udf_cells_[key].insert(d_.current_cell_);
+    if (d_.udf_collect_) d_.udf_calls_now_.push_back(key);
     auto it = d_.udf_cache_.find(key);
     if (it != d_.udf_cache_.end()) return formula::EV::S(it->second);
     if (d_.udf_requested_.insert(key).second) d_.net->Fetch(key, url);
@@ -695,6 +697,68 @@ uint32_t Document::InternFormula(formula::Node root) {
   return id;
 }
 
+size_t Document::CollectFormulas(bool force) {
+  const uint32_t n = wb_.formulas->size();
+  if (!force && n - formulas_collected_at_ < std::max<size_t>(32'768, formulas_in_use_then_)) return 0;
+  if (txn_depth_ > 0) return 0;
+  // every cell of every version kept: the workbook's, the undo and redo lists' (a tile they share is read once)
+  std::vector<bool> used(size_t{n} + 1, false);
+  std::unordered_set<const model::MetaTile*> seen;
+  auto mark = [&](const model::Workbook& w) {
+    for (const auto& sc : w.sheets) {
+      sc->meta.ForEach([&](uint32_t, uint32_t, const model::MetaTile& t) {
+        if (t.formula_count == 0 || !seen.insert(&t).second) return;
+        for (uint32_t i = 0; i < model::kTileCells; ++i) {
+          if (t.formula[i] && t.formula[i] <= n) used[t.formula[i]] = true;
+        }
+      });
+    }
+  };
+  auto mark_entry = [&](const UndoEntry& e) {
+    mark(e.wb);
+    if (e.after) mark(*e.after);
+  };
+  mark(wb_);
+  for (const UndoEntry& e : undo_) mark_entry(e);
+  for (const UndoEntry& e : redo_) mark_entry(e);
+  mark_entry(pending_undo_);
+  if (restored_version_) mark(*restored_version_);
+  std::vector<uint32_t> gone;
+  size_t in_use = 0;
+  for (uint32_t id = 1; id <= n; ++id) {
+    if (used[id]) ++in_use;
+    else if (wb_.formulas->Get(id)) gone.push_back(id);
+  }
+  formulas_collected_at_ = n;
+  formulas_in_use_then_ = in_use;
+  if (gone.empty()) return 0;
+  auto& table = wb_.formulas.mut();
+  for (const uint32_t id : gone) {
+    if (const auto* f = static_cast<const formula::CompiledFormula*>(table.Get(id)); f && !f->key.empty()) {
+      if (const auto it = formula_ids_.find(f->key); it != formula_ids_.end() && it->second == id) formula_ids_.erase(it);
+    }
+    table.Drop(id);
+    ref_info_.erase(id);  // (what is kept of a formula by its id goes with it)
+    topic_formula_.erase(id);
+  }
+  table.DropEmptyBlocks();
+  last_ref_id_ = 0;
+  last_ref_info_ = nullptr;
+  // the versions kept held the table they were made with, and with it every formula dropped here: they read the
+  // workbook's (a version that comes back takes it anyway, RestoreFrom)
+  auto share = [&](UndoEntry& e) {
+    e.wb.formulas = wb_.formulas;
+    if (e.after) {
+      auto w = std::make_shared<model::Workbook>(*e.after);
+      w->formulas = wb_.formulas;
+      e.after = std::move(w);
+    }
+  };
+  for (UndoEntry& e : undo_) share(e);
+  for (UndoEntry& e : redo_) share(e);
+  return gone.size();
+}
+
 const formula::CompiledFormula* Document::Formula(uint32_t id) const {
   return static_cast<const formula::CompiledFormula*>(wb_.formulas->Get(id));
 }
@@ -719,7 +783,7 @@ const Document::RefInfo& Document::RefInfoOf(uint32_t id, const formula::Compile
     info = ref_info_.emplace(id, std::move(ri)).first;
   }
   last_ref_id_ = id;
-  last_ref_info_ = &info->second;  // a node's address survives rehashing, and entries are never erased
+  last_ref_info_ = &info->second;  // a node's address survives rehashing; CollectFormulas, which erases, forgets it
   return info->second;
 }
 
@@ -912,6 +976,7 @@ void Document::UnregisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c) {
   deps_.Remove(k);
   ForgetDynamic(k);
   ErasePending(k);
+  if (!udf_calls_of_.empty()) ForgetCallsOf(k);
   if (spill_hook_ && spill_anchor_.count(k)) ClearSpill(k, nullptr);  // the formula is gone: so are its spilled values
 }
 
@@ -2150,7 +2215,58 @@ Value Document::EvaluateFormulaCell(uint64_t key, std::shared_ptr<formula::Array
   const formula::CompiledFormula* f = Formula(s->GetFormula(r, c));
   if (!f) return s->GetValue(r, c);
   current_cell_ = key;
-  return formula::EvaluateCell(f->root, *host_, static_cast<int32_t>(sheet), core::CellPos{r, c}, spill);
+  // the calls it makes are collected (CallUdf, WebFetch), whatever the formula: a web request is a built-in function
+  std::vector<std::string> outer;
+  const bool nested = udf_collect_;
+  if (nested) outer.swap(udf_calls_now_);
+  udf_calls_now_.clear();
+  udf_collect_ = true;
+  Value v = formula::EvaluateCell(f->root, *host_, static_cast<int32_t>(sheet), core::CellPos{r, c}, spill);
+  if (!udf_calls_now_.empty() || !udf_calls_of_.empty()) KeepCallsOf(key);
+  udf_collect_ = nested;
+  if (nested) udf_calls_now_.swap(outer);
+  return v;
+}
+
+void Document::KeepCallsOf(uint64_t cell) {
+  auto it = udf_calls_of_.find(cell);
+  if (it == udf_calls_of_.end()) {
+    if (!udf_calls_now_.empty()) udf_calls_of_.emplace(cell, udf_calls_now_);
+    return;
+  }
+  const std::vector<std::string> before = std::move(it->second);
+  if (udf_calls_now_.empty()) udf_calls_of_.erase(it);
+  else it->second = udf_calls_now_;
+  for (const std::string& key : before) {
+    if (std::find(udf_calls_now_.begin(), udf_calls_now_.end(), key) == udf_calls_now_.end()) RetireCall(key, cell);
+  }
+}
+
+void Document::RetireCall(const std::string& key, uint64_t cell) {
+  const auto it = udf_cells_.find(key);
+  if (it == udf_cells_.end()) return;
+  it->second.erase(cell);
+  if (!it->second.empty()) return;
+  udf_retired_.push_back(key);
+  while (udf_retired_.size() > retired_calls_limit) {
+    // (a call made again since it was retired has its cells: it stays)
+    if (const auto old = udf_cells_.find(udf_retired_.front()); old != udf_cells_.end() && old->second.empty()) {
+      udf_cache_.erase(old->first);
+      udf_arrays_.erase(old->first);
+      udf_stale_.erase(old->first);
+      udf_stale_arrays_.erase(old->first);
+      udf_cells_.erase(old);
+    }
+    udf_retired_.pop_front();
+  }
+}
+
+void Document::ForgetCallsOf(uint64_t cell) {
+  const auto it = udf_calls_of_.find(cell);
+  if (it == udf_calls_of_.end()) return;
+  const std::vector<std::string> keys = std::move(it->second);
+  udf_calls_of_.erase(it);
+  for (const std::string& key : keys) RetireCall(key, cell);
 }
 
 formula::EV Document::EvaluateNodeAt(uint32_t sheet, core::CellPos origin, const formula::Node& n) {
@@ -4537,6 +4653,10 @@ void Document::DropOrphanSpills() {
 // ---- External results ----
 
 void Document::SetUdfArrayResult(const std::string& key, std::shared_ptr<formula::Array> a) {
+  if (!udf_cells_.count(key)) {  // (a call forgotten while it was asked: nobody reads its answer)
+    udf_requested_.erase(key);
+    return;
+  }
   udf_stale_.erase(key);
   udf_stale_arrays_.erase(key);
   udf_cache_.erase(key);
@@ -4551,6 +4671,10 @@ void Document::SetUdfArrayResult(const std::string& key, std::shared_ptr<formula
 }
 
 void Document::SetUdfResult(const std::string& key, Value v) {
+  if (!udf_cells_.count(key)) {  // (a call forgotten while it was asked: nobody reads its answer)
+    udf_requested_.erase(key);
+    return;
+  }
   bool same = false;  // the answer the cells already show (asked again after the host started): nothing to do
   if (auto st = udf_stale_.find(key); st != udf_stale_.end()) {
     same = st->second.SameAs(v);
@@ -4633,6 +4757,12 @@ void Document::RebuildUdfCells() {
   // comes back they are found again by calculating them (the answer is kept for those that had it; one still waiting
   // hears of it at its place now). A version taken back after the answer came held the cell still waiting.
   if (udf_cells_.empty() && udf_no_host_cells_.empty()) return;
+  // (each formula's calls are found again with its place: the ones nobody makes then are retired)
+  udf_calls_of_.clear();
+  for (auto& [key, cells] : udf_cells_) {
+    cells.clear();
+    udf_retired_.push_back(key);
+  }
   for (const auto& sc : wb_.sheets) {
     const Sheet& sh = sc.get();
     sh.meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
@@ -4839,6 +4969,8 @@ void Document::InvalidateUdfCache() {
   udf_stale_arrays_.clear();
   udf_requested_.clear();
   udf_cells_.clear();
+  udf_calls_of_.clear();
+  udf_retired_.clear();
 }
 
 // ---- Transactions and undo ----
@@ -4913,6 +5045,13 @@ void Document::Commit() {
     return;
   }
   MarkWholeIfOtherStateChanged(pending_undo_);
+  // bindings the step moved with their cells go back with them (a sort of a quote board taken back left every row
+  // beside another symbol's price)
+  for (const auto& sp : wb_.sheets) {
+    const int32_t before = pending_undo_.wb.IndexOfId(sp->id);
+    if (before >= 0 && pending_undo_.wb.sheets[static_cast<size_t>(before)]->live.operator->() != sp->live.operator->()) pending_undo_.live = true;
+  }
+  if (StepTouchesLiveTable(pending_undo_)) pending_undo_.after = std::make_shared<const model::Workbook>(wb_);
   // the cells the step holds are the version's it keeps, replaced by the step: a fill over empty cells keeps none of
   // them (counted in the current sheet, Ctrl+D down the whole sheet weighed 16 million cells and dropped the steps
   // before it: basics seq103, used_to_end_all)
@@ -4935,6 +5074,25 @@ void Document::Commit() {
       const uint64_t cols = std::min(r.c1, bc + model::kTileCols - 1) - std::max(r.c0, bc) + 1;
       pending_undo_.cells += rows * cols;
     });
+  }
+  // What the step before this one keeps alone are the tiles written since it was made, by the step, a feed or a
+  // script: no later version holds them, so they are freed with it, and that is what it weighs in the list's budget
+  // (a tile of values as its 4,096 cells, a tile of formats and formulas as half of them). The cells a step changed
+  // were all its weight: a row inserted in a list of 300,000 rows weighed nothing and kept a copy of the list (97 MB;
+  // forty of them 3.9 GB), a column filled down it weighed a sixteenth of the tiles it kept, and a step made while a
+  // feed rewrote a live table kept a copy of the table
+  if (!undo_.empty()) {
+    UndoEntry& last = undo_.back();
+    uint64_t kept = 0;
+    for (const auto& sp : last.wb.sheets) {
+      const int32_t i = pending_undo_.wb.IndexOfId(sp->id);
+      static const Sheet kNone;
+      const Sheet& next = i < 0 ? kNone : pending_undo_.wb.sheets[static_cast<size_t>(i)].get();
+      if (&*sp == &next) continue;
+      sp->values.ForEachNotIn(next.values, [&](uint32_t, uint32_t) { kept += model::kTileCells; });
+      sp->meta.ForEachNotIn(next.meta, [&](uint32_t, uint32_t) { kept += model::kTileCells / 2; });
+    }
+    last.cells = std::max(last.cells, kept);
   }
   undo_.push_back(std::move(pending_undo_));
   ++steps_made_;
@@ -4994,6 +5152,25 @@ void Document::ForeignWrite() {
   if (std::any_of(redo_.begin(), redo_.end(), [](const UndoEntry& e) { return !e.Selective(); })) DropUndo(std::move(redo_));
 }
 
+void Document::ForgetStepsOver(uint32_t sheet_a, const Rect& a, uint32_t sheet_b, const Rect& b) {
+  auto over = [&](const UndoEntry& e) {
+    if (!e.Selective()) return true;
+    for (const CellChange& rg : e.regions) {
+      if ((rg.sheet == sheet_a && rg.rect.Intersects(a)) || (rg.sheet == sheet_b && rg.rect.Intersects(b))) return true;
+    }
+    return false;
+  };
+  for (size_t i = undo_.size(); i-- > 0;) {
+    if (!over(undo_[i])) continue;
+    // (with every older one: undoing an older step across it would skip a change)
+    std::vector<UndoEntry> gone(std::make_move_iterator(undo_.begin()), std::make_move_iterator(undo_.begin() + static_cast<std::ptrdiff_t>(i) + 1));
+    undo_.erase(undo_.begin(), undo_.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+    DropUndo(std::move(gone));
+    break;
+  }
+  if (std::any_of(redo_.begin(), redo_.end(), over)) DropUndo(std::move(redo_));
+}
+
 void Document::MarkWholeIfOtherStateChanged(UndoEntry& e) const {
   if (!e.Selective()) return;
   const model::Workbook& a = e.wb;  // before the change
@@ -5033,7 +5210,7 @@ bool Document::WritesOverSpill(const UndoEntry& e) {
   return false;
 }
 
-void Document::CopyRegionFrom(const model::Workbook& from, uint32_t sheet, const Rect& rect_in, bool formats_only) {
+void Document::CopyRegionFrom(const model::Workbook& from, uint32_t sheet, const Rect& rect_in, bool formats_only, bool live) {
   const int32_t fi = from.IndexOfId(sheet);
   Sheet* s = M(sheet);
   if (fi < 0 || !s) return;
@@ -5102,6 +5279,7 @@ void Document::CopyRegionFrom(const model::Workbook& from, uint32_t sheet, const
     copy_map(s->notes, f.notes);
     copy_map(s->links, f.links);
     copy_map(s->spills, f.spills);
+    if (live) copy_map(s->live, f.live);
   }
   // merged areas touching the rectangle
   const bool merges = std::any_of(s->merges->begin(), s->merges->end(), [&](const Rect& m) { return m.Intersects(rect); }) ||
@@ -5159,7 +5337,7 @@ void Document::RestoreSelective(const UndoEntry& e) {
     ClearSpill(a, nullptr);
     AddPending(a);
   }
-  for (const auto& rg : e.regions) CopyRegionFrom(e.wb, rg.sheet, rg.rect, (rg.source & kUndoFormatOnly) != 0);
+  for (const auto& rg : e.regions) CopyRegionFrom(e.wb, rg.sheet, rg.rect, (rg.source & kUndoFormatOnly) != 0, e.live);
   for (const auto& d : e.dims) CopyDimsFrom(e.wb, d);
   // the spill hook stays on: an array the restored cells now block (or free) spills again like after typing
   for (const auto& rg : e.regions) {
@@ -5261,10 +5439,18 @@ void Document::RestoreFrom(model::Workbook&& target, const std::vector<CellChang
     target.styles.mut().default_font_size = font_size;
   }
   target.store = wb_.store;
+  // and each sheet's, which only a script writes (Worksheet.Store): a step taken back took with it what the script had
+  // kept there since, the last order it handled or its settings
+  for (auto& ts : target.sheets) {
+    const int32_t i = wb_.IndexOfId(ts->id);
+    if (i >= 0 && ts->store.operator->() != wb_.sheets[static_cast<size_t>(i)]->store.operator->()) ts.mut().store = wb_.sheets[static_cast<size_t>(i)]->store;
+  }
   const auto now = target.store->find("view.theme_effects");
   if (effects && (now == target.store->end() || now->second != *effects)) target.store.mut()["view.theme_effects"] = *effects;
   if (!effects && now != target.store->end()) target.store.mut().erase("view.theme_effects");
   target.doc_props = wb_.doc_props;
+  target.audit_log = wb_.audit_log;          // the change log only grows: nothing takes an entry back
+  target.open_password = wb_.open_password;  // (File > Info > Encrypt with Password is no step either)
   target.path = wb_.path;
   target.layout_json = wb_.layout_json;
   target.dirty = true;
@@ -5412,6 +5598,7 @@ bool Document::Undo() {
   redo.dims = e.dims;
   redo.structural = e.structural;
   redo.touched = e.touched || WritesOverSpill(redo);
+  redo.live = e.live;
   redo.settled = Settled();
   redo.blocked = SharedBlocked();
   redo.circular = SharedCircular();
@@ -5434,8 +5621,10 @@ bool Document::Undo() {
   if (wb_.precision_as_displayed) CalculateUnderNewFormats(redo.regions);
   extra_src_bits = bits;
   ReapplyLiveValues();  // the version taken back holds older prices: the latest go in again (finder f21-1)
+  KeepLiveTableValues(redo.wb, e.after.get(), e.Selective() ? &e.regions : nullptr);
   RebuildTopicCells();  // (and the =QUOTE cells where the version has them: finder f21-7)
   if (redo.structural) RebuildUdfCells();
+  if (e.after) redo.after = std::make_shared<const model::Workbook>(wb_);
   redo_.push_back(std::move(redo));
   return true;
 }
@@ -5453,6 +5642,7 @@ bool Document::Redo() {
   undo.dims = e.dims;
   undo.structural = e.structural;
   undo.touched = e.touched || WritesOverSpill(undo);
+  undo.live = e.live;
   undo.settled = Settled();
   undo.blocked = SharedBlocked();
   undo.circular = SharedCircular();
@@ -5475,8 +5665,10 @@ bool Document::Redo() {
   if (wb_.precision_as_displayed) CalculateUnderNewFormats(undo.regions);
   extra_src_bits = bits;
   ReapplyLiveValues();
+  KeepLiveTableValues(undo.wb, e.after.get(), e.Selective() ? &e.regions : nullptr);
   RebuildTopicCells();  // (and the =QUOTE cells where the version has them: finder f21-7)
   if (undo.structural) RebuildUdfCells();
+  if (e.after) undo.after = std::make_shared<const model::Workbook>(wb_);
   undo_.push_back(std::move(undo));
   return true;
 }

@@ -42,6 +42,7 @@
 #include <atomic>
 #include <optional>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <set>
 #include <map>
@@ -1219,10 +1220,15 @@ class Document : public formula::SheetResolver {
   // Python wrote cells, formats or objects (not undoable, ADR 0013): the user's changes stay undoable, except the ones
   // undone by putting a whole version back (they would undo Python's writes too)
   void ForeignWrite();
+  // Python moved the cells of these rectangles (Range.Cut to a destination): a step that puts cells back there by
+  // their places would put them where other cells are now. It goes, with every older one; the steps elsewhere stay
+  void ForgetStepsOver(uint32_t sheet_a, const Rect& a, uint32_t sheet_b, const Rect& b);
+  void OutsideStep();  // before a change of the workbook that no step holds (document_safety.cpp)
   size_t undo_limit = 100;
   // the cells the undo list may hold the old versions of, summed over its steps: past it the oldest steps go, the
   // newest always stays (finder f21-5: 40 fills of a million formulas kept 21 GB and memory ran out; a step keeps what
-  // it replaced, about 250 bytes a formula cell)
+  // it replaced, about 250 bytes a formula cell). A step weighs the cells it changed, and once the next step is made,
+  // the tiles it keeps that no later version shares, whoever wrote them since (Commit)
   uint64_t undo_cell_budget = 12'000'000;
 
   // ---- Recalculation ----
@@ -1270,6 +1276,10 @@ class Document : public formula::SheetResolver {
   bool has_pending() const { return !pending_.empty() || !late_marks_.empty(); }
   // the calls of Python functions (and web requests) asked and not answered yet, while a host is there to answer
   size_t CallsWaiting() const { return provider ? udf_requested_.size() : 0; }
+  size_t CallsKept() const { return udf_cells_.size(); }  // the calls whose cells or answers are remembered
+  // the calls no formula makes any more that keep their answers (a price that comes back finds its answer there); past
+  // it the oldest are forgotten
+  size_t retired_calls_limit = 20'000;
   bool IsPendingCell(uint32_t sheet, uint32_t r, uint32_t c) const { return IsPending(Key(sheet, r, c)); }  // for tests
   // the cells of a rectangle that wait to be calculated (Format Stale Values draws the ones in view), at most `cap`
   void PendingIn(uint32_t sheet, const Rect& rect, size_t cap, std::vector<uint64_t>* out) const;
@@ -1556,6 +1566,11 @@ class Document : public formula::SheetResolver {
   // ---- Formula registration (loading, tests) ----
   uint32_t InternFormula(formula::Node root);
   const formula::CompiledFormula* Formula(uint32_t id) const;
+  // The formulas no cell holds any more, in the workbook or in a version the undo list keeps, are forgotten once the
+  // table has grown by as many as were in use (32,768 at least): a macro that writes =B2*<rate> at every tick left a
+  // kilobyte each time, for as long as the workbook stayed open. Answers how many went. Only between commands (the
+  // engine's loop): a command may hold the id of a formula it hasn't put in a cell yet
+  size_t CollectFormulas(bool force = false);
   // rebuild the formula dedup table and the dependency index, and mark every formula pending (mark_pending false:
   // the caller marks what changed itself; two million set insertions it then threw away)
   void RebuildAll(bool mark_pending = true);
@@ -1586,6 +1601,13 @@ class Document : public formula::SheetResolver {
     std::vector<DimSpan> dims;
     bool structural = false;
     bool touched = false;  // a change without cells to name (themes, names, rules...): undone with the whole version
+    // the step moved live bindings (a sort, a cut, Remove Duplicates): they go back with its cells. Without it the
+    // bindings of the cells stay as Python last made them, like everything else the step didn't change
+    bool live = false;
+    // the workbook as the step left it, kept when the step changed cells of a table Python feeds (ws.bind) or is taken
+    // back with its whole version: what such a table's cells got since then stays when the step is taken back
+    // (KeepLiveTableValues)
+    std::shared_ptr<const model::Workbook> after;
     std::vector<StructOp> ops;  // its structural changes (co-authoring sends their inverses on undo)
     std::shared_ptr<const StepSelection> sel;  // what was selected when it was made (nothing: the cells it changed)
     bool settled = false;  // nothing waited for calculation when wb was taken: its values are complete
@@ -1647,7 +1669,7 @@ class Document : public formula::SheetResolver {
   model::CfRule RebasedRule(model::CfRule x, core::CellPos from, core::CellPos to) const;
   void MarkWholeIfOtherStateChanged(UndoEntry& e) const;
   static bool WritesOverSpill(const UndoEntry& e);  // its cells meet an array spilled in its version  // at commit: state outside cells and rows / columns changed
-  void CopyRegionFrom(const model::Workbook& from, uint32_t sheet, const Rect& rect, bool formats_only);
+  void CopyRegionFrom(const model::Workbook& from, uint32_t sheet, const Rect& rect, bool formats_only, bool live);
   void CopyDimsFrom(const model::Workbook& from, const DimSpan& d);
   void RestoreSelective(const UndoEntry& e);
   void EraseRich(uint32_t sheet, const Rect& rect);
@@ -1991,9 +2013,21 @@ class Document : public formula::SheetResolver {
   std::vector<uint64_t> new_pending_;
   uint64_t current_cell_ = 0;
   std::unordered_map<std::string, std::unordered_set<uint64_t>> udf_cells_;
+  // The calls each formula made when it was last calculated. A call no formula makes any more is retired, and the
+  // oldest retired ones are forgotten with their answers: kept for good, a function of a ticking price made a new
+  // call at every tick, 640 bytes each (500 cells at two ticks a second: 2 GB an hour)
+  std::unordered_map<uint64_t, std::vector<std::string>> udf_calls_of_;
+  std::vector<std::string> udf_calls_now_;  // of the formula being calculated, while udf_collect_
+  bool udf_collect_ = false;
+  std::deque<std::string> udf_retired_;
+  void KeepCallsOf(uint64_t cell);                        // after its calculation: udf_calls_now_ are its calls
+  void RetireCall(const std::string& key, uint64_t cell);  // the cell doesn't make it any more
+  void ForgetCallsOf(uint64_t cell);                      // its formula is gone
 
   model::Workbook wb_;
   std::unordered_map<std::string, uint32_t> formula_ids_;  // SerializeKey -> id
+  uint32_t formulas_collected_at_ = 0;  // the table's size when CollectFormulas last looked, and the formulas in use then
+  size_t formulas_in_use_then_ = 0;
   DepIndex deps_;
   // (its tiles and columns that hold a waiting cell are known: a range of a column beside pending ones in the same
   // tiles, A:A next to a calculated column of a million formulas, waits for nothing without a look at each cell)
@@ -2164,6 +2198,12 @@ class Document : public formula::SheetResolver {
   // emptied the undo list of row and table steps (finder f21-1: deleted rows lost while a price ticked)
   bool live_topic_write_ = false;
   void ReapplyLiveValues();
+  // The same for the tables Python feeds by key, whose latest values are in their cells only: after a step was taken
+  // back (left: the workbook before that; made: as the step had left it, null when it wasn't kept; regions: the cells
+  // put back, null for a whole version), a row's cell that changed since the step shows what it showed, found by the
+  // row's key. A cell the step itself wrote and nothing changed since goes back with the step
+  void KeepLiveTableValues(const model::Workbook& left, const model::Workbook* made, const std::vector<CellChange>* regions);
+  bool StepTouchesLiveTable(const UndoEntry& e) const;
   uint64_t topic_updates_ = 0;
 
   // bound tables at run time: key -> body row, and the rows' update times (by lowercase table name)
