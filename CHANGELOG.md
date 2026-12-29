@@ -13,6 +13,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   call to an error shows the error meanwhile, so the cells didn't tell either.
 
 ### Fixed
+- Memory no longer grows with every step that moves a long list's rows. A row or a column inserted or deleted, or
+  any other step taken back with the whole workbook, kept a copy of the sheet for Undo without counting it: a row
+  inserted in a list of 300,000 rows and ten columns kept 97 MB, forty of them 3.9 GB, and the list keeps a hundred
+  steps. So did every step made while a feed or a script rewrote a large table. What a step keeps now counts in the
+  undo list's budget, which drops its oldest steps: memory stays level (under 400 MB there), and on such a list
+  Ctrl+Z takes back the last few of those steps instead of a hundred.
 - A script's write right after Ctrl+Z (a script that writes all the time, and a step taken back meanwhile) no longer
   reads a sheet that was already freed. The write drops the steps that would take it back, and the version of the
   sheet the write had started from could go with them while the write still read it: memory read after it was

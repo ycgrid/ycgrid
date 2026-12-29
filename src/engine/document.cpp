@@ -4943,6 +4943,33 @@ void Document::Commit() {
       pending_undo_.cells += rows * cols;
     });
   }
+  // What the step before this one keeps alone are the tiles written since it was made: no later version holds them,
+  // so they are freed with it, and they weigh in the list's budget. The cells a step changed were all its weight: a row
+  // inserted in a list of 300,000 rows weighed nothing and kept a copy of the list (97 MB; forty of them 3.9 GB), and
+  // so did every step made while a feed rewrote a live table. (The tiles of the step's own cells are counted above,
+  // cell by cell.)
+  if (!undo_.empty()) {
+    UndoEntry& last = undo_.back();
+    const bool own = last.Selective() && last.regions.size() <= 64;
+    uint64_t kept = 0;
+    for (const auto& sp : last.wb.sheets) {
+      const int32_t i = pending_undo_.wb.IndexOfId(sp->id);
+      static const Sheet kNone;
+      const Sheet& next = i < 0 ? kNone : pending_undo_.wb.sheets[static_cast<size_t>(i)].get();
+      if (&*sp == &next) continue;
+      auto others = [&](uint32_t rt, uint32_t ct) {
+        if (!own) return true;
+        const Rect tile{rt * model::kTileRows, ct * model::kTileCols, rt * model::kTileRows + model::kTileRows - 1, ct * model::kTileCols + model::kTileCols - 1};
+        for (const CellChange& rg : last.regions) {
+          if (rg.sheet == sp->id && rg.rect.Intersects(tile)) return false;
+        }
+        return true;
+      };
+      sp->values.ForEachNotIn(next.values, [&](uint32_t rt, uint32_t ct) { kept += others(rt, ct) ? model::kTileCells : 0; });
+      sp->meta.ForEachNotIn(next.meta, [&](uint32_t rt, uint32_t ct) { kept += others(rt, ct) ? model::kTileCells / 2 : 0; });
+    }
+    last.cells = own ? last.cells + kept : std::max(last.cells, kept);
+  }
   undo_.push_back(std::move(pending_undo_));
   ++steps_made_;
   pending_undo_ = UndoEntry{};

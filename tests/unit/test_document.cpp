@@ -1559,6 +1559,51 @@ TEST_CASE("finder f21-5: the undo list keeps a budget of cells, dropping its old
   CHECK(t.V("A1").AsDouble() == 3);
 }
 
+TEST_CASE("the undo list's budget counts what a feed or a script rewrote between a person's steps") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.undo_cell_budget = 2'000'000;
+  // a block a script rewrites in full: 100 tiles of values, 409,600 cells
+  const yc::core::Rect block{0, 0, 25599, 15};
+  std::vector<yc::core::Value> v(static_cast<size_t>(block.Count()));
+  for (int i = 0; i < 20; ++i) {
+    for (auto& x : v) x = yc::core::Value::Number(i);
+    t.d.SetValues(sh, block, v, yc::engine::kSrcPython);
+    t.d.Begin("Typing");
+    t.d.SetInput(sh, 5, 40 + static_cast<uint32_t>(i), std::to_string(i));  // a step elsewhere, taken back by its cell
+    t.d.Commit();
+  }
+  // each step keeps the block as it was when the step was made: a few of them fill the budget
+  CHECK(t.d.UndoDepth() >= 2);
+  CHECK(t.d.UndoDepth() <= 6);
+  REQUIRE(t.d.Undo());
+  CHECK(t.d.GetValue(sh, 5, 59).IsEmpty());
+  CHECK(t.d.GetValue(sh, 5, 58).AsDouble() == 18);
+  CHECK(t.d.GetValue(sh, 0, 0).AsDouble() == 19);  // the script's values stay
+}
+
+TEST_CASE("a step that moves every row of a long list weighs the list in the undo list's budget") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.undo_cell_budget = 2'000'000;
+  const yc::core::Rect list{0, 0, 25599, 15};  // 100 tiles of values, 409,600 cells
+  std::vector<yc::core::Value> v(static_cast<size_t>(list.Count()));
+  for (size_t i = 0; i < v.size(); ++i) v[i] = yc::core::Value::Number(static_cast<double>(i / 16));  // each row holds its number
+  t.d.SetValues(sh, list, v, yc::engine::kSrcPython);
+  for (int i = 0; i < 12; ++i) {
+    t.d.Begin("Insert");
+    t.d.InsertRows(sh, 3, 1);  // every row below moves: the step keeps the list as it was
+    t.d.Commit();
+  }
+  CHECK(t.d.UndoDepth() >= 2);
+  CHECK(t.d.UndoDepth() <= 6);
+  CHECK(t.d.GetValue(sh, 15, 0).AsDouble() == 3);
+  REQUIRE(t.d.Undo());
+  CHECK(t.d.GetValue(sh, 14, 0).AsDouble() == 3);  // the newest steps are still taken back
+  REQUIRE(t.d.Undo());
+  CHECK(t.d.GetValue(sh, 13, 0).AsDouble() == 3);
+}
+
 TEST_CASE("finder f21-7: =QUOTE cells keep ticking after rows move them") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();
