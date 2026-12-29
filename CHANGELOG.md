@@ -13,6 +13,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   call to an error shows the error meanwhile, so the cells didn't tell either.
 
 ### Fixed
+- Cells bound to a feed (`Range.BindTopics`) are beside their own rows again after Ctrl+Z or Ctrl+Y of a sort, of a
+  cut and paste, and of Remove Duplicates. The rows went back and the bindings stayed where the step had put them:
+  on a quote board each row then showed another symbol's price, and went on showing it with every push. Remove
+  Duplicates itself takes the bindings up with the rows it keeps: they stayed in place, beside other rows, and the
+  cells it cleared under the list went on ticking.
 - A formula that calls a slow Python function gets its answer though its cell moved while the function ran (a row or
   column inserted or deleted, cells inserted), and so do the cells of a copy made of its sheet meanwhile. The answer
   went to the place that had asked: the moved cell and the copy's kept waiting until something else calculated

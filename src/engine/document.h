@@ -1586,6 +1586,9 @@ class Document : public formula::SheetResolver {
     std::vector<DimSpan> dims;
     bool structural = false;
     bool touched = false;  // a change without cells to name (themes, names, rules...): undone with the whole version
+    // the step moved live bindings (a sort, a cut, Remove Duplicates): they go back with its cells. Without it the
+    // bindings of the cells stay as Python last made them, like everything else the step didn't change
+    bool live = false;
     std::vector<StructOp> ops;  // its structural changes (co-authoring sends their inverses on undo)
     std::shared_ptr<const StepSelection> sel;  // what was selected when it was made (nothing: the cells it changed)
     bool settled = false;  // nothing waited for calculation when wb was taken: its values are complete
@@ -1647,7 +1650,7 @@ class Document : public formula::SheetResolver {
   model::CfRule RebasedRule(model::CfRule x, core::CellPos from, core::CellPos to) const;
   void MarkWholeIfOtherStateChanged(UndoEntry& e) const;
   static bool WritesOverSpill(const UndoEntry& e);  // its cells meet an array spilled in its version  // at commit: state outside cells and rows / columns changed
-  void CopyRegionFrom(const model::Workbook& from, uint32_t sheet, const Rect& rect, bool formats_only);
+  void CopyRegionFrom(const model::Workbook& from, uint32_t sheet, const Rect& rect, bool formats_only, bool live);
   void CopyDimsFrom(const model::Workbook& from, const DimSpan& d);
   void RestoreSelective(const UndoEntry& e);
   void EraseRich(uint32_t sheet, const Rect& rect);

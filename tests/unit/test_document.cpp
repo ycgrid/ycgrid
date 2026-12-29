@@ -5,7 +5,11 @@
 #include "engine/navigate.h"
 #include "io/content_dump.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <map>
+#include <set>
 
 using yc::core::Rect;
 
@@ -1211,6 +1215,316 @@ TEST_CASE("finder f19-6: bound cells move with inserted and deleted rows, sorts 
   t.d.UpdateTopic("AAPL.bid", yc::core::Value::Number(190));
   CHECK(t.T("A4") == "AAPL");
   CHECK(t.N("B4") == 190);
+}
+
+TEST_CASE("bound cells are beside their symbols again after Undo and Redo of a sort, a cut and Remove Duplicates") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A2", "AAPL");
+  t.Set("A3", "MSFT");
+  t.Set("A4", "TSMC");
+  t.d.BindTopics(sh, yc::core::Rect{1, 1, 3, 1}, {"AAPL.bid", "MSFT.bid", "TSMC.bid"});
+  double base = 0;
+  auto tick = [&] {
+    base += 1000;
+    t.d.UpdateTopic("AAPL.bid", yc::core::Value::Number(base + 1));
+    t.d.UpdateTopic("MSFT.bid", yc::core::Value::Number(base + 2));
+    t.d.UpdateTopic("TSMC.bid", yc::core::Value::Number(base + 3));
+  };
+  // each symbol of A2:A9 has its own topic's last price beside it, in column `col`
+  auto beside = [&](const char* col) {
+    for (int r = 2; r <= 9; ++r) {
+      const std::string s = t.T(("A" + std::to_string(r)).c_str());
+      if (s.empty()) continue;
+      const double want = base + (s == "AAPL" ? 1 : s == "MSFT" ? 2 : 3);
+      if (t.N((col + std::to_string(r)).c_str()) != want) return false;
+    }
+    return true;
+  };
+  tick();
+  REQUIRE(beside("B"));
+  SECTION("a sort") {
+    t.d.Begin("Sort");
+    t.d.Sort(sh, yc::core::Rect{1, 0, 3, 1}, {yc::engine::SortKey{0, true}}, false);  // Z to A: TSMC, MSFT, AAPL
+    t.d.Commit();
+    tick();
+    REQUIRE(t.T("A2") == "TSMC");
+    CHECK(beside("B"));
+    REQUIRE(t.d.Undo());
+    REQUIRE(t.T("A2") == "AAPL");
+    CHECK(beside("B"));  // the latest prices, without a tick since
+    tick();
+    CHECK(beside("B"));
+    REQUIRE(t.d.Redo());
+    REQUIRE(t.T("A2") == "TSMC");
+    CHECK(beside("B"));
+    tick();
+    CHECK(beside("B"));
+  }
+  SECTION("a cut") {
+    t.d.Begin("Move");
+    REQUIRE(t.d.MoveCells(sh, yc::core::Rect{1, 1, 3, 1}, sh, 1, 3));  // B2:B4 to D2
+    t.d.Commit();
+    tick();
+    CHECK(beside("D"));
+    CHECK(t.V("B2").IsEmpty());
+    REQUIRE(t.d.Undo());
+    CHECK(beside("B"));
+    CHECK(t.V("D2").IsEmpty());
+    tick();
+    CHECK(beside("B"));
+    CHECK(t.V("D2").IsEmpty());  // nothing ticks where the cells had been moved to
+    REQUIRE(t.d.Redo());
+    CHECK(beside("D"));
+    tick();
+    CHECK(beside("D"));
+    CHECK(t.V("B2").IsEmpty());
+  }
+  SECTION("Remove Duplicates") {
+    t.Set("A5", "MSFT");
+    t.Set("A6", "TSMC");
+    t.d.BindTopics(sh, yc::core::Rect{4, 1, 5, 1}, {"MSFT.bid", "TSMC.bid"});
+    t.Set("A3", "AAPL");  // AAPL, AAPL, TSMC, MSFT, TSMC, each bound to its own topic
+    t.d.BindTopics(sh, yc::core::Rect::Cell(2, 1), {"AAPL.bid"});
+    tick();
+    REQUIRE(beside("B"));
+    t.d.Begin("Remove Duplicates");
+    CHECK(t.d.RemoveDuplicates(sh, yc::core::Rect{1, 0, 5, 1}, {0}, false) == 2);
+    t.d.Commit();
+    REQUIRE(t.T("A3") == "TSMC");
+    REQUIRE(t.T("A4") == "MSFT");
+    tick();
+    CHECK(beside("B"));
+    CHECK(t.V("B5").IsEmpty());  // nothing ticks under the list
+    CHECK(t.V("B6").IsEmpty());
+    REQUIRE(t.d.Undo());
+    REQUIRE(t.T("A6") == "TSMC");
+    CHECK(beside("B"));
+    tick();
+    CHECK(beside("B"));
+  }
+}
+
+TEST_CASE("a quote board's bound cells stay beside their rows however the rows and cells move, with Undo and Redo") {
+  struct Row {
+    std::string id, topic;  // topic: what the row's cell of the bound column shows ("": not bound)
+  };
+  struct Board {
+    uint32_t top = 4, kc = 2, bc = 3;  // its first row, the symbols' column, the bound column
+    std::vector<Row> rows;
+  };
+  for (uint32_t seed = 1; seed <= 80; ++seed) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    uint64_t state = seed * 0x9E3779B97F4A7C15ULL + 1;
+    auto rnd = [&](size_t n) {
+      state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+      return static_cast<uint32_t>((state >> 33) % n);
+    };
+    Board b;
+    uint32_t ids = 0;
+    auto fresh = [&] {
+      char s[16];
+      std::snprintf(s, sizeof s, "S%03u", ids++);
+      return std::string(s);
+    };
+    std::vector<std::string> topics;
+    for (uint32_t i = 0; i < 8; ++i) {
+      const std::string id = fresh();
+      b.rows.push_back(Row{id, id + ".px"});
+      t.d.SetInput(sh, b.top + i, b.kc, id);
+      topics.push_back(id + ".px");
+    }
+    t.d.BindTopics(sh, Rect{b.top, b.bc, b.top + 7, b.bc}, topics);
+    std::map<std::string, double> last;
+    double clock = 0;
+    auto tick = [&](bool all) {
+      for (const std::string& name : topics) {
+        if (!all && rnd(2)) continue;
+        last[name] = ++clock;
+        t.d.UpdateTopic(name, yc::core::Value::Number(clock));
+      }
+    };
+    tick(true);
+    // "": every row holds its symbol, its bound cell shows its own topic's last price, and no other cell is bound
+    auto wrong = [&]() -> std::string {
+      size_t bound = 0;
+      for (size_t i = 0; i < b.rows.size(); ++i) {
+        const uint32_t r = b.top + static_cast<uint32_t>(i);
+        const std::string at = "row " + std::to_string(r + 1) + " (" + b.rows[i].id + "): ";
+        const std::string id = yc::engine::DisplayTextOf(t.d.GetValue(sh, r, b.kc), "General");
+        if (id != b.rows[i].id) return at + "the symbol is " + id;
+        const std::string topic = t.d.BoundTopics(sh, Rect::Cell(r, b.bc))[0];
+        if (topic != b.rows[i].topic) return at + "bound to '" + topic + "', not '" + b.rows[i].topic + "'";
+        const yc::core::Value& v = t.d.GetValue(sh, r, b.bc);
+        if (topic.empty()) {
+          if (!v.IsEmpty()) return at + "a value in a cell that isn't bound";
+          continue;
+        }
+        ++bound;
+        if (v.AsDouble() != last[topic]) return at + "shows " + std::to_string(v.AsDouble()) + ", the last price is " + std::to_string(last[topic]);
+      }
+      if (t.d.GetTopicStats().bound_cells != bound) return std::to_string(t.d.GetTopicStats().bound_cells) + " cells are bound, the board has " + std::to_string(bound);
+      return "";
+    };
+    std::vector<Board> undo, redo;
+    std::string log;
+    for (int step = 0; step < 60; ++step) {
+      const uint32_t n = static_cast<uint32_t>(b.rows.size());
+      const uint32_t c0 = std::min(b.kc, b.bc), c1 = std::max(b.kc, b.bc);
+      const Rect all{b.top, c0, b.top + n - 1, c1};
+      const Board before = b;
+      const size_t depth = t.d.UndoDepth();
+      const uint32_t op = rnd(16);
+      std::string what = "-";
+      if (op == 13) {
+        if (!undo.empty()) {
+          REQUIRE(t.d.Undo());
+          redo.push_back(b);
+          b = undo.back();
+          undo.pop_back();
+          what = "Undo";
+        }
+      } else if (op == 14) {
+        if (!redo.empty()) {
+          REQUIRE(t.d.Redo());
+          undo.push_back(b);
+          b = redo.back();
+          redo.pop_back();
+          what = "Redo";
+        }
+      } else {
+        t.d.Begin("Step");
+        switch (op) {
+          case 0: {
+            const bool descending = rnd(2) != 0;
+            what = descending ? "sorted Z to A" : "sorted A to Z";
+            t.d.Sort(sh, all, {yc::engine::SortKey{b.kc, descending}}, false);
+            std::stable_sort(b.rows.begin(), b.rows.end(), [&](const Row& x, const Row& y) { return descending ? x.id > y.id : x.id < y.id; });
+            break;
+          }
+          case 1: {
+            if (n < 2) break;
+            const uint32_t i = 1 + rnd(n - 1);
+            what = "a row inserted inside";
+            t.d.InsertRows(sh, b.top + i, 1);
+            const std::string id = fresh();
+            t.d.SetInput(sh, b.top + i, b.kc, id);
+            b.rows.insert(b.rows.begin() + i, Row{id, ""});
+            break;
+          }
+          case 2:
+            what = "a row inserted above";
+            t.d.InsertRows(sh, rnd(b.top + 1), 1);
+            ++b.top;
+            break;
+          case 3: {
+            if (n < 3) break;
+            const uint32_t i = rnd(n);
+            what = "a row deleted";
+            t.d.DeleteRows(sh, b.top + i, 1);
+            b.rows.erase(b.rows.begin() + i);
+            break;
+          }
+          case 4:
+            if (b.top == 0) break;
+            what = "a row above deleted";
+            t.d.DeleteRows(sh, rnd(b.top), 1);
+            --b.top;
+            break;
+          case 5: {
+            const uint32_t c = rnd(c1 + 1);
+            what = "a column inserted";
+            t.d.InsertCols(sh, c, 1);
+            if (c <= b.kc) ++b.kc;
+            if (c <= b.bc) ++b.bc;
+            break;
+          }
+          case 6: {
+            std::vector<uint32_t> others;
+            for (uint32_t c = 0; c < c1; ++c) {
+              if (c != b.kc && c != b.bc) others.push_back(c);
+            }
+            if (others.empty()) break;
+            const uint32_t c = others[rnd(others.size())];
+            what = "a column deleted";
+            t.d.DeleteCols(sh, c, 1);
+            if (c < b.kc) --b.kc;
+            if (c < b.bc) --b.bc;
+            break;
+          }
+          case 7: {
+            const uint32_t w = c1 - c0 + 1;
+            const uint32_t dc = c0 >= w + 1 && rnd(2) ? c0 - w - 1 : c1 + 2;
+            const uint32_t dr = rnd(8);
+            what = "the board cut and pasted";
+            if (!t.d.MoveCells(sh, all, sh, dr, dc)) break;
+            b.top = dr;
+            b.kc = b.kc - c0 + dc;
+            b.bc = b.bc - c0 + dc;
+            break;
+          }
+          case 8: {
+            std::vector<uint32_t> to;
+            for (uint32_t c = c0 ? c0 - 1 : 0; c <= c1 + 2; ++c) {
+              if (c != b.kc && c != b.bc) to.push_back(c);
+            }
+            const uint32_t nc = to[rnd(to.size())];
+            what = "the bound column cut and pasted";
+            if (!t.d.MoveCells(sh, Rect{b.top, b.bc, b.top + n - 1, b.bc}, sh, b.top, nc)) break;
+            b.bc = nc;
+            break;
+          }
+          case 9: {
+            const uint32_t i = rnd(n), j = rnd(n);
+            if (i == j) break;
+            what = "a symbol typed twice";
+            t.d.SetInput(sh, b.top + i, b.kc, b.rows[j].id);
+            b.rows[i].id = b.rows[j].id;
+            break;
+          }
+          case 10: {
+            what = "Remove Duplicates";
+            t.d.RemoveDuplicates(sh, all, {b.kc}, false);
+            std::vector<Row> kept;
+            std::set<std::string> seen;
+            for (const Row& r : b.rows) {
+              if (seen.insert(r.id).second) kept.push_back(r);
+            }
+            b.rows = kept;
+            break;
+          }
+          case 11: {
+            const uint32_t i = rnd(n);
+            what = "cells inserted, the rest shifted down";
+            if (!t.d.InsertCells(sh, Rect{b.top + i, c0, b.top + i, c1}, true)) break;
+            const std::string id = fresh();
+            t.d.SetInput(sh, b.top + i, b.kc, id);
+            b.rows.insert(b.rows.begin() + i, Row{id, ""});
+            break;
+          }
+          case 12: {
+            if (n < 3) break;
+            const uint32_t i = rnd(n);
+            what = "cells deleted, the rest shifted up";
+            t.d.DeleteCells(sh, Rect{b.top + i, c0, b.top + i, c1}, true);
+            b.rows.erase(b.rows.begin() + i);
+            break;
+          }
+          default: break;
+        }
+        t.d.Commit();
+        if (t.d.UndoDepth() > depth) {
+          undo.push_back(before);
+          redo.clear();
+        }
+      }
+      if (rnd(2)) tick(false);
+      log += what + "; ";
+      INFO("seed " << seed << ": " << log);
+      REQUIRE(wrong() == "");
+    }
+  }
 }
 
 TEST_CASE("finder f21-1: a ticking topic doesn't empty the undo list; Undo of deleted rows keeps the latest price") {

@@ -4913,6 +4913,12 @@ void Document::Commit() {
     return;
   }
   MarkWholeIfOtherStateChanged(pending_undo_);
+  // bindings the step moved with their cells go back with them (a sort of a quote board taken back left every row
+  // beside another symbol's price)
+  for (const auto& sp : wb_.sheets) {
+    const int32_t before = pending_undo_.wb.IndexOfId(sp->id);
+    if (before >= 0 && pending_undo_.wb.sheets[static_cast<size_t>(before)]->live.operator->() != sp->live.operator->()) pending_undo_.live = true;
+  }
   // the cells the step holds are the version's it keeps, replaced by the step: a fill over empty cells keeps none of
   // them (counted in the current sheet, Ctrl+D down the whole sheet weighed 16 million cells and dropped the steps
   // before it: basics seq103, used_to_end_all)
@@ -5033,7 +5039,7 @@ bool Document::WritesOverSpill(const UndoEntry& e) {
   return false;
 }
 
-void Document::CopyRegionFrom(const model::Workbook& from, uint32_t sheet, const Rect& rect_in, bool formats_only) {
+void Document::CopyRegionFrom(const model::Workbook& from, uint32_t sheet, const Rect& rect_in, bool formats_only, bool live) {
   const int32_t fi = from.IndexOfId(sheet);
   Sheet* s = M(sheet);
   if (fi < 0 || !s) return;
@@ -5102,6 +5108,7 @@ void Document::CopyRegionFrom(const model::Workbook& from, uint32_t sheet, const
     copy_map(s->notes, f.notes);
     copy_map(s->links, f.links);
     copy_map(s->spills, f.spills);
+    if (live) copy_map(s->live, f.live);
   }
   // merged areas touching the rectangle
   const bool merges = std::any_of(s->merges->begin(), s->merges->end(), [&](const Rect& m) { return m.Intersects(rect); }) ||
@@ -5159,7 +5166,7 @@ void Document::RestoreSelective(const UndoEntry& e) {
     ClearSpill(a, nullptr);
     AddPending(a);
   }
-  for (const auto& rg : e.regions) CopyRegionFrom(e.wb, rg.sheet, rg.rect, (rg.source & kUndoFormatOnly) != 0);
+  for (const auto& rg : e.regions) CopyRegionFrom(e.wb, rg.sheet, rg.rect, (rg.source & kUndoFormatOnly) != 0, e.live);
   for (const auto& d : e.dims) CopyDimsFrom(e.wb, d);
   // the spill hook stays on: an array the restored cells now block (or free) spills again like after typing
   for (const auto& rg : e.regions) {
@@ -5412,6 +5419,7 @@ bool Document::Undo() {
   redo.dims = e.dims;
   redo.structural = e.structural;
   redo.touched = e.touched || WritesOverSpill(redo);
+  redo.live = e.live;
   redo.settled = Settled();
   redo.blocked = SharedBlocked();
   redo.circular = SharedCircular();
@@ -5453,6 +5461,7 @@ bool Document::Redo() {
   undo.dims = e.dims;
   undo.structural = e.structural;
   undo.touched = e.touched || WritesOverSpill(undo);
+  undo.live = e.live;
   undo.settled = Settled();
   undo.blocked = SharedBlocked();
   undo.circular = SharedCircular();
