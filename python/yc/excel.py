@@ -1259,9 +1259,12 @@ class _Application:
 
     @property
     def CalculationState(self):  # noqa: N802
-        """xlDone (0) when nothing waits to be calculated, xlPending (2) when formulas wait (manual calculation); a
-        recalculation runs on the engine thread and is done by the time a request returns, so never xlCalculating."""
-        return 2 if _rq("calc.get").get("pending") else 0
+        """xlDone (0) when nothing waits to be calculated, xlPending (2) when formulas wait (manual calculation),
+        xlCalculating (1) while Python functions the formulas called haven't answered yet: their cells have their
+        values once it is xlDone. A recalculation itself runs on the engine thread and is done by the time a request
+        returns."""
+        st = _rq("calc.get")
+        return 2 if st.get("pending") else 1 if st.get("waiting") else 0
 
     _active_printer = ""
 

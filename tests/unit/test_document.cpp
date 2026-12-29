@@ -3,6 +3,7 @@
 
 #include "test_helpers.h"
 #include "engine/navigate.h"
+#include "io/content_dump.h"
 
 #include <cmath>
 
@@ -275,6 +276,84 @@ TEST_CASE("The Python host starting again asks each call once; the cells keep th
   t.d.RecalcUdfCells();
   CHECK(pv.keys.size() == 4);
   t.d.provider = nullptr;
+}
+
+TEST_CASE("A Python function's answer reaches the cell that asked wherever the cell went meanwhile") {
+  // (a slow function: rows move, the sheet is copied or a step is taken back before or after the answer comes)
+  using yc::core::Value;
+  const auto ask = [](yctest::Doc& t, CountingProvider& pv) {
+    t.d.provider = &pv;
+    t.d.ProviderChanged();
+    t.Set("A3", "5");
+    t.Set("B3", "=MYFN(A3)");  // asked, not answered yet
+    REQUIRE(pv.keys.size() == 1);
+    REQUIRE(t.V("B3").IsPending());
+  };
+  const auto rows = [](yctest::Doc& t) {
+    t.d.Begin("rows");
+    t.d.InsertRows(t.sheet(), 1, 1);
+    t.d.Commit();
+    t.d.Recalc();
+  };
+  SECTION("a row inserted above before the answer") {
+    yctest::Doc t;
+    CountingProvider pv;
+    ask(t, pv);
+    rows(t);
+    t.d.SetUdfResult(pv.keys[0], Value::Number(50));
+    t.d.Recalc();
+    CHECK(t.N("B4") == 50);
+    t.d.provider = nullptr;
+  }
+  SECTION("the row taken back after the answer") {
+    yctest::Doc t;
+    CountingProvider pv;
+    ask(t, pv);
+    rows(t);
+    t.d.SetUdfResult(pv.keys[0], Value::Number(50));
+    t.d.Recalc();
+    REQUIRE(t.d.Undo());  // the version that comes back holds the cell still waiting
+    t.d.Recalc();
+    CHECK(t.N("B3") == 50);
+    t.d.provider = nullptr;
+  }
+  SECTION("the sheet copied before the answer") {
+    yctest::Doc t;
+    CountingProvider pv;
+    ask(t, pv);
+    const uint32_t cp = t.d.CopySheet(t.sheet());
+    REQUIRE(cp != 0);
+    t.d.Recalc();
+    t.d.SetUdfResult(pv.keys[0], Value::Number(50));
+    t.d.Recalc();
+    CHECK(t.N("B3") == 50);
+    CHECK(t.N("B3", cp) == 50);
+    CHECK(pv.keys.size() == 1);  // (one question for both)
+    t.d.provider = nullptr;
+  }
+  SECTION("the host started again answers otherwise: cells that moved, and a copy's, follow") {
+    yctest::Doc t;
+    CountingProvider pv;
+    ask(t, pv);
+    t.d.SetUdfResult(pv.keys[0], Value::Number(50));
+    t.d.Recalc();
+    REQUIRE(t.N("B3") == 50);
+    rows(t);
+    const uint32_t cp = t.d.CopySheet(t.sheet());
+    REQUIRE(cp != 0);
+    t.d.Recalc();
+    t.d.provider = nullptr;
+    t.d.ProviderChanged();
+    t.d.provider = &pv;
+    t.d.ProviderChanged();
+    t.d.RecalcUdfCells();
+    REQUIRE(pv.keys.size() == 2);
+    t.d.SetUdfResult(pv.keys[1], Value::Number(70));
+    t.d.Recalc();
+    CHECK(t.N("B4") == 70);
+    CHECK(t.N("B4", cp) == 70);
+    t.d.provider = nullptr;
+  }
 }
 
 TEST_CASE("Formulas calculated without a host are asked when it comes only if they call one of its functions") {
@@ -656,6 +735,92 @@ TEST_CASE("BindTopics: pushed values go straight into the bound cells") {
   CHECK(t.d.GetTopicStats().updates == 3);
 }
 
+TEST_CASE("=QUOTE cells go on following their topics after two steps are taken back without a calculation between them") {
+  // (two Ctrl+Z that reach the engine together, Undo of several steps from its list, or manual calculation)
+  for (const bool redo : {false, true}) {
+    CAPTURE(redo);
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "=QUOTE(\"x\")");
+    t.Set("B1", "=A1*2");
+    t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(5));
+    t.d.Recalc();
+    REQUIRE(t.N("B1") == 10);
+    for (const uint32_t at : {5u, 6u}) {
+      t.d.Begin("rows");
+      t.d.InsertRows(sh, at, 1);
+      t.d.Commit();
+      t.d.Recalc();
+    }
+    REQUIRE(t.d.Undo());
+    REQUIRE(t.d.Undo());
+    if (redo) {
+      REQUIRE(t.d.Redo());
+      REQUIRE(t.d.Redo());
+    }
+    t.d.Recalc();
+    t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(7));
+    t.d.Recalc();
+    CHECK(t.N("A1") == 7);
+    CHECK(t.N("B1") == 14);
+  }
+}
+
+TEST_CASE("the workbook's only =QUOTE follows its topic after it is taken back and brought back with the step after it") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(5));
+  t.d.Begin("type");
+  t.d.SetInput(sh, 0, 0, "=QUOTE(\"x\")");
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.N("A1") == 5);
+  t.d.Begin("rows");
+  t.d.InsertRows(sh, 5, 1);
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.d.Undo());
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.V("A1").IsEmpty());
+  REQUIRE(t.d.Redo());
+  REQUIRE(t.d.Redo());  // (no calculation between the two)
+  t.d.Recalc();
+  t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(7));
+  t.d.Recalc();
+  CHECK(t.N("A1") == 7);
+}
+
+TEST_CASE("a copied sheet's =QUOTE cells follow their topics as the cells they were copied from") {
+  for (const bool manual : {false, true}) {
+    CAPTURE(manual);
+    yctest::Doc t;
+    const uint32_t src = t.sheet();
+    t.Set("A1", "=QUOTE(\"x\")");
+    t.Set("B1", "=A1*2");
+    t.Set("C1", "=QUOTE(\"y\")+A1");
+    t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(5));
+    t.d.UpdateTopic("QUOTE|y", yc::core::Value::Number(1));
+    t.d.Recalc();
+    REQUIRE(t.N("C1") == 6);
+    t.d.auto_calc = !manual;
+    const uint32_t cp = t.d.CopySheet(src);
+    REQUIRE(cp != 0);
+    if (!manual) t.d.Recalc();
+    CHECK(t.N("B1", cp) == 10);
+    for (const double v : {7.0, 9.0}) {  // the first push after the copy, and one after the copy was calculated
+      t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(v));
+      if (manual) t.d.CalculateNow();
+      else t.d.Recalc();
+      for (const uint32_t s : {src, cp}) {
+        CHECK(t.N("A1", s) == v);
+        CHECK(t.N("B1", s) == v * 2);
+        CHECK(t.N("C1", s) == v + 1);
+      }
+    }
+  }
+}
+
 TEST_CASE("manual calculation: an entered formula is computed, its dependents wait for Recalc (as in Excel)") {
   yctest::Doc t;
   t.d.auto_calc = false;
@@ -675,6 +840,106 @@ TEST_CASE("manual calculation: an entered formula is computed, its dependents wa
   CHECK(t.N("B1") == 14);
   CHECK(t.N("C1") == 21);
   CHECK_FALSE(t.d.has_pending());
+}
+
+TEST_CASE("manual calculation: a sheet copied while its formulas wait is calculated by F9 as the sheet it came from") {
+  yctest::Doc t;
+  const uint32_t src = t.sheet();
+  auto input = [&](uint32_t r, uint32_t c, const std::string& text) { t.d.SetInput(src, r, c, text); };
+  input(0, 0, "5");              // A1
+  input(0, 1, "=A1*2");          // B1
+  input(0, 2, "=B1+1");          // C1 reads the formula that reads the changed cell
+  input(2, 0, "=SEQUENCE(A1)");  // A3: an array as long as A1 says
+  for (uint32_t r = 0; r < 100; ++r) input(r, 6, "=F" + std::to_string(r + 1) + "+1");  // G1:G100 read F
+  t.d.Recalc();
+  t.d.auto_calc = false;
+  input(0, 0, "7");
+  for (uint32_t r = 0; r < 100; ++r) input(r, 5, "1");  // more cells written than are marked one by one
+  input(0, 3, "=A1+100");        // D1: entered, not calculated yet
+  const uint32_t cp = t.d.CopySheet(src);
+  REQUIRE(cp != 0);
+  t.d.CalcEntered();
+  CHECK(t.N("D1") == 107);
+  CHECK(t.N("D1", cp) == 107);   // entered on the copy as on the source
+  CHECK(t.N("B1", cp) == 10);    // what waits shows what it showed
+  CHECK(t.N("G100", cp) == 1);
+  t.d.CalculateNow();
+  for (const uint32_t s : {src, cp}) {
+    CHECK(t.N("B1", s) == 14);
+    CHECK(t.N("C1", s) == 15);
+    CHECK(t.N("A9", s) == 7);    // the array spilled to its new length
+    CHECK(t.N("G1", s) == 2);
+    CHECK(t.N("G100", s) == 2);
+  }
+  CHECK_FALSE(t.d.has_pending());
+}
+
+TEST_CASE("manual calculation: formulas entered that read each other, then a row inserted, are all calculated by F9") {
+  // (two steps before the entered formulas are calculated once: a macro's, or two commands in quick succession)
+  for (const int then : {0, 1, 2}) {
+    CAPTURE(then);
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (uint32_t r = 0; r < 30; ++r) {
+      for (uint32_t c = 0; c < 8; ++c) t.d.SetValue(sh, r, c, yc::core::Value::Number((r * 7 + c * 3) % 50), yc::engine::kSrcUser);
+    }
+    t.d.Recalc();
+    t.d.auto_calc = false;
+    t.d.Begin("enter");  // =C7*1 in A2, over A2:E20: A reads C, C reads E, E reads G
+    for (uint32_t r = 1; r < 20; ++r) {
+      for (uint32_t c = 0; c < 5; ++c) t.d.SetInput(sh, r, c, "=" + yc::core::CellA1(r + 5, c + 2) + "*1");
+    }
+    t.d.Commit();
+    if (then == 1) {
+      t.d.Begin("rows");
+      t.d.InsertRows(sh, 3, 1);
+      t.d.Commit();
+    } else if (then == 2) {
+      t.d.CalcEntered();  // calculated once as entered, some from cells not calculated yet
+      t.d.Begin("type");
+      t.d.SetInput(sh, 20, 7, "=A2+1");  // H21 reads one of them
+      t.d.Commit();
+    }
+    t.d.CalcEntered();
+    t.d.CalculateNow();
+    const std::string got = yc::io::ContentDump(t.d.wb());
+    t.d.RecalcAll();
+    CHECK(got == yc::io::ContentDump(t.d.wb()));
+    CHECK_FALSE(t.d.has_pending());
+  }
+}
+
+TEST_CASE("manual calculation: a step made while a formula waits and taken back after F9 leaves the formula calculated") {
+  // (a step undone by its whole version: one that writes over an array's cells)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "5");
+  t.Set("B1", "=A1*2");
+  t.Set("D1", "=SEQUENCE(3)");
+  REQUIRE(t.N("D3") == 3);
+  t.d.auto_calc = false;
+  t.d.Begin("type");
+  t.d.SetInput(sh, 0, 0, "7");  // B1 waits, showing 10
+  t.d.Commit();
+  t.d.CalcEntered();
+  REQUIRE(t.N("B1") == 10);
+  t.d.Begin("type");
+  t.d.SetInput(sh, 1, 3, "9");  // D2, in the array's way
+  t.d.Commit();
+  t.d.CalcEntered();
+  t.d.CalculateNow();
+  REQUIRE(t.N("B1") == 14);
+  REQUIRE(t.d.Undo());
+  t.d.CalculateNow();
+  CHECK(t.N("B1") == 14);
+  CHECK(t.N("D3") == 3);
+  REQUIRE(t.d.Redo());
+  t.d.CalculateNow();
+  CHECK(t.N("B1") == 14);
+  REQUIRE(t.d.Undo());
+  REQUIRE(t.d.Undo());  // A1 is 5 again
+  t.d.CalculateNow();
+  CHECK(t.N("B1") == 10);
 }
 
 TEST_CASE("manual calculation: typed and array formulas are computed as they are entered, pasted and filled ones at F9") {

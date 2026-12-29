@@ -4088,6 +4088,58 @@ TEST_CASE("Sizes set over runs of lines are what a line at a time gives") {
   CHECK(d.custom_count() == 299999);
 }
 
+TEST_CASE("A filter that goes with its header row shows its rows to what counts the rows shown") {
+  // rows deleted through a filter's header row take the filter away, and the rows it hid are shown: SUBTOTAL and
+  // AGGREGATE over them kept what they gave while the rows were hidden, and so did what read those
+  for (const bool cells : {false, true}) {  // whole rows deleted, or the header's cells with a shift up
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "Side");
+    t.Set("B1", "Qty");
+    for (int r = 2; r <= 9; ++r) {
+      t.Set(("A" + std::to_string(r)).c_str(), r % 2 ? "Buy" : "Sell");
+      t.Set(("B" + std::to_string(r)).c_str(), std::to_string(r));
+    }
+    t.Set("D3", "=SUBTOTAL(109,B3:B10)");
+    t.Set("D4", "=AGGREGATE(9,5,B3:B10)");
+    t.Set("D5", "=D3+D4");        // what reads them
+    t.Set("D6", "=SUM(B3:B10)");  // whatever is hidden
+    REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 8, 1}));
+    yc::model::FilterColumn fc;
+    fc.kind = 1;
+    fc.values = {"Buy"};
+    fc.blanks = false;
+    t.d.SetFilterColumn(sh, fc);
+    t.d.Recalc();
+    REQUIRE(t.d.S(sh)->rows->IsHidden(1));
+    CHECK(t.N("D3") == 3 + 5 + 7 + 9);
+    CHECK(t.N("D5") == 2 * (3 + 5 + 7 + 9));
+    t.d.Begin("Delete");
+    if (cells) t.d.DeleteCells(sh, Rect{0, 0, 0, 1}, true);
+    else t.d.DeleteRows(sh, 0, 1);
+    t.d.Commit();
+    t.d.Recalc();
+    INFO((cells ? "cells" : "rows"));
+    REQUIRE_FALSE(t.d.S(sh)->autofilter->on);
+    for (uint32_t r = 0; r < 12; ++r) CHECK_FALSE(t.d.S(sh)->rows->IsHidden(r));
+    // (the formulas beside the list moved up with the rows, or stayed where the cells alone moved)
+    const std::string at = cells ? "D3" : "D2";
+    const std::string both = cells ? "D5" : "D4";
+    const double seen = 3 + 4 + 5 + 6 + 7 + 8 + 9;  // (the range follows the cells it read: every row of them now)
+    CHECK(t.N(at.c_str()) == seen);
+    CHECK(t.N(both.c_str()) == 2 * seen);
+    const std::string shown = t.T("D2") + " " + t.T("D3") + " " + t.T("D4") + " " + t.T("D5") + " " + t.T("D6");
+    t.d.RebuildAll(true);
+    t.d.Recalc();
+    CHECK(t.T("D2") + " " + t.T("D3") + " " + t.T("D4") + " " + t.T("D5") + " " + t.T("D6") == shown);
+    REQUIRE(t.d.Undo());
+    t.d.Recalc();
+    CHECK(t.d.S(sh)->autofilter->on);
+    CHECK(t.N("D3") == 3 + 5 + 7 + 9);
+    CHECK(t.N("D5") == 2 * (3 + 5 + 7 + 9));
+  }
+}
+
 TEST_CASE("The rows a filter shows take a height, values and a formula, and are deleted, as a run at a time") {
   // from Python each run of shown rows was a request, or a shift of every row under it: on a list of 300,000 rows a
   // value took 10 s, a height 10 s, 200 rows deleted 20 s

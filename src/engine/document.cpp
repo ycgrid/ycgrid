@@ -149,7 +149,7 @@ class CalcHost final : public formula::EvalHost {
         blocked_ = true;
         return kEmpty;
       }
-      if (d_.only_sheet_ >= 0) ReadStale();  // read as it shows: the reader waits for the next calculation too
+      if (d_.only_sheet_ >= 0 || d_.stale_reads_) ReadStale();  // read as it shows: the reader waits for the next calculation too
     }
     // a cell of a circular reference (or one that reads it) that this calculation doesn't calculate: its readers aren't
     // calculated either (Excel)
@@ -305,7 +305,7 @@ class CalcHost final : public formula::EvalHost {
       blocked_ = true;
       return;
     }
-    if (d_.only_sheet_ >= 0 && d_.PendingInRect(static_cast<uint32_t>(sheet), rect, &first)) ReadStale();
+    if ((d_.only_sheet_ >= 0 || d_.stale_reads_) && d_.PendingInRect(static_cast<uint32_t>(sheet), rect, &first)) ReadStale();
     ForEachValueRowMajor(*s, rect, fn);
   }
 
@@ -554,6 +554,7 @@ class CalcHost final : public formula::EvalHost {
     }
     auto& t = d_.topics_[topic];
     t.cells.insert(d_.current_cell_);
+    d_.topic_formulas_ = true;
     if (!t.subscribed && d_.provider) {
       t.subscribed = true;
       d_.provider->Subscribe(topic, vals);
@@ -742,6 +743,7 @@ void Document::RegisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c, uint3
     }
   }
   if (info.table) AddTableDeps(k, sheet, at, f->root);
+  if (f->flags & model::FormulaDef::kStream) topic_formulas_ = true;  // (RebuildTopicCells)
   if (f->flags & (model::FormulaDef::kVolatile | model::FormulaDef::kDynamicRef)) volatile_.insert(k);
   if ((f->flags & (model::FormulaDef::kVolatile | model::FormulaDef::kDynamicRef)) == model::FormulaDef::kDynamicRef) name_formulas_ = true;
   if (register_pending_) {
@@ -2251,19 +2253,31 @@ void Document::CalcEntered() {
     new_pending_ = std::move(marked);
   }
   stale_reads_ = true;
+  // one calculated from a value that still waits (another formula just entered, a cell changed since the last F9) waits
+  // on: F9 calculates it again from the new value. Left to the cells it reads to tell it, a formula entered after
+  // they were marked, or met here under another's place after rows moved, kept what it showed for good
+  std::vector<uint64_t> kept;
   for (uint64_t k : entered_) {
     if (!IsPending(k)) continue;
     Value v;
     std::shared_ptr<formula::Array> arr;
+    stale_hit_ = false;
     try {
       v = EvaluateFormulaCell(k, &arr);
     } catch (const std::exception&) {
       v = Value::Error(core::Err::Calc);
     }
+    const bool waits = stale_hit_;
     StoreResult(k, std::move(v), std::move(arr));
+    if (waits) kept.push_back(k);
   }
+  stale_hit_ = false;
   stale_reads_ = false;
   entered_.clear();
+  for (const uint64_t k : kept) {
+    const Sheet* ks = S(KeySheet(k));
+    if (ks && ks->GetFormula(KeyRow(k), KeyCol(k))) AddPending(k);
+  }
 }
 
 void Document::PendingIn(uint32_t sheet, const Rect& rect, size_t cap, std::vector<uint64_t>* out) const {
@@ -4450,12 +4464,29 @@ void Document::RecheckBlockedSpills() {
     }
     for (const uint64_t a : crossed) AddPending(a);
   }
-  if (spill_blocked_.empty() || spill_blocked_.size() > 64) return;
+  // past a few anchors each is asked only when its sheet's merged areas aren't the ones the last calculation met: a
+  // merged cell goes without a cell being written (Unmerge, Clear Formats, Redo of them), which nothing else tells an
+  // anchor that waits for a change in its range
+  std::vector<uint32_t> unmerged;
+  for (const auto& sc : wb_.sheets) {
+    const auto [it, fresh] = merges_seen_.try_emplace(sc->id, *sc->merges);
+    if (fresh || it->second == *sc->merges) continue;
+    it->second = *sc->merges;
+    unmerged.push_back(sc->id);
+  }
+  if (merges_seen_.size() > wb_.sheets.size()) {
+    std::erase_if(merges_seen_, [&](const auto& kv) { return !S(kv.first); });
+  }
+  const bool few = spill_blocked_.size() <= 64;
+  if (spill_blocked_.empty() || (!few && unmerged.empty())) return;
   std::vector<uint64_t> free;
+  uint64_t work = 0;  // (a hundred thousand anchors beside as many merged cells aren't asked one by one)
   for (const auto& [k, want] : spill_blocked_) {
+    if (!few && std::find(unmerged.begin(), unmerged.end(), KeySheet(k)) == unmerged.end()) continue;
     if (IsPending(k) || want.Count() > 4096) continue;
     const Sheet* s = S(KeySheet(k));
     if (!s || !s->GetFormula(KeyRow(k), KeyCol(k))) continue;
+    if ((work += s->merges->size() + want.Count()) > 50'000'000) break;
     if (!SpillBlocked(k, want, nullptr)) free.push_back(k);
   }
   for (const uint64_t k : free) AddPending(k);
@@ -4597,35 +4628,57 @@ void Document::UpdateTopic(const std::string& topic, Value v) {
   }
 }
 
-void Document::RebuildTopicCells() {
-  bool any = false;
-  for (const auto& [name, t] : topics_) any = any || !t.cells.empty();
-  if (!any) return;
-  for (auto& [name, t] : topics_) t.cells.clear();
-  auto uses = [&](uint32_t fid) {
-    if (auto it = topic_formula_.find(fid); it != topic_formula_.end()) return it->second;
-    bool found = false;
-    if (const auto* f = Formula(fid)) {
-      std::vector<const formula::Node*> todo{&f->root};
-      while (!todo.empty() && !found) {
-        const formula::Node* n = todo.back();
-        todo.pop_back();
-        found = n->kind == formula::NK::Func && (n->str == "QUOTE" || n->str == "STREAM");
-        for (const auto& k : n->kids) todo.push_back(&k);
+void Document::RebuildUdfCells() {
+  // the cells that asked a Python function are known by their places, as a topic's cells are: where a whole version
+  // comes back they are found again by calculating them (the answer is kept for those that had it; one still waiting
+  // hears of it at its place now). A version taken back after the answer came held the cell still waiting.
+  if (udf_cells_.empty() && udf_no_host_cells_.empty()) return;
+  for (const auto& sc : wb_.sheets) {
+    const Sheet& sh = sc.get();
+    sh.meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
+      if (t.formula_count == 0) return;
+      for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
+        const auto* f = t.formula[idx] ? Formula(t.formula[idx]) : nullptr;
+        if (f && (f->flags & model::FormulaDef::kUdf)) AddPending(Key(sh.id, rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows));
       }
+    });
+  }
+}
+
+bool Document::UsesTopics(uint32_t fid) {
+  if (auto it = topic_formula_.find(fid); it != topic_formula_.end()) return it->second;
+  bool found = false;
+  if (const auto* f = Formula(fid)) {
+    std::vector<const formula::Node*> todo{&f->root};
+    while (!todo.empty() && !found) {
+      const formula::Node* n = todo.back();
+      todo.pop_back();
+      found = n->kind == formula::NK::Func && (n->str == "QUOTE" || n->str == "STREAM");
+      for (const auto& k : n->kids) todo.push_back(&k);
     }
-    if (topic_formula_.size() > 100000) topic_formula_.clear();
-    return topic_formula_.emplace(fid, found).first->second;
-  };
+  }
+  if (topic_formula_.size() > 100000) topic_formula_.clear();
+  return topic_formula_.emplace(fid, found).first->second;
+}
+
+void Document::RebuildTopicCells() {
+  // (not "a topic has cells": they have none from one rebuild until its formulas are calculated, and a second rebuild
+  // before that, two steps taken back in a row or under manual calculation, left the formulas out for good)
+  if (!topic_formulas_) return;
+  for (auto& [name, t] : topics_) t.cells.clear();
+  bool any = false;
   for (const auto& sc : wb_.sheets) {
     const uint32_t sid = sc->id;
     sc->meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
       if (t.formula_count == 0) return;
       for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
-        if (t.formula[idx] && uses(t.formula[idx])) AddPending(Key(sid, rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows));
+        if (!t.formula[idx] || !UsesTopics(t.formula[idx])) continue;
+        AddPending(Key(sid, rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows));
+        any = true;
       }
     });
   }
+  topic_formulas_ = any;
 }
 
 void Document::BindTopics(uint32_t sheet, const Rect& rect, const std::vector<std::string>& topics) {
@@ -5219,6 +5272,7 @@ void Document::RestoreFrom(model::Workbook&& target, const std::vector<CellChang
   wb_ = std::move(target);
   formula::SetDate1904(wb_.date1904);  // Undo of the 1904 date system brings the other back
   Reindex();
+  const bool complete = settled;  // the version's values were all calculated when it was taken
   // a circular reference is only found by calculating its cells: with one in the workbook, everything is calculated
   // again and the cycle is reported where the restored version has it
   if (!circular_cells.empty()) settled = false;
@@ -5281,6 +5335,12 @@ void Document::RestoreFrom(model::Workbook&& target, const std::vector<CellChang
     restoring_cells_ = false;
   }
   spill_hook_ = true;
+  // a version taken while formulas waited comes back whole, with the values they showed then: they wait again. (With
+  // manual calculation a step over an array's cells made while a formula waited, taken back after F9, brought the
+  // formula's old value back, and nothing calculated it again.)
+  if (!complete) {
+    for (const auto& sc : wb_.sheets) MarkDirty(sc->id, Rect{0, 0, core::kMaxRows - 1, core::kMaxCols - 1});
+  }
 }
 
 void Document::RebuildDepsInRegion(uint32_t sheet, const Rect& rect, const model::Workbook& leaving) {
@@ -5375,6 +5435,7 @@ bool Document::Undo() {
   extra_src_bits = bits;
   ReapplyLiveValues();  // the version taken back holds older prices: the latest go in again (finder f21-1)
   RebuildTopicCells();  // (and the =QUOTE cells where the version has them: finder f21-7)
+  if (redo.structural) RebuildUdfCells();
   redo_.push_back(std::move(redo));
   return true;
 }
@@ -5415,6 +5476,7 @@ bool Document::Redo() {
   extra_src_bits = bits;
   ReapplyLiveValues();
   RebuildTopicCells();  // (and the =QUOTE cells where the version has them: finder f21-7)
+  if (undo.structural) RebuildUdfCells();
   undo_.push_back(std::move(undo));
   return true;
 }

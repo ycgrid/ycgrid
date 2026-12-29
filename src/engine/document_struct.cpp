@@ -1168,6 +1168,35 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     const Sheet* fsh = S(KeySheet(k));
     if (moved_to(k, &r, &c) && fsh && fsh->GetFormula(r, c)) cycle_readers_.push_back(Key(KeySheet(k), r, c));
   }
+  // the cells that asked a Python function or a web request are known by their places: at their new places an answer
+  // still to come reaches them, and so does the question asked again when the host starts anew (a slow function's
+  // cell under an inserted row waited for good)
+  if (!udf_cells_.empty() || !udf_no_host_cells_.empty()) {
+    for (auto& [key, cells] : udf_cells_) {
+      if (std::none_of(cells.begin(), cells.end(), [&](uint64_t k) { return KeySheet(k) == sheet; })) continue;
+      std::unordered_set<uint64_t> at_now;
+      for (const uint64_t k : cells) {
+        uint32_t r, c;
+        if (moved_to(k, &r, &c)) at_now.insert(Key(KeySheet(k), r, c));
+      }
+      cells = std::move(at_now);
+    }
+    size_t n = 0;
+    for (const uint64_t k : udf_no_host_cells_) {
+      uint32_t r, c;
+      if (moved_to(k, &r, &c)) udf_no_host_cells_[n++] = Key(KeySheet(k), r, c);
+    }
+    udf_no_host_cells_.resize(n);
+  }
+  // (and the formulas entered under manual calculation that are still to be calculated once: CalcEntered)
+  if (!entered_.empty()) {
+    size_t n = 0;
+    for (const uint64_t k : entered_) {
+      uint32_t r, c;
+      if (moved_to(k, &r, &c)) entered_[n++] = Key(KeySheet(k), r, c);
+    }
+    entered_.resize(n);
+  }
   // a table the shift moved may lie beside formulas now whose reference to their own row of it named no cells
   ReadTablesAgain();
   RebuildTopicCells();  // after the rebuild emptied the pending set: the =QUOTE cells are calculated at their new places
@@ -1177,8 +1206,15 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     filter_shift_ = 0;
     if (Sheet* fs = M(sheet); fs && (change & 2)) {
       auto& fd = fs->rows.mut();
-      for (const auto& [r, h] : fs->autofilter->hidden) fd.Hide(r, false);
+      uint32_t lo = UINT32_MAX, hi = 0;
+      for (const auto& [r, h] : fs->autofilter->hidden) {
+        fd.Hide(r, false);
+        lo = std::min(lo, r), hi = std::max(hi, r);
+      }
       fs->autofilter.mut() = model::AutoFilter{};
+      // what counts the rows shown counts these again: SUBTOTAL and AGGREGATE over them kept what they gave while the
+      // filter hid the rows, and so did what read those
+      if (lo <= hi) MarkRowsColsChanged(sheet, Rect{lo, 0, hi, core::kMaxCols - 1});
     }
     if (change & 1) ApplyAutoFilter(sheet);
   }
@@ -3035,6 +3071,7 @@ uint32_t Document::CopySheet(uint32_t id, int32_t new_index) {
   const Sheet* src = S(id);
   if (!src) return 0;
   NoteStructural();
+  MarkLate();  // (what reads the cells written so far waits: the copy's formulas wait with the source's, below)
   Sheet copy = *src;  // COW: tiles are shared and copied on the next write
   copy.id = wb_.next_sheet_id++;
   std::string base = src->name;
@@ -3249,6 +3286,21 @@ uint32_t Document::CopySheet(uint32_t id, int32_t new_index) {
     register_pending_ = false;
     for (auto [r, c, fid] : cells) RegisterFormulaCell(nid, r, c, fid, true);  // new cells: nothing to take out first
     register_pending_ = true;
+    // a =QUOTE of the copy is calculated once: a formula hears of its topic from the calculation that asks for it, and
+    // the copy's showed the values they were copied with whatever was pushed since. So is one that calls a Python
+    // function, whose answer goes to the cells that asked: the copy of a cell still waiting waited for good, and the
+    // copies kept their values when the host, started again, answered otherwise
+    if (!topics_.empty()) {
+      for (const auto& [r, c, fid] : cells) {
+        if (UsesTopics(fid)) AddPending(Key(nid, r, c));
+      }
+    }
+    if (!udf_cells_.empty() || !udf_no_host_cells_.empty()) {
+      for (const auto& [r, c, fid] : cells) {
+        const auto* f = Formula(fid);
+        if ((f && (f->flags & model::FormulaDef::kUdf)) || ns->GetValue(r, c).IsPending()) AddPending(Key(nid, r, c));
+      }
+    }
     // a copy of a sheet whose calculation is off calculates (Excel 16, measured: the copy's EnableCalculation is True
     // and a formula the source shows as 0 shows its value there): its cells hold the values the source kept, and a
     // formula reading no cell (=SUM(#REF!)) was never calculated again (doc_fuzz --gaps 700139)
@@ -3266,6 +3318,20 @@ uint32_t Document::CopySheet(uint32_t id, int32_t new_index) {
       if (KeySheet(k) == id) waiting.emplace_back(Key(nid, KeyRow(k), KeyCol(k)), want);
     }
     for (const auto& [k, want] : waiting) spill_blocked_[k] = want;
+    // what waits on the source waits on the copy: with manual calculation the copy holds the values the source
+    // shows, which F9 is still to replace (the formulas reading cells changed since, those entered, the arrays still
+    // to spill). The copy's kept them, since nothing it reads changes when the source is calculated
+    if (!pending_.empty()) {
+      std::vector<uint64_t> twins;
+      for (const uint64_t k : pending_) {
+        if (KeySheet(k) == id) twins.push_back(Key(nid, KeyRow(k), KeyCol(k)));
+      }
+      for (const uint64_t k : twins) AddPending(k);
+    }
+    for (size_t i = 0, n = entered_.size(); i < n; ++i) {
+      const uint64_t k = entered_[i];
+      if (KeySheet(k) == id) entered_.push_back(Key(nid, KeyRow(k), KeyCol(k)));
+    }
   }
   MarkAllVolatileDirty();
   wb_.dirty = true;

@@ -7,6 +7,39 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Changed
+- `Application.CalculationState` is `xlCalculating` while Python functions the formulas called haven't answered yet, so
+  a macro can wait for their cells. It was `xlDone` as soon as the request returned, and a cell that adds a waiting
+  call to an error shows the error meanwhile, so the cells didn't tell either.
+
+### Fixed
+- A formula that calls a slow Python function gets its answer though its cell moved while the function ran (a row or
+  column inserted or deleted, cells inserted), and so do the cells of a copy made of its sheet meanwhile. The answer
+  went to the place that had asked: the moved cell and the copy's kept waiting until something else calculated
+  them. Moved cells and copies also follow when the project is loaded again and a function answers otherwise, and a
+  step taken back after the answer came no longer leaves the cell waiting.
+- A copied sheet's `=QUOTE` and `=STREAM` cells follow their feed. They kept the values the sheet was copied with,
+  whatever was pushed since, while the sheet they came from went on: a copy of a quote board showed old prices until
+  the workbook was calculated in full or opened again.
+- `=QUOTE` cells go on following their feed after several steps are taken back or brought back at once (Ctrl+Z pressed
+  twice before the first is calculated, steps chosen from the Undo list, Undo under manual calculation). The second
+  step left the cells out of their topics: they kept the value they had, whatever was pushed since.
+- Rows deleted through the header row of a filtered list show the rows the filter hid, and `SUBTOTAL` and `AGGREGATE`
+  over them count them: they kept what they gave while the rows were hidden, and so did the formulas that read them,
+  until the workbook was calculated in full.
+- With manual calculation, formulas entered that read each other (one formula over a range with Ctrl+Enter, a macro's
+  writes) followed at once by a row inserted or deleted are all calculated by F9: some kept the value they got as they
+  were entered, from cells not calculated yet. So is a formula entered after the cells it reads were set to wait.
+- With manual calculation, a step made while formulas wait and taken back after F9 leaves them calculated. A step
+  over an array's cells is taken back by its whole version, which held the values the formulas showed before F9:
+  they came back, and nothing calculated them again.
+- With manual calculation, a sheet copied while formulas wait for F9 is calculated by F9 as the sheet it came from.
+  The copy's formulas kept the values the sheet showed when it was copied, and its arrays their old sizes, until the
+  cells they read changed again or the workbook was calculated in full (Ctrl+Alt+F9).
+- An array that a merged cell keeps from spilling (`#SPILL!`) spills as soon as the cell is unmerged or cleared of
+  its formats, also in a workbook where dozens of other arrays wait for room: with more than 64 of them it kept
+  `#SPILL!` until a cell of its range changed.
+
 ## 0.18.4 (2026-12-29)
 
 Long lists stay quick whatever is done to them. What works on the rows a filter shows (fills, pastes, clears,

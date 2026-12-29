@@ -1268,6 +1268,8 @@ class Document : public formula::SheetResolver {
   void MarkAllVolatileDirty();
   const CalcStats& last_stats() const { return stats_; }
   bool has_pending() const { return !pending_.empty() || !late_marks_.empty(); }
+  // the calls of Python functions (and web requests) asked and not answered yet, while a host is there to answer
+  size_t CallsWaiting() const { return provider ? udf_requested_.size() : 0; }
   bool IsPendingCell(uint32_t sheet, uint32_t r, uint32_t c) const { return IsPending(Key(sheet, r, c)); }  // for tests
   // the cells of a rectangle that wait to be calculated (Format Stale Values draws the ones in view), at most `cap`
   void PendingIn(uint32_t sheet, const Rect& rect, size_t cap, std::vector<uint64_t>* out) const;
@@ -1961,6 +1963,8 @@ class Document : public formula::SheetResolver {
   std::unordered_map<uint64_t, std::vector<uint64_t>> spill_tiles_;  // tile key -> anchors whose range touches the tile
   std::unordered_set<uint64_t> pending_spills_;                      // anchors that are pending
   std::unordered_map<uint64_t, Rect> spill_blocked_;                 // #SPILL! anchors -> the range they want
+  // each sheet's merged areas as the last calculation met them (RecheckBlockedSpills)
+  std::unordered_map<uint32_t, std::vector<Rect>> merges_seen_;
   // a formula's references, unresolved, and whether it reads a table: by formula id (the formula table only grows and
   // an id's formula never changes), so registering a million copies of one formula walks its tree once
   struct RefInfo {
@@ -2148,6 +2152,9 @@ class Document : public formula::SheetResolver {
   // comes back (Undo), the places are found again by calculating every =QUOTE / =STREAM formula, which registers its
   // cell (finder f21-7: the moved cells stopped ticking and a tick recalculated whatever had moved into the old place)
   void RebuildTopicCells();
+  bool UsesTopics(uint32_t fid);  // the formula calls QUOTE or STREAM
+  void RebuildUdfCells();         // the same for the formulas that call a Python function, after a version came back
+  bool topic_formulas_ = false;   // such a formula was registered or calculated since a rebuild found none
   // the sheets' live bindings (Sheet::live) as they were when topics_'s bound cells were worked out: a sheet's map
   // shared or another sheet list means the index is worked out again (RefreshLiveIndex)
   std::vector<std::pair<uint32_t, std::shared_ptr<const std::map<uint64_t, std::string>>>> live_seen_;

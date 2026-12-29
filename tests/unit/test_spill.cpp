@@ -45,6 +45,51 @@ TEST_CASE("an array result spills from its cell") {
   CHECK(t.N("J3") == 3);
 }
 
+TEST_CASE("an array a merged cell keeps from spilling spills once the cell is unmerged, however many arrays wait") {
+  // (a few anchors are asked at every calculation whether they have room; past them, those of a sheet whose merged
+  // areas changed)
+  using yc::core::Rect;
+  for (const int others : {0, 80}) {
+    for (const int how : {0, 1, 2, 3}) {
+      CAPTURE(others, how);
+      yctest::Doc t;
+      const uint32_t sh = t.sheet();
+      for (uint32_t i = 0; i < static_cast<uint32_t>(others); ++i) {  // J1, J3, ...: each waits for the value under it
+        t.d.SetInput(sh, 2 * i + 1, 9, "x");
+        t.d.SetInput(sh, 2 * i, 9, "=SEQUENCE(2)");
+      }
+      REQUIRE(t.d.Merge(sh, Rect{1, 1, 1, 3}));  // B2:D2
+      t.Set("C1", "=SEQUENCE(3)");               // C1:C3 would cross it
+      REQUIRE(Txt(t, "C1") == "#SPILL!");
+      REQUIRE(t.d.spill_blocked().size() == static_cast<size_t>(others) + 1);
+      t.d.Begin("step");
+      if (how == 0) {
+        t.d.Unmerge(sh, Rect::Cell(1, 1));  // from B2, a cell of it the array doesn't want
+      } else if (how == 1) {
+        std::vector<Rect> areas;
+        for (uint32_t r = 1; r < 60; r += 2) areas.push_back(Rect::Cell(r, 1));  // many areas, B2 among them
+        t.d.UnmergeAreas(sh, areas);
+      } else if (how == 2) {
+        t.d.ClearFormats(sh, Rect{1, 1, 1, 3});
+      } else {
+        t.d.Unmerge(sh, Rect{1, 1, 1, 3});
+      }
+      t.d.Commit();
+      t.d.Recalc();
+      CHECK(t.N("C1") == 1);
+      CHECK(t.N("C3") == 3);
+      CHECK(t.d.spill_blocked().size() == static_cast<size_t>(others));
+      REQUIRE(t.d.Undo());  // merged again: no room
+      t.d.Recalc();
+      CHECK(Txt(t, "C1") == "#SPILL!");
+      CHECK(t.V("C3").IsEmpty());
+      REQUIRE(t.d.Redo());
+      t.d.Recalc();
+      CHECK(t.N("C3") == 3);
+    }
+  }
+}
+
 TEST_CASE("a blocked spill shows #SPILL! and recovers when cleared") {
   yctest::Doc t;
   t.Set("A3", "x");
