@@ -203,6 +203,29 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   for (const auto& [key, n] : *s->notes) {
     if (rows_rect.Contains(static_cast<uint32_t>(key >> 16), static_cast<uint32_t>(key & 0xFFFF))) notes_before.emplace_back(key, n);
   }
+  // live bindings go up with the rows kept, and a removed row's goes with it: left where it was, each kept row showed
+  // the price of the symbol that had been there, and the cells cleared under the list went on ticking
+  std::vector<std::pair<uint64_t, std::string>> live_before;
+  for (const auto& [key, n] : *s->live) {
+    if (rows_rect.Contains(static_cast<uint32_t>(key >> 16), static_cast<uint32_t>(key & 0xFFFF))) live_before.emplace_back(key, n);
+  }
+  auto move_live = [&] {
+    if (live_before.empty()) return;
+    std::vector<uint32_t> to(total, UINT32_MAX);  // a kept row's place after the removal, from `first`
+    for (uint32_t p = 0; p < keep.size(); ++p) to[keep[p]] = p;
+    auto& live = M(sheet)->live.mut();
+    uint32_t c0 = UINT32_MAX, c1 = 0;
+    for (const auto& [key, n] : live_before) {
+      live.erase(key);
+      c0 = std::min(c0, static_cast<uint32_t>(key & 0xFFFF));
+      c1 = std::max(c1, static_cast<uint32_t>(key & 0xFFFF));
+    }
+    for (const auto& [key, n] : live_before) {
+      const uint32_t p = to[static_cast<uint32_t>(key >> 16) - first];
+      if (p != UINT32_MAX) live[(uint64_t{first + p} << 16) | (key & 0xFFFF)] = n;
+    }
+    NoteRegion(sheet, Rect{first, c0, rect.r1, c1});  // (a bound cell no price has reached yet is in no block moved)
+  };
   // the conditional formats stay on their cells and lose the rows left at the bottom, as cells deleted up would (Excel
   // 16, measured 2026-12-10: a rule on B2:B6 is on B2:B5 after one row goes, a rule on the list's first row stays;
   // feature walk f1-24 moved them with the pasted cells: B6 alone, or none)
@@ -295,6 +318,7 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     }
     keep_rules();
     move_notes();
+    move_live();
     return removed;
   }
   // the unique rows move up inside the range (contents and formats); the rows left at the bottom are cleared. Each run
@@ -356,6 +380,7 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   }
   keep_rules();
   move_notes();
+  move_live();
   // the sheet's AutoFilter over the list shrinks with it and filters the rows now there again (Excel 16, measured
   // 2026-12-10: x, y, x, z, x filtered on x keeps x, y, z, the filter's range A1:B4 with y and z hidden; the rows the
   // filter had hidden stayed hidden, one failing it showed: feature walks f8-4, f1-20). The filter's header row may be

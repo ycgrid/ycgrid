@@ -2170,6 +2170,82 @@ class HiddenInstanceEndsTest(unittest.TestCase):
         finally:
             k32.CloseHandle(ctypes.c_void_p(h))
 
+    def test_a_ycgrid_closed_while_scripts_stay_connected_ends_clean(self):
+        """YCGrid closed with scripts still connected (a feed that goes on pushing to a live table, a console left
+        open) ends as it does alone, and as soon. The threads that serve the connections, and the engine thread with
+        the rows the feed had sent, went on after the window's objects were freed and read them: the sanitizer's
+        build ends with a report and a code that isn't 0."""
+        import random
+        import threading
+
+        from yc import Connection, YcConnectionError, data, excel
+
+        def close(connected):
+            """(seconds File > Close took to end the YCGrid, its exit code, whether the scripts were told)"""
+            p = yc.launch(hidden=True, exe=EXE, lang="en")
+            scripts, threads = [], []
+            try:
+                yc.connect(target=p.pid)
+                pipe = next(i["pipe"] for i in yc.find_instances() if i.get("pid") == p.pid)
+                for _ in range(5 if connected else 1):
+                    c = Connection.open_controller(pipe)
+                    c.request("hello", {"role": "controller", "pid": os.getpid()})
+                    scripts.append(c)
+                closer = scripts.pop()
+                if connected:
+                    ids = list(range(1, 20001))
+                    board = data.bind(excel.ActiveSheet, {"Id": ids, **{c: [0.0] * len(ids) for c in "ABCDE"}}, key="Id", name="Board",
+                                      at="A1", record=False)
+                    excel.ActiveWorkbook.Saved = True
+
+                    def ask(c):  # a script that goes on asking until its YCGrid is gone
+                        try:
+                            while True:
+                                c.request("app.pid", {})
+                        except Exception:  # noqa: BLE001 (the pipe closed with its YCGrid)
+                            pass
+
+                    def feed():  # and one that goes on pushing prices: half the rows of a long table at a time,
+                        rnd = random.Random(1)  # faster than they are applied, so rows wait when the window closes
+                        k = 0.0
+                        try:
+                            while True:
+                                k += 1.0
+                                rows = rnd.sample(ids, len(ids) // 2)
+                                board.update({"Id": rows, **{c: [k] * len(rows) for c in "ABCDE"}})
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                    threads = [threading.Thread(target=ask, args=(scripts.pop(),), daemon=True), threading.Thread(target=feed, daemon=True)]
+                    for t in threads:
+                        t.start()
+                    time.sleep(0.3)
+                t0 = time.perf_counter()
+                try:
+                    closer.request("ui.command", {"id": "FileClose"})
+                except YcConnectionError:
+                    pass  # (closed before it answered)
+                for c in scripts:  # the others close one after another while it ends
+                    time.sleep(0.05)
+                    c.close()
+                code = p.wait(120)
+                took = time.perf_counter() - t0
+                for t in threads:
+                    t.join(10)
+                return took, code, not any(t.is_alive() for t in threads)
+            finally:
+                for c in scripts:
+                    c.close()
+                p.terminate()
+
+        alone, code, _ = close(False)
+        self.assertEqual(code, 0)
+        took, code, told = close(True)
+        self.assertEqual(code, 0)
+        self.assertTrue(told, "the scripts that went on asking and pushing learn that their YCGrid is gone")
+        # (a thread that doesn't leave its read is waited for, for five seconds)
+        self.assertLess(took, alone + 3.0, "it waited for the scripts that stayed connected")
+
     def test_launching_a_file_that_cannot_be_opened_raises(self):
         """yc.launch of a misspelled path returned a hidden YCGrid with a blank Book1, and the script went on working
         on it; it raises, as Workbooks.Open does, and leaves no YCGrid running."""

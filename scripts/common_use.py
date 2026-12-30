@@ -774,6 +774,12 @@ class Scenario:
 
     def task_undo(self):
         """Ctrl+Z over the last tasks, then Ctrl+Y or not."""
+        from yc import ui
+
+        # the list keeps the newest steps that fit its budget: on a long list, a few of those that move every row
+        depth = ui.state()["undo"]["depth"]
+        while self.undo and sum(u[0] for u in self.undo) > depth:
+            del self.undo[0]
         if not self.undo:
             return None
         k = self.r.randint(1, min(3, len(self.undo)))
@@ -1231,6 +1237,65 @@ class Scenario:
         self.undo.clear()
         return "live prices while: " + "; ".join(said)
 
+    def task_quote_board(self):
+        """A quote board a feed writes (cells bound to topics, =QUOTE cells, a table updated by key), sorted and taken
+        back while prices come in: each row shows its own symbol's last price."""
+        from yc import data, excel as X
+
+        n = 40 if self.big else 12
+        tag = len(self.log)
+        syms = [f"Q{tag}_{i:02d}" for i in range(n)]
+        ws = X.Worksheets.Add(After=X.Worksheets(X.Worksheets.Count))
+        topics = X.Application.Topics
+        ids = topics.Register([s + ".px" for s in syms])
+        px = {s: round(self.r.uniform(20, 900), 2) for s in syms}
+        bid = dict(px)
+        ws.Range("A1:C1").Value = [["Symbol", "Bound", "Quote"]]
+        ws.Range(f"A2:A{n + 1}").Value = [[s] for s in syms]
+        ws.Range(f"B2:B{n + 1}").BindTopics(ids)
+        ws.Range(f"C2:C{n + 1}").Formula = '=QUOTE(A2&".px")'
+        table = data.bind(ws, {"Symbol": syms, "Bid": [bid[s] for s in syms]}, key="Symbol", name=f"Live{tag}", at="F1", record=False)
+
+        def push():
+            some = self.r.sample(range(n), self.r.randint(1, n))
+            for i in some:
+                px[syms[i]] = round(px[syms[i]] + self.r.choice([-0.5, 0.5, 1.0]), 2)
+            topics.Push([ids[i] for i in some], [px[syms[i]] for i in some])
+            some = self.r.sample(syms, self.r.randint(1, n))
+            for s in some:
+                bid[s] = round(bid[s] + self.r.choice([-0.5, 0.5]), 2)
+            table.update({"Symbol": some, "Bid": [bid[s] for s in some]}, wait=True)   # (only what changed, as a feed sends it)
+
+        def check(what):
+            for sym, bound, quote in ws.Range(f"A2:C{n + 1}").Value2:
+                if bound != px.get(sym) or quote != px.get(sym):
+                    raise Failed(f"the quote board, {what}: {sym} shows {bound!r} (bound) and {quote!r} (=QUOTE), the last price pushed is {px.get(sym)!r}")
+            for sym, b in ws.Range(f"F2:G{n + 1}").Value2:
+                if b != bid.get(sym):
+                    raise Failed(f"the quote board, {what}: the live table shows {b!r} beside {sym}, the feed's last is {bid.get(sym)!r}")
+
+        topics.Push(ids, [px[s] for s in syms])   # every symbol has a price before the board is looked at
+        push()
+        check("bound")
+        for _ in range(3):
+            col, down = self.r.choice("ABFG"), self.r.random() < 0.5
+            self.inp(f"g:{col}{self.r.randint(2, n + 1)}|w:1|x:{'SortDescending' if down else 'SortAscending'}|w:4")
+            push()
+            check(f"sorted by {col}")
+            if self.r.random() < 0.7:
+                self.inp("k:c-Z|w:3")
+                check(f"Ctrl+Z of the sort by {col}")   # before the next push: the latest prices, each beside its own symbol
+                push()
+                check("a push after Ctrl+Z")
+                if self.r.random() < 0.5:
+                    self.inp("k:c-Y|w:3")
+                    check("Ctrl+Y")
+                    push()
+                    check("a push after Ctrl+Y")
+        table.unbind(delete=True)
+        self.leave(ws)
+        return "a quote board sorted and taken back while prices came in"
+
     def task_hide_columns(self):
         """Columns hidden and shown, rows grouped and collapsed: the values stay."""
         ws = self.ws()
@@ -1454,7 +1519,7 @@ class Scenario:
               ("total_row", 2), ("copy_sheet", 3), ("copy_to_workbook", 3), ("pivot", 4), ("chart", 2), ("rename", 1), ("format", 4), ("remove_duplicates", 2),
               ("paste_block", 5), ("save", 3), ("xlsx", 2), ("csv", 1), ("fill_series", 3),
               ("paste_special", 2), ("move_cells", 3), ("copy_whole_sheet", 2), ("subtotal", 2), ("text_to_columns", 1), ("validation", 2),
-              ("cond_format", 2), ("formulas", 5), ("live_prices", 4), ("hide_columns", 2), ("pdf", 1),
+              ("cond_format", 2), ("formulas", 5), ("live_prices", 4), ("quote_board", 3), ("hide_columns", 2), ("pdf", 1),
               ("row_formulas", 6), ("dress", 2)]
 
     def made(self) -> int:

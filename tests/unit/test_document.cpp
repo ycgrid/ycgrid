@@ -3,8 +3,14 @@
 
 #include "test_helpers.h"
 #include "engine/navigate.h"
+#include "io/content_dump.h"
+#include "io/ycg.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <map>
+#include <set>
 
 using yc::core::Rect;
 
@@ -230,6 +236,113 @@ struct CountingProvider : yc::engine::ExternalProvider {
 };
 }  // namespace
 
+TEST_CASE("Formulas no cell holds any more are forgotten, and the ones a step taken back brings again are kept") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "5");
+  t.Set("C1", "=A1+100");
+  const uint32_t before = t.d.wb().formulas->size();
+  // a macro's way: the same cells given a formula with another number in it, again and again
+  for (int i = 1; i <= 300; ++i) {
+    for (uint32_t r = 0; r < 4; ++r) t.d.SetInput(sh, r, 1, "=A1*" + std::to_string(i * 10 + static_cast<int>(r)), nullptr, yc::engine::kSrcPython);
+  }
+  t.d.Recalc();
+  CHECK(t.d.wb().formulas->size() == before + 1200);
+  CHECK(t.d.CollectFormulas() == 0);  // not yet: the table hasn't grown by 32,768
+  CHECK(t.d.CollectFormulas(true) == 1196);
+  CHECK(t.d.CollectFormulas(true) == 0);
+  CHECK(t.N("B1") == 5 * 3000);
+  CHECK(t.F("B4") == "=A1*3003");
+  CHECK(t.N("C1") == 105);
+  // a formula written again after it was forgotten is a new one, and reads the same
+  t.d.SetInput(sh, 6, 1, "=A1*10", nullptr, yc::engine::kSrcPython);
+  t.d.Recalc();
+  CHECK(t.N("B7") == 50);
+  // a step taken back brings its formula again: the versions the undo list keeps hold it
+  t.d.Begin("Typing");
+  t.d.SetInput(sh, 0, 2, "=A1+200");
+  t.d.Commit();
+  t.d.Begin("Typing");
+  t.d.SetInput(sh, 0, 2, "7");
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.d.CollectFormulas(true) == 0);  // =A1+100 and =A1+200 are in versions kept
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.F("C1") == "=A1+200");
+  CHECK(t.N("C1") == 205);
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.F("C1") == "=A1+100");
+  CHECK(t.N("C1") == 105);
+  REQUIRE(t.d.Redo());
+  REQUIRE(t.d.Redo());
+  t.d.Recalc();
+  CHECK(t.N("C1") == 7);
+  // the steps gone (a script's structure change ends the list), their formulas go too
+  t.d.ClearUndo();
+  CHECK(t.d.CollectFormulas(true) == 2);
+  // thousands of them: whole blocks of the table hold nothing any more, and the ids after them read as before
+  for (int i = 1; i <= 9000; ++i) t.d.SetInput(sh, 20, 1, "=A1+" + std::to_string(i), nullptr, yc::engine::kSrcPython);
+  t.d.Recalc();
+  CHECK(t.d.CollectFormulas(true) == 8999);
+  CHECK(t.N("B21") == 9005);
+  CHECK(t.F("B1") == "=A1*3000");
+  t.d.SetInput(sh, 21, 1, "=A1+1", nullptr, yc::engine::kSrcPython);  // one of those forgotten, written again
+  t.d.Recalc();
+  CHECK(t.N("B22") == 6);
+  CHECK(t.d.CollectFormulas(true) == 0);
+  const auto bytes = yc::io::SaveYcgToBytes(t.d.wb(), yc::io::SaveOptions{});
+  yc::io::LoadResult lr = yc::io::LoadYcgFromBytes(bytes);
+  REQUIRE(lr.ok);
+  CHECK(yc::io::ContentDump(lr.wb) == yc::io::ContentDump(t.d.wb()));
+}
+
+TEST_CASE("A function of a value that keeps changing: the calls no formula makes any more are forgotten") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  CountingProvider pv;
+  t.d.provider = &pv;
+  t.d.ProviderChanged();
+  t.d.retired_calls_limit = 50;
+  t.Set("A1", "1");
+  for (uint32_t r = 1; r <= 3; ++r) t.d.SetInput(sh, r, 1, "=MYFN($A$1," + std::to_string(r) + ")");  // B2:B4
+  t.d.Recalc();
+  auto answer = [&] {
+    for (; t.d.CallsWaiting() > 0 && !pv.keys.empty(); pv.keys.pop_back()) t.d.SetUdfResult(pv.keys.back(), yc::core::Value::Number(static_cast<double>(pv.keys.size())));
+    pv.keys.clear();
+    t.d.Recalc();
+  };
+  answer();
+  REQUIRE(t.d.CallsKept() == 3);
+  size_t asked = 0;
+  for (int tick = 2; tick <= 400; ++tick) {
+    t.Set("A1", std::to_string(tick));
+    asked += pv.keys.size();
+    answer();
+    CHECK(t.V("B2").IsNumber());
+  }
+  CHECK(asked == 399 * 3);          // a new call for each formula at each tick
+  CHECK(t.d.CallsKept() <= 3 + 50);  // the three made now, and the newest of those nobody makes any more
+  CHECK(t.d.CallsWaiting() == 0);
+  // a value that comes back finds its answer: nothing is asked again
+  t.Set("A1", "399");
+  CHECK(pv.keys.empty());
+  CHECK(t.V("B3").IsNumber());
+  t.Set("A1", "400");
+  CHECK(pv.keys.empty());
+  // a formula that is gone takes its calls with it, and so does one whose row is deleted
+  t.d.ClearContents(sh, Rect::Cell(1, 1), yc::engine::kSrcUser);
+  t.d.DeleteRows(sh, 2, 1);
+  t.d.Recalc();
+  for (int tick = 401; tick <= 500; ++tick) {
+    t.Set("A1", std::to_string(tick));
+    answer();
+  }
+  CHECK(t.d.CallsKept() <= 1 + 50);
+  CHECK(t.V("B3").IsNumber());  // (the one formula left, now a row up)
+}
+
 TEST_CASE("The Python host starting again asks each call once; the cells keep their values until it answers") {
   yctest::Doc t;
   CountingProvider pv;
@@ -275,6 +388,84 @@ TEST_CASE("The Python host starting again asks each call once; the cells keep th
   t.d.RecalcUdfCells();
   CHECK(pv.keys.size() == 4);
   t.d.provider = nullptr;
+}
+
+TEST_CASE("A Python function's answer reaches the cell that asked wherever the cell went meanwhile") {
+  // (a slow function: rows move, the sheet is copied or a step is taken back before or after the answer comes)
+  using yc::core::Value;
+  const auto ask = [](yctest::Doc& t, CountingProvider& pv) {
+    t.d.provider = &pv;
+    t.d.ProviderChanged();
+    t.Set("A3", "5");
+    t.Set("B3", "=MYFN(A3)");  // asked, not answered yet
+    REQUIRE(pv.keys.size() == 1);
+    REQUIRE(t.V("B3").IsPending());
+  };
+  const auto rows = [](yctest::Doc& t) {
+    t.d.Begin("rows");
+    t.d.InsertRows(t.sheet(), 1, 1);
+    t.d.Commit();
+    t.d.Recalc();
+  };
+  SECTION("a row inserted above before the answer") {
+    yctest::Doc t;
+    CountingProvider pv;
+    ask(t, pv);
+    rows(t);
+    t.d.SetUdfResult(pv.keys[0], Value::Number(50));
+    t.d.Recalc();
+    CHECK(t.N("B4") == 50);
+    t.d.provider = nullptr;
+  }
+  SECTION("the row taken back after the answer") {
+    yctest::Doc t;
+    CountingProvider pv;
+    ask(t, pv);
+    rows(t);
+    t.d.SetUdfResult(pv.keys[0], Value::Number(50));
+    t.d.Recalc();
+    REQUIRE(t.d.Undo());  // the version that comes back holds the cell still waiting
+    t.d.Recalc();
+    CHECK(t.N("B3") == 50);
+    t.d.provider = nullptr;
+  }
+  SECTION("the sheet copied before the answer") {
+    yctest::Doc t;
+    CountingProvider pv;
+    ask(t, pv);
+    const uint32_t cp = t.d.CopySheet(t.sheet());
+    REQUIRE(cp != 0);
+    t.d.Recalc();
+    t.d.SetUdfResult(pv.keys[0], Value::Number(50));
+    t.d.Recalc();
+    CHECK(t.N("B3") == 50);
+    CHECK(t.N("B3", cp) == 50);
+    CHECK(pv.keys.size() == 1);  // (one question for both)
+    t.d.provider = nullptr;
+  }
+  SECTION("the host started again answers otherwise: cells that moved, and a copy's, follow") {
+    yctest::Doc t;
+    CountingProvider pv;
+    ask(t, pv);
+    t.d.SetUdfResult(pv.keys[0], Value::Number(50));
+    t.d.Recalc();
+    REQUIRE(t.N("B3") == 50);
+    rows(t);
+    const uint32_t cp = t.d.CopySheet(t.sheet());
+    REQUIRE(cp != 0);
+    t.d.Recalc();
+    t.d.provider = nullptr;
+    t.d.ProviderChanged();
+    t.d.provider = &pv;
+    t.d.ProviderChanged();
+    t.d.RecalcUdfCells();
+    REQUIRE(pv.keys.size() == 2);
+    t.d.SetUdfResult(pv.keys[1], Value::Number(70));
+    t.d.Recalc();
+    CHECK(t.N("B4") == 70);
+    CHECK(t.N("B4", cp) == 70);
+    t.d.provider = nullptr;
+  }
 }
 
 TEST_CASE("Formulas calculated without a host are asked when it comes only if they call one of its functions") {
@@ -656,6 +847,92 @@ TEST_CASE("BindTopics: pushed values go straight into the bound cells") {
   CHECK(t.d.GetTopicStats().updates == 3);
 }
 
+TEST_CASE("=QUOTE cells go on following their topics after two steps are taken back without a calculation between them") {
+  // (two Ctrl+Z that reach the engine together, Undo of several steps from its list, or manual calculation)
+  for (const bool redo : {false, true}) {
+    CAPTURE(redo);
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "=QUOTE(\"x\")");
+    t.Set("B1", "=A1*2");
+    t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(5));
+    t.d.Recalc();
+    REQUIRE(t.N("B1") == 10);
+    for (const uint32_t at : {5u, 6u}) {
+      t.d.Begin("rows");
+      t.d.InsertRows(sh, at, 1);
+      t.d.Commit();
+      t.d.Recalc();
+    }
+    REQUIRE(t.d.Undo());
+    REQUIRE(t.d.Undo());
+    if (redo) {
+      REQUIRE(t.d.Redo());
+      REQUIRE(t.d.Redo());
+    }
+    t.d.Recalc();
+    t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(7));
+    t.d.Recalc();
+    CHECK(t.N("A1") == 7);
+    CHECK(t.N("B1") == 14);
+  }
+}
+
+TEST_CASE("the workbook's only =QUOTE follows its topic after it is taken back and brought back with the step after it") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(5));
+  t.d.Begin("type");
+  t.d.SetInput(sh, 0, 0, "=QUOTE(\"x\")");
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.N("A1") == 5);
+  t.d.Begin("rows");
+  t.d.InsertRows(sh, 5, 1);
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(t.d.Undo());
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.V("A1").IsEmpty());
+  REQUIRE(t.d.Redo());
+  REQUIRE(t.d.Redo());  // (no calculation between the two)
+  t.d.Recalc();
+  t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(7));
+  t.d.Recalc();
+  CHECK(t.N("A1") == 7);
+}
+
+TEST_CASE("a copied sheet's =QUOTE cells follow their topics as the cells they were copied from") {
+  for (const bool manual : {false, true}) {
+    CAPTURE(manual);
+    yctest::Doc t;
+    const uint32_t src = t.sheet();
+    t.Set("A1", "=QUOTE(\"x\")");
+    t.Set("B1", "=A1*2");
+    t.Set("C1", "=QUOTE(\"y\")+A1");
+    t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(5));
+    t.d.UpdateTopic("QUOTE|y", yc::core::Value::Number(1));
+    t.d.Recalc();
+    REQUIRE(t.N("C1") == 6);
+    t.d.auto_calc = !manual;
+    const uint32_t cp = t.d.CopySheet(src);
+    REQUIRE(cp != 0);
+    if (!manual) t.d.Recalc();
+    CHECK(t.N("B1", cp) == 10);
+    for (const double v : {7.0, 9.0}) {  // the first push after the copy, and one after the copy was calculated
+      t.d.UpdateTopic("QUOTE|x", yc::core::Value::Number(v));
+      if (manual) t.d.CalculateNow();
+      else t.d.Recalc();
+      for (const uint32_t s : {src, cp}) {
+        CHECK(t.N("A1", s) == v);
+        CHECK(t.N("B1", s) == v * 2);
+        CHECK(t.N("C1", s) == v + 1);
+      }
+    }
+  }
+}
+
 TEST_CASE("manual calculation: an entered formula is computed, its dependents wait for Recalc (as in Excel)") {
   yctest::Doc t;
   t.d.auto_calc = false;
@@ -675,6 +952,106 @@ TEST_CASE("manual calculation: an entered formula is computed, its dependents wa
   CHECK(t.N("B1") == 14);
   CHECK(t.N("C1") == 21);
   CHECK_FALSE(t.d.has_pending());
+}
+
+TEST_CASE("manual calculation: a sheet copied while its formulas wait is calculated by F9 as the sheet it came from") {
+  yctest::Doc t;
+  const uint32_t src = t.sheet();
+  auto input = [&](uint32_t r, uint32_t c, const std::string& text) { t.d.SetInput(src, r, c, text); };
+  input(0, 0, "5");              // A1
+  input(0, 1, "=A1*2");          // B1
+  input(0, 2, "=B1+1");          // C1 reads the formula that reads the changed cell
+  input(2, 0, "=SEQUENCE(A1)");  // A3: an array as long as A1 says
+  for (uint32_t r = 0; r < 100; ++r) input(r, 6, "=F" + std::to_string(r + 1) + "+1");  // G1:G100 read F
+  t.d.Recalc();
+  t.d.auto_calc = false;
+  input(0, 0, "7");
+  for (uint32_t r = 0; r < 100; ++r) input(r, 5, "1");  // more cells written than are marked one by one
+  input(0, 3, "=A1+100");        // D1: entered, not calculated yet
+  const uint32_t cp = t.d.CopySheet(src);
+  REQUIRE(cp != 0);
+  t.d.CalcEntered();
+  CHECK(t.N("D1") == 107);
+  CHECK(t.N("D1", cp) == 107);   // entered on the copy as on the source
+  CHECK(t.N("B1", cp) == 10);    // what waits shows what it showed
+  CHECK(t.N("G100", cp) == 1);
+  t.d.CalculateNow();
+  for (const uint32_t s : {src, cp}) {
+    CHECK(t.N("B1", s) == 14);
+    CHECK(t.N("C1", s) == 15);
+    CHECK(t.N("A9", s) == 7);    // the array spilled to its new length
+    CHECK(t.N("G1", s) == 2);
+    CHECK(t.N("G100", s) == 2);
+  }
+  CHECK_FALSE(t.d.has_pending());
+}
+
+TEST_CASE("manual calculation: formulas entered that read each other, then a row inserted, are all calculated by F9") {
+  // (two steps before the entered formulas are calculated once: a macro's, or two commands in quick succession)
+  for (const int then : {0, 1, 2}) {
+    CAPTURE(then);
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (uint32_t r = 0; r < 30; ++r) {
+      for (uint32_t c = 0; c < 8; ++c) t.d.SetValue(sh, r, c, yc::core::Value::Number((r * 7 + c * 3) % 50), yc::engine::kSrcUser);
+    }
+    t.d.Recalc();
+    t.d.auto_calc = false;
+    t.d.Begin("enter");  // =C7*1 in A2, over A2:E20: A reads C, C reads E, E reads G
+    for (uint32_t r = 1; r < 20; ++r) {
+      for (uint32_t c = 0; c < 5; ++c) t.d.SetInput(sh, r, c, "=" + yc::core::CellA1(r + 5, c + 2) + "*1");
+    }
+    t.d.Commit();
+    if (then == 1) {
+      t.d.Begin("rows");
+      t.d.InsertRows(sh, 3, 1);
+      t.d.Commit();
+    } else if (then == 2) {
+      t.d.CalcEntered();  // calculated once as entered, some from cells not calculated yet
+      t.d.Begin("type");
+      t.d.SetInput(sh, 20, 7, "=A2+1");  // H21 reads one of them
+      t.d.Commit();
+    }
+    t.d.CalcEntered();
+    t.d.CalculateNow();
+    const std::string got = yc::io::ContentDump(t.d.wb());
+    t.d.RecalcAll();
+    CHECK(got == yc::io::ContentDump(t.d.wb()));
+    CHECK_FALSE(t.d.has_pending());
+  }
+}
+
+TEST_CASE("manual calculation: a step made while a formula waits and taken back after F9 leaves the formula calculated") {
+  // (a step undone by its whole version: one that writes over an array's cells)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "5");
+  t.Set("B1", "=A1*2");
+  t.Set("D1", "=SEQUENCE(3)");
+  REQUIRE(t.N("D3") == 3);
+  t.d.auto_calc = false;
+  t.d.Begin("type");
+  t.d.SetInput(sh, 0, 0, "7");  // B1 waits, showing 10
+  t.d.Commit();
+  t.d.CalcEntered();
+  REQUIRE(t.N("B1") == 10);
+  t.d.Begin("type");
+  t.d.SetInput(sh, 1, 3, "9");  // D2, in the array's way
+  t.d.Commit();
+  t.d.CalcEntered();
+  t.d.CalculateNow();
+  REQUIRE(t.N("B1") == 14);
+  REQUIRE(t.d.Undo());
+  t.d.CalculateNow();
+  CHECK(t.N("B1") == 14);
+  CHECK(t.N("D3") == 3);
+  REQUIRE(t.d.Redo());
+  t.d.CalculateNow();
+  CHECK(t.N("B1") == 14);
+  REQUIRE(t.d.Undo());
+  REQUIRE(t.d.Undo());  // A1 is 5 again
+  t.d.CalculateNow();
+  CHECK(t.N("B1") == 10);
 }
 
 TEST_CASE("manual calculation: typed and array formulas are computed as they are entered, pasted and filled ones at F9") {
@@ -948,6 +1325,316 @@ TEST_CASE("finder f19-6: bound cells move with inserted and deleted rows, sorts 
   CHECK(t.N("B4") == 190);
 }
 
+TEST_CASE("bound cells are beside their symbols again after Undo and Redo of a sort, a cut and Remove Duplicates") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A2", "AAPL");
+  t.Set("A3", "MSFT");
+  t.Set("A4", "TSMC");
+  t.d.BindTopics(sh, yc::core::Rect{1, 1, 3, 1}, {"AAPL.bid", "MSFT.bid", "TSMC.bid"});
+  double base = 0;
+  auto tick = [&] {
+    base += 1000;
+    t.d.UpdateTopic("AAPL.bid", yc::core::Value::Number(base + 1));
+    t.d.UpdateTopic("MSFT.bid", yc::core::Value::Number(base + 2));
+    t.d.UpdateTopic("TSMC.bid", yc::core::Value::Number(base + 3));
+  };
+  // each symbol of A2:A9 has its own topic's last price beside it, in column `col`
+  auto beside = [&](const char* col) {
+    for (int r = 2; r <= 9; ++r) {
+      const std::string s = t.T(("A" + std::to_string(r)).c_str());
+      if (s.empty()) continue;
+      const double want = base + (s == "AAPL" ? 1 : s == "MSFT" ? 2 : 3);
+      if (t.N((col + std::to_string(r)).c_str()) != want) return false;
+    }
+    return true;
+  };
+  tick();
+  REQUIRE(beside("B"));
+  SECTION("a sort") {
+    t.d.Begin("Sort");
+    t.d.Sort(sh, yc::core::Rect{1, 0, 3, 1}, {yc::engine::SortKey{0, true}}, false);  // Z to A: TSMC, MSFT, AAPL
+    t.d.Commit();
+    tick();
+    REQUIRE(t.T("A2") == "TSMC");
+    CHECK(beside("B"));
+    REQUIRE(t.d.Undo());
+    REQUIRE(t.T("A2") == "AAPL");
+    CHECK(beside("B"));  // the latest prices, without a tick since
+    tick();
+    CHECK(beside("B"));
+    REQUIRE(t.d.Redo());
+    REQUIRE(t.T("A2") == "TSMC");
+    CHECK(beside("B"));
+    tick();
+    CHECK(beside("B"));
+  }
+  SECTION("a cut") {
+    t.d.Begin("Move");
+    REQUIRE(t.d.MoveCells(sh, yc::core::Rect{1, 1, 3, 1}, sh, 1, 3));  // B2:B4 to D2
+    t.d.Commit();
+    tick();
+    CHECK(beside("D"));
+    CHECK(t.V("B2").IsEmpty());
+    REQUIRE(t.d.Undo());
+    CHECK(beside("B"));
+    CHECK(t.V("D2").IsEmpty());
+    tick();
+    CHECK(beside("B"));
+    CHECK(t.V("D2").IsEmpty());  // nothing ticks where the cells had been moved to
+    REQUIRE(t.d.Redo());
+    CHECK(beside("D"));
+    tick();
+    CHECK(beside("D"));
+    CHECK(t.V("B2").IsEmpty());
+  }
+  SECTION("Remove Duplicates") {
+    t.Set("A5", "MSFT");
+    t.Set("A6", "TSMC");
+    t.d.BindTopics(sh, yc::core::Rect{4, 1, 5, 1}, {"MSFT.bid", "TSMC.bid"});
+    t.Set("A3", "AAPL");  // AAPL, AAPL, TSMC, MSFT, TSMC, each bound to its own topic
+    t.d.BindTopics(sh, yc::core::Rect::Cell(2, 1), {"AAPL.bid"});
+    tick();
+    REQUIRE(beside("B"));
+    t.d.Begin("Remove Duplicates");
+    CHECK(t.d.RemoveDuplicates(sh, yc::core::Rect{1, 0, 5, 1}, {0}, false) == 2);
+    t.d.Commit();
+    REQUIRE(t.T("A3") == "TSMC");
+    REQUIRE(t.T("A4") == "MSFT");
+    tick();
+    CHECK(beside("B"));
+    CHECK(t.V("B5").IsEmpty());  // nothing ticks under the list
+    CHECK(t.V("B6").IsEmpty());
+    REQUIRE(t.d.Undo());
+    REQUIRE(t.T("A6") == "TSMC");
+    CHECK(beside("B"));
+    tick();
+    CHECK(beside("B"));
+  }
+}
+
+TEST_CASE("a quote board's bound cells stay beside their rows however the rows and cells move, with Undo and Redo") {
+  struct Row {
+    std::string id, topic;  // topic: what the row's cell of the bound column shows ("": not bound)
+  };
+  struct Board {
+    uint32_t top = 4, kc = 2, bc = 3;  // its first row, the symbols' column, the bound column
+    std::vector<Row> rows;
+  };
+  for (uint32_t seed = 1; seed <= 80; ++seed) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    uint64_t state = seed * 0x9E3779B97F4A7C15ULL + 1;
+    auto rnd = [&](size_t n) {
+      state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+      return static_cast<uint32_t>((state >> 33) % n);
+    };
+    Board b;
+    uint32_t ids = 0;
+    auto fresh = [&] {
+      char s[16];
+      std::snprintf(s, sizeof s, "S%03u", ids++);
+      return std::string(s);
+    };
+    std::vector<std::string> topics;
+    for (uint32_t i = 0; i < 8; ++i) {
+      const std::string id = fresh();
+      b.rows.push_back(Row{id, id + ".px"});
+      t.d.SetInput(sh, b.top + i, b.kc, id);
+      topics.push_back(id + ".px");
+    }
+    t.d.BindTopics(sh, Rect{b.top, b.bc, b.top + 7, b.bc}, topics);
+    std::map<std::string, double> last;
+    double clock = 0;
+    auto tick = [&](bool all) {
+      for (const std::string& name : topics) {
+        if (!all && rnd(2)) continue;
+        last[name] = ++clock;
+        t.d.UpdateTopic(name, yc::core::Value::Number(clock));
+      }
+    };
+    tick(true);
+    // "": every row holds its symbol, its bound cell shows its own topic's last price, and no other cell is bound
+    auto wrong = [&]() -> std::string {
+      size_t bound = 0;
+      for (size_t i = 0; i < b.rows.size(); ++i) {
+        const uint32_t r = b.top + static_cast<uint32_t>(i);
+        const std::string at = "row " + std::to_string(r + 1) + " (" + b.rows[i].id + "): ";
+        const std::string id = yc::engine::DisplayTextOf(t.d.GetValue(sh, r, b.kc), "General");
+        if (id != b.rows[i].id) return at + "the symbol is " + id;
+        const std::string topic = t.d.BoundTopics(sh, Rect::Cell(r, b.bc))[0];
+        if (topic != b.rows[i].topic) return at + "bound to '" + topic + "', not '" + b.rows[i].topic + "'";
+        const yc::core::Value& v = t.d.GetValue(sh, r, b.bc);
+        if (topic.empty()) {
+          if (!v.IsEmpty()) return at + "a value in a cell that isn't bound";
+          continue;
+        }
+        ++bound;
+        if (v.AsDouble() != last[topic]) return at + "shows " + std::to_string(v.AsDouble()) + ", the last price is " + std::to_string(last[topic]);
+      }
+      if (t.d.GetTopicStats().bound_cells != bound) return std::to_string(t.d.GetTopicStats().bound_cells) + " cells are bound, the board has " + std::to_string(bound);
+      return "";
+    };
+    std::vector<Board> undo, redo;
+    std::string log;
+    for (int step = 0; step < 60; ++step) {
+      const uint32_t n = static_cast<uint32_t>(b.rows.size());
+      const uint32_t c0 = std::min(b.kc, b.bc), c1 = std::max(b.kc, b.bc);
+      const Rect all{b.top, c0, b.top + n - 1, c1};
+      const Board before = b;
+      const size_t depth = t.d.UndoDepth();
+      const uint32_t op = rnd(16);
+      std::string what = "-";
+      if (op == 13) {
+        if (!undo.empty()) {
+          REQUIRE(t.d.Undo());
+          redo.push_back(b);
+          b = undo.back();
+          undo.pop_back();
+          what = "Undo";
+        }
+      } else if (op == 14) {
+        if (!redo.empty()) {
+          REQUIRE(t.d.Redo());
+          undo.push_back(b);
+          b = redo.back();
+          redo.pop_back();
+          what = "Redo";
+        }
+      } else {
+        t.d.Begin("Step");
+        switch (op) {
+          case 0: {
+            const bool descending = rnd(2) != 0;
+            what = descending ? "sorted Z to A" : "sorted A to Z";
+            t.d.Sort(sh, all, {yc::engine::SortKey{b.kc, descending}}, false);
+            std::stable_sort(b.rows.begin(), b.rows.end(), [&](const Row& x, const Row& y) { return descending ? x.id > y.id : x.id < y.id; });
+            break;
+          }
+          case 1: {
+            if (n < 2) break;
+            const uint32_t i = 1 + rnd(n - 1);
+            what = "a row inserted inside";
+            t.d.InsertRows(sh, b.top + i, 1);
+            const std::string id = fresh();
+            t.d.SetInput(sh, b.top + i, b.kc, id);
+            b.rows.insert(b.rows.begin() + i, Row{id, ""});
+            break;
+          }
+          case 2:
+            what = "a row inserted above";
+            t.d.InsertRows(sh, rnd(b.top + 1), 1);
+            ++b.top;
+            break;
+          case 3: {
+            if (n < 3) break;
+            const uint32_t i = rnd(n);
+            what = "a row deleted";
+            t.d.DeleteRows(sh, b.top + i, 1);
+            b.rows.erase(b.rows.begin() + i);
+            break;
+          }
+          case 4:
+            if (b.top == 0) break;
+            what = "a row above deleted";
+            t.d.DeleteRows(sh, rnd(b.top), 1);
+            --b.top;
+            break;
+          case 5: {
+            const uint32_t c = rnd(c1 + 1);
+            what = "a column inserted";
+            t.d.InsertCols(sh, c, 1);
+            if (c <= b.kc) ++b.kc;
+            if (c <= b.bc) ++b.bc;
+            break;
+          }
+          case 6: {
+            std::vector<uint32_t> others;
+            for (uint32_t c = 0; c < c1; ++c) {
+              if (c != b.kc && c != b.bc) others.push_back(c);
+            }
+            if (others.empty()) break;
+            const uint32_t c = others[rnd(others.size())];
+            what = "a column deleted";
+            t.d.DeleteCols(sh, c, 1);
+            if (c < b.kc) --b.kc;
+            if (c < b.bc) --b.bc;
+            break;
+          }
+          case 7: {
+            const uint32_t w = c1 - c0 + 1;
+            const uint32_t dc = c0 >= w + 1 && rnd(2) ? c0 - w - 1 : c1 + 2;
+            const uint32_t dr = rnd(8);
+            what = "the board cut and pasted";
+            if (!t.d.MoveCells(sh, all, sh, dr, dc)) break;
+            b.top = dr;
+            b.kc = b.kc - c0 + dc;
+            b.bc = b.bc - c0 + dc;
+            break;
+          }
+          case 8: {
+            std::vector<uint32_t> to;
+            for (uint32_t c = c0 ? c0 - 1 : 0; c <= c1 + 2; ++c) {
+              if (c != b.kc && c != b.bc) to.push_back(c);
+            }
+            const uint32_t nc = to[rnd(to.size())];
+            what = "the bound column cut and pasted";
+            if (!t.d.MoveCells(sh, Rect{b.top, b.bc, b.top + n - 1, b.bc}, sh, b.top, nc)) break;
+            b.bc = nc;
+            break;
+          }
+          case 9: {
+            const uint32_t i = rnd(n), j = rnd(n);
+            if (i == j) break;
+            what = "a symbol typed twice";
+            t.d.SetInput(sh, b.top + i, b.kc, b.rows[j].id);
+            b.rows[i].id = b.rows[j].id;
+            break;
+          }
+          case 10: {
+            what = "Remove Duplicates";
+            t.d.RemoveDuplicates(sh, all, {b.kc}, false);
+            std::vector<Row> kept;
+            std::set<std::string> seen;
+            for (const Row& r : b.rows) {
+              if (seen.insert(r.id).second) kept.push_back(r);
+            }
+            b.rows = kept;
+            break;
+          }
+          case 11: {
+            const uint32_t i = rnd(n);
+            what = "cells inserted, the rest shifted down";
+            if (!t.d.InsertCells(sh, Rect{b.top + i, c0, b.top + i, c1}, true)) break;
+            const std::string id = fresh();
+            t.d.SetInput(sh, b.top + i, b.kc, id);
+            b.rows.insert(b.rows.begin() + i, Row{id, ""});
+            break;
+          }
+          case 12: {
+            if (n < 3) break;
+            const uint32_t i = rnd(n);
+            what = "cells deleted, the rest shifted up";
+            t.d.DeleteCells(sh, Rect{b.top + i, c0, b.top + i, c1}, true);
+            b.rows.erase(b.rows.begin() + i);
+            break;
+          }
+          default: break;
+        }
+        t.d.Commit();
+        if (t.d.UndoDepth() > depth) {
+          undo.push_back(before);
+          redo.clear();
+        }
+      }
+      if (rnd(2)) tick(false);
+      log += what + "; ";
+      INFO("seed " << seed << ": " << log);
+      REQUIRE(wrong() == "");
+    }
+  }
+}
+
 TEST_CASE("finder f21-1: a ticking topic doesn't empty the undo list; Undo of deleted rows keeps the latest price") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();
@@ -968,16 +1655,185 @@ TEST_CASE("finder f21-1: a ticking topic doesn't empty the undo list; Undo of de
 
 TEST_CASE("finder f21-5: the undo list keeps a budget of cells, dropping its oldest steps") {
   yctest::Doc t;
-  t.d.undo_cell_budget = 2500;
+  t.d.undo_cell_budget = 40'000;
   for (int i = 0; i < 5; ++i) {
     t.d.Begin("Fill");
     std::vector<yc::core::Value> v(1000, yc::core::Value::Number(i));
     t.d.SetValues(t.sheet(), yc::core::Rect{0, 0, 999, 0}, v, yc::engine::kSrcUser);
     t.d.Commit();
   }
-  CHECK(t.d.UndoDepth() == 2);  // two steps of 1,000 cells fit in 2,500
+  // a step keeps the four tiles its 1,000 cells are in (16,384 cells): two of them fit in 40,000, with the newest,
+  // which weighs its 1,000 cells until the next step tells what it keeps
+  CHECK(t.d.UndoDepth() == 3);
   t.d.Undo();
   CHECK(t.V("A1").AsDouble() == 3);
+}
+
+TEST_CASE("a step taken back keeps what a script keeps in the sheet's store, and protection ends the steps before it") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  auto store = [&](const char* key) {
+    const auto& m = *t.d.S(sh)->store;
+    const auto it = m.find(key);
+    return it == m.end() ? std::string("(none)") : it->second;
+  };
+  t.d.M(sh)->store.mut()["last_order"] = "100";
+  t.d.Begin("Insert");
+  t.d.InsertRows(sh, 5, 1);  // taken back with the whole workbook
+  t.d.Commit();
+  t.d.M(sh)->store.mut()["last_order"] = "250";  // the script goes on
+  t.d.M(sh)->store.mut()["added"] = "x";
+  REQUIRE(t.d.Undo());
+  CHECK(store("last_order") == "250");
+  CHECK(store("added") == "x");
+  REQUIRE(t.d.Redo());
+  CHECK(store("last_order") == "250");
+  // a sheet protected: the steps before can't be taken back, with their whole version (which wasn't protected) or by
+  // their cells (which are locked now)
+  t.d.Begin("Typing");
+  t.d.SetInput(sh, 0, 0, "2");
+  t.d.Commit();
+  REQUIRE(t.d.UndoDepth() == 2);
+  yc::model::SheetProtection p;
+  REQUIRE(t.d.ProtectSheet(sh, p, "pw"));
+  CHECK(t.d.UndoDepth() == 0);
+  CHECK_FALSE(t.d.Undo());
+  CHECK(t.d.S(sh)->protection->on);
+  // protected again the same way: nothing changes, nothing ends
+  REQUIRE(t.d.UnprotectSheet(sh, "pw"));
+  t.d.Begin("Typing");
+  t.d.SetInput(sh, 0, 0, "3");
+  t.d.Commit();
+  REQUIRE(t.d.ProtectSheet(sh, p, "pw"));
+  CHECK(t.d.UndoDepth() == 0);
+  REQUIRE(t.d.ProtectSheet(sh, p, "pw"));
+  // the workbook's structure protected: a sheet added before stays
+  REQUIRE(t.d.UnprotectSheet(sh, "pw"));
+  t.d.Begin("Insert Sheet");
+  t.d.AddSheet("Second");
+  t.d.Commit();
+  const size_t sheets = t.d.wb().sheets.size();
+  REQUIRE(t.d.ProtectWorkbook("pw", true, false));
+  CHECK_FALSE(t.d.Undo());
+  CHECK(t.d.wb().sheets.size() == sheets);
+  CHECK(t.d.wb().protect_structure);
+}
+
+TEST_CASE("a step taken back leaves alerts, parameter cells, safety settings, the change log and the file's password") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  auto typed = [&] {
+    t.d.Begin("Typing");
+    t.d.SetInput(sh, 3, 3, "9");
+    t.d.Commit();
+  };
+  auto inserted = [&] {
+    t.d.Begin("Insert");
+    t.d.InsertRows(sh, 8, 1);  // taken back with the whole workbook
+    t.d.Commit();
+  };
+  inserted();
+  typed();
+  REQUIRE(t.d.UndoDepth() == 2);
+  SECTION("an alert rule set in its dialog or by a script") {
+    yc::model::AlertRule rule;
+    rule.name = "Limit";
+    rule.sheet = sh;
+    rule.range = Rect::Cell(0, 0);
+    t.d.SetAlert(rule);
+    CHECK(t.d.UndoDepth() == 1);  // the step taken back by its cell stays
+    REQUIRE(t.d.Undo());
+    CHECK_FALSE(t.d.Undo());
+    CHECK(t.d.wb().alerts->size() == 1);
+    inserted();
+    CHECK(t.d.RemoveAlert("Limit"));
+    CHECK_FALSE(t.d.Undo());
+    CHECK(t.d.wb().alerts->empty());
+  }
+  SECTION("a parameter cell") {
+    yc::model::ParameterDef def;
+    def.sheet = sh;
+    def.row = 0;
+    def.col = 0;
+    def.has_max = true;
+    def.max = 10;
+    REQUIRE(t.d.SetParameter(def, nullptr));
+    CHECK(t.d.UndoDepth() == 1);
+    REQUIRE(t.d.Undo());
+    CHECK_FALSE(t.d.Undo());
+    CHECK(t.d.wb().parameters->size() == 1);
+  }
+  SECTION("the safety settings") {
+    yc::model::SafetySettings s = *t.d.wb().safety;
+    s.kill_macro = "flatten_all";
+    t.d.SetSafetySettings(s);
+    CHECK(t.d.UndoDepth() == 1);
+    REQUIRE(t.d.Undo());
+    CHECK_FALSE(t.d.Undo());
+    CHECK(t.d.wb().safety->kill_macro == "flatten_all");
+  }
+  SECTION("the change log and the file's password stay, with the steps") {
+    yc::model::AuditEntry e;
+    e.kind = "order";
+    e.target = "TXF";
+    t.d.AddAudit(e);
+    t.d.wb_mut().open_password = "secret";
+    CHECK(t.d.UndoDepth() == 2);  // a line of the log ends no step
+    REQUIRE(t.d.Undo());
+    REQUIRE(t.d.Undo());
+    CHECK(t.d.wb().audit_log->size() == 1);
+    CHECK(t.d.wb().open_password == "secret");
+    REQUIRE(t.d.Redo());
+    CHECK(t.d.wb().audit_log->size() == 1);
+    CHECK(t.d.wb().open_password == "secret");
+  }
+}
+
+TEST_CASE("the undo list's budget counts what a feed or a script rewrote between a person's steps") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.undo_cell_budget = 2'000'000;
+  // a block a script rewrites in full: 100 tiles of values, 409,600 cells
+  const yc::core::Rect block{0, 0, 25599, 15};
+  std::vector<yc::core::Value> v(static_cast<size_t>(block.Count()));
+  for (int i = 0; i < 20; ++i) {
+    for (auto& x : v) x = yc::core::Value::Number(i);
+    t.d.SetValues(sh, block, v, yc::engine::kSrcPython);
+    t.d.Begin("Typing");
+    t.d.SetInput(sh, 5, 40 + static_cast<uint32_t>(i), std::to_string(i));  // a step elsewhere, taken back by its cell
+    t.d.Commit();
+  }
+  // each step keeps the block as it was when the step was made: a few of them fill the budget
+  CHECK(t.d.UndoDepth() >= 2);
+  CHECK(t.d.UndoDepth() <= 6);
+  REQUIRE(t.d.Undo());
+  CHECK(t.d.GetValue(sh, 5, 59).IsEmpty());
+  CHECK(t.d.GetValue(sh, 5, 58).AsDouble() == 18);
+  CHECK(t.d.GetValue(sh, 0, 0).AsDouble() == 19);  // the script's values stay
+}
+
+TEST_CASE("a step that moves every row of a long list weighs the list in the undo list's budget") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.undo_cell_budget = 2'000'000;
+  const yc::core::Rect list{0, 0, 25599, 15};  // 100 tiles of values, 409,600 cells
+  std::vector<yc::core::Value> v(static_cast<size_t>(list.Count()));
+  for (size_t i = 0; i < v.size(); ++i) v[i] = yc::core::Value::Number(static_cast<double>(i / 16));  // each row holds its number
+  t.d.SetValues(sh, list, v, yc::engine::kSrcPython);
+  for (int i = 0; i < 12; ++i) {
+    t.d.Begin("Insert");
+    t.d.InsertRows(sh, 3, 1);  // every row below moves: the step keeps the list as it was
+    t.d.Commit();
+  }
+  CHECK(t.d.UndoDepth() >= 2);
+  CHECK(t.d.UndoDepth() <= 6);
+  CHECK(t.d.GetValue(sh, 15, 0).AsDouble() == 3);
+  REQUIRE(t.d.Undo());
+  CHECK(t.d.GetValue(sh, 14, 0).AsDouble() == 3);  // the newest steps are still taken back
+  REQUIRE(t.d.Undo());
+  CHECK(t.d.GetValue(sh, 13, 0).AsDouble() == 3);
 }
 
 TEST_CASE("finder f21-7: =QUOTE cells keep ticking after rows move them") {

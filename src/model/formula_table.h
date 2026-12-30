@@ -2,7 +2,8 @@
 // formula_table.h - formula definition table (PLAN §6.3)
 //
 // Shared formulas: cells with the same R1C1 text share one FormulaDef (MetaTile only stores a 4-byte id).
-// The table only grows and is stored in blocks: adding only COWs the last block, publishing a snapshot only copies the block pointers.
+// The table is stored in blocks: adding only COWs the last block, publishing a snapshot only copies the block pointers.
+// An id is never given twice: a definition no cell holds any more is dropped and its id stays taken (Drop).
 #pragma once
 
 #include <cstdint>
@@ -58,6 +59,25 @@ class FormulaTable {
     return ++count_;
   }
   uint32_t size() const { return count_; }
+  // forgets a definition (Get answers null from now on); the id is not given again
+  void Drop(uint32_t id) {
+    if (id == 0 || id > count_) return;
+    const uint32_t i = id - 1;
+    auto& chunk = chunks_[i / kChunk];
+    if (i % kChunk >= chunk->size() || !(*chunk)[i % kChunk]) return;
+    if (chunk.use_count() > 1) chunk = std::make_shared<std::vector<std::shared_ptr<const FormulaDef>>>(*chunk);
+    (*chunk)[i % kChunk].reset();
+  }
+  // a full block that holds nothing any more gives its memory back (Get reads past an empty block's end as null); the
+  // last block stays, Append fills it
+  void DropEmptyBlocks() {
+    for (size_t ci = 0; ci + 1 < chunks_.size(); ++ci) {
+      const auto& c = *chunks_[ci];
+      bool none = !c.empty();
+      for (size_t i = 0; none && i < c.size(); ++i) none = !c[i];
+      if (none) chunks_[ci] = std::make_shared<std::vector<std::shared_ptr<const FormulaDef>>>();
+    }
+  }
 
  private:
   std::vector<std::shared_ptr<std::vector<std::shared_ptr<const FormulaDef>>>> chunks_;

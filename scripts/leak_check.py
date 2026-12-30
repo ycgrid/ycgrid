@@ -5,7 +5,8 @@ r"""What an everyday operation leaves behind when it is done hundreds of times: 
 
 A trader keeps YCGrid open all day. An operation that keeps a little memory, a handle or a thread each time it is done
 is nothing in a test that does it once, and the end of the afternoon in real use. Each operation here is done and taken
-back (typed and undone, a chart made and deleted, a copy saved) --times times on a list of --rows rows,
+back (typed and undone, a chart made and deleted, a copy saved), or is what a feed does all day (prices pushed, a live
+table's rows updated), --times times on a list of --rows rows,
 in one hidden YCGrid, and the program's private bytes, handles, threads, GDI and USER objects are read every tenth
 time. What still goes up over the second half of the run is a leak: the first half lets caches and pools fill.
 
@@ -127,7 +128,27 @@ class Run:
             self.inp("w:1")
             fc.Delete()
 
+        # what a feed does all day: prices pushed to bound cells and to =QUOTE cells, a live table's rows updated by key
+        topics = X.Application.Topics
+        ids = topics.Register([f"leak{i}" for i in range(200)])
+        w.Range("O2:O201").BindTopics(ids)
+        w.Range("P2:P201").Formula = '=QUOTE("leak"&ROW()-2)*2'
+        keys = list(range(200))
+        from yc import data
+
+        live = data.bind(w, {"id": keys, "bid": [0.0] * 200, "seen": [""] * 200}, key="id", name="LeakLive", at="R1", record=False)
+
+        def pushed():
+            self.turn += 1
+            topics.Push(ids, [self.turn + i * 0.01 for i in range(200)])
+
+        def fed():
+            self.turn += 1
+            live.update({"id": keys, "bid": [self.turn + i * 0.5 for i in range(200)], "seen": [f"09:{self.turn % 60:02d}:{i % 60:02d}.{self.turn}" for i in range(200)]}, wait=True)
+
         return [
+            ("prices pushed to bound and =QUOTE cells", pushed),
+            ("a live table's rows updated", fed),
             ("type a cell, undo", lambda: self.inp("g:D5|t:7|k:Enter|k:c-Z")),
             ("sort, undo", lambda: self.inp("g:E3|x:SortAscending|k:c-Z")),
             ("filter on and off", lambda: (w.Range(f"A1:G{n}").AutoFilter(3, "Buy"), w.Range(f"A1:G{n}").AutoFilter(3))),

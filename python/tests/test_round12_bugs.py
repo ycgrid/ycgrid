@@ -2331,6 +2331,94 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(ws.Range("G1").Text, "1")
         self.assertEqual(ws.Range("H3").Value, 6)
 
+    def test_a_step_taken_back_keeps_the_sheets_store_and_protection(self):
+        # Ctrl+Z of a row inserted took back what a script had kept in Worksheet.Store since, and took a sheet's
+        # protection off without its password when the sheet was protected after the step
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:A5").Value = [[1], [2], [3], [4], [5]]
+        ws.Store["last_order"] = 100
+        self.keys("g:9:9|w:1|x:InsertRows")
+        ws.Store["last_order"] = 250
+        self.keys("k:c-Z")
+        self.assertEqual(ws.Store.get("last_order"), 250)
+        self.keys("g:9:9|w:1|x:InsertRows")
+        self.keys("g:A2|w:1|t:999|k:Enter")
+        ws.Protect("pw")
+        try:
+            self.assertEqual(ui.state()["undo"]["depth"], 0)
+            self.keys("k:c-Z")
+            self.assertTrue(ws.ProtectContents)
+            self.assertEqual(ws.Range("A2").Value, 999)
+        finally:
+            ws.Unprotect("pw")
+
+    def test_a_step_taken_back_leaves_the_alerts_the_kill_switch_and_the_password(self):
+        # Ctrl+Z of a row inserted before took back an alert rule added since, the kill switch's macro, a parameter
+        # cell, the change log's lines and the file's password: none of them is a step, and all came from the workbook
+        # the step had found
+        from yc import alerts, excel, safety
+
+        ws = self.ws
+        ws.Range("A1:A5").Value = [[1], [2], [3], [4], [5]]
+        self.keys("g:9:9|w:1|x:InsertRows")
+        name = "Limit" + ws.Name
+        lines = len(safety.change_log())
+        alerts.add(name, f"'{ws.Name}'!A1", ">", 500)
+        safety.parameter(f"'{ws.Name}'!C2", name="Size" + ws.Name, min=1, max=10)
+        safety.on_kill("flatten_all")
+        safety.log("order", "TXF", "0", "1")
+        excel.ThisWorkbook.Password = "secret"
+        try:
+            self.keys("k:c-Z")
+            self.assertIn(name, [r.get("name") for r in alerts.rules()])
+            self.assertIn("Size" + ws.Name, [q.get("name") for q in safety.parameters()])
+            self.assertEqual(safety.settings().get("kill_macro"), "flatten_all")
+            self.assertEqual(len(safety.change_log()), lines + 1)
+            self.assertTrue(excel.ThisWorkbook.HasPassword)
+        finally:
+            excel.ThisWorkbook.Password = ""
+            alerts.remove(name)
+            safety.remove_parameter(f"'{ws.Name}'!C2")
+            safety.on_kill("")
+
+    def test_a_row_the_feed_adds_leaves_the_steps_just_made(self):
+        # a blotter that got a row every few seconds ended every step the person had made: Ctrl+Z did nothing
+        from yc import data, ui
+
+        ws = self.ws
+        t = data.bind(ws, {"Id": [1, 2], "Qty": [10.0, 20.0]}, key="Id", name="Blotter" + ws.Name, at="D10", record=False)
+        self.keys("g:H2|w:1|t:note|k:Enter")
+        t.update({"Id": [3], "Qty": [30.0]}, wait=True)       # a new key: a row at the table's end
+        t.append({"Id": [4], "Qty": [40.0]})
+        t.update({"Id": [4], "Qty": [41.0]}, wait=True)
+        self.assertEqual(ui.state()["undo"]["depth"], 1)
+        self.keys("k:c-Z")
+        self.assertIsNone(ws.Range("H2").Value)
+        self.assertEqual([r[0] for r in ws.Range("E11:E14").Value], [10.0, 20.0, 30.0, 41.0])
+        t.unbind(delete=True)
+
+    def test_a_scripts_cut_ends_the_steps_made_before(self):
+        # Ctrl+Z after a script cut the cell a value was typed in put the value from before the typing back where the
+        # cell had been: the list then held both, the old value and the moved one. And a formula a step brought back
+        # read the place the cells had left
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:B6").Value = [[f"k{i}", i * 10] for i in range(1, 7)]
+        ws.Range("F1").Formula = "=B5*2"
+        self.keys("g:B5|w:1|t:555|k:Enter")
+        self.keys("g:F1|w:1|t:=B5*3|k:Enter")
+        ws.Range("B4:B6").Cut(Destination=ws.Range("D4"))
+        self.assertEqual(ws.Range("D5").Value, 555)
+        self.assertEqual(ws.Range("F1").Formula, "=D5*3")
+        self.assertEqual(ui.state()["undo"]["depth"], 0)
+        self.keys("k:c-Z")
+        self.assertIsNone(ws.Range("B5").Value)
+        self.assertEqual(ws.Range("D5").Value, 555)
+        self.assertEqual(ws.Range("F1").Formula, "=D5*3")
+
     def test_a_live_table_ticking_keeps_the_undo_list(self):
         # finder f21-1: while a live table ticked, Delete Sheet Rows couldn't be undone
         from yc import data, excel, ui
@@ -2345,6 +2433,8 @@ class Round12Test(unittest.TestCase):
             t.update({"Sym": ["A", "B"], "Px": [3.0 + i, 4.0 + i]}, wait=True)
         self.keys("k:c-Z|w:6")
         self.assertEqual(ws.Range("A3").Value, 30)
+        # and the table shows what the feed sent since the rows were deleted, not what it held then
+        self.assertEqual([r[0] for r in ws.Range("E11:E12").Value], [7.0, 8.0])
 
     def test_protecting_a_protected_workbook_asks_its_password(self):
         # finder f26-1: Excel 16 (measured 2026-12-12) raises and keeps the protection and its password

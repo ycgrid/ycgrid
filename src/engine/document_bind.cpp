@@ -169,6 +169,105 @@ bool Document::RemoveBoundTable(const std::string& name, bool delete_table) {
   return true;
 }
 
+bool Document::StepTouchesLiveTable(const UndoEntry& e) const {
+  if (wb_.bound_tables->empty() && e.wb.bound_tables->empty()) return false;
+  if (!e.Selective()) return true;
+  for (const model::Workbook* w : {&wb_, &e.wb}) {
+    for (const BoundTable& def : *w->bound_tables) {
+      uint32_t sid = 0;
+      const Table* t = model::FindTable(*w, def.name, &sid);
+      if (!t) continue;
+      for (const CellChange& rg : e.regions) {
+        if (rg.sheet == sid && !(rg.source & kUndoFormatOnly) && rg.rect.Intersects(t->range)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+void Document::KeepLiveTableValues(const model::Workbook& left, const model::Workbook* made, const std::vector<CellChange>* regions) {
+  if (wb_.bound_tables->empty()) return;
+  struct Write {
+    uint32_t sheet, r, c;
+    Value v;
+  };
+  std::vector<Write> writes;  // (made after the reading: a write may make a new version of the sheet read)
+  auto sheet_of = [](const model::Workbook& w, uint32_t id) -> const model::Sheet* {
+    const int32_t i = w.IndexOfId(id);
+    return i < 0 ? nullptr : &w.sheets[static_cast<size_t>(i)].get();
+  };
+  for (const BoundTable& def : *wb_.bound_tables) {
+    if (def.key.empty()) continue;
+    uint32_t sid = 0, lsid = 0, msid = 0;
+    const Table* t = model::FindTable(wb_, def.name, &sid);
+    const Table* lt = model::FindTable(left, def.name, &lsid);
+    const Table* mt = made ? model::FindTable(*made, def.name, &msid) : nullptr;
+    if (!t || !lt || !t->HasData() || !lt->HasData()) continue;
+    const model::Sheet* s = S(sid);
+    const model::Sheet* ls = sheet_of(left, lsid);
+    const model::Sheet* ms = mt && mt->HasData() ? sheet_of(*made, msid) : nullptr;
+    if (!s || !ls || s == ls) continue;  // (the same sheet: nothing of it was put back)
+    const int kc = t->ColumnIndex(def.key), lkc = lt->ColumnIndex(def.key), mkc = ms ? mt->ColumnIndex(def.key) : -1;
+    if (kc < 0 || lkc < 0) continue;
+    if (mkc < 0) ms = nullptr;
+    const Rect d = t->Data(), ld = lt->Data(), md = ms ? mt->Data() : Rect{};
+    // the rows put back: all of them with a whole version, the rows of the step's cells otherwise
+    std::vector<bool> take(static_cast<size_t>(d.Rows()), regions == nullptr);
+    bool any = regions == nullptr;
+    if (regions) {
+      // (without the workbook the step left, the table wasn't under the step's cells then: it has grown over them
+      // since, and what it holds there is the feed's)
+      for (const CellChange& rg : *regions) {
+        if (rg.sheet != sid || (rg.source & kUndoFormatOnly) || !rg.rect.Intersects(d)) continue;
+        for (uint32_t r = std::max(rg.rect.r0, d.r0); r <= std::min(rg.rect.r1, d.r1); ++r) take[r - d.r0] = true;
+        any = true;
+      }
+    }
+    if (!any) continue;
+    // where each key is in the workbook left and in the one the step made; a key two rows hold names neither
+    BindRt at_left, twice, at_made;
+    for (uint32_t i = 0; i < ld.Rows(); ++i) {
+      const Value& key = ls->GetValue(ld.r0 + i, ld.c0 + static_cast<uint32_t>(lkc));
+      if (at_left.Find(key)) twice.Put(key, i);
+      at_left.Put(key, i);
+    }
+    if (ms) {
+      for (uint32_t i = 0; i < md.Rows(); ++i) at_made.Put(ms->GetValue(md.r0 + i, md.c0 + static_cast<uint32_t>(mkc)), i);
+    }
+    struct Col {
+      uint32_t c;      // in the sheet
+      int left, made;  // the table column of the same name there
+    };
+    std::vector<Col> cols;
+    for (size_t j = 0; j < t->columns.size(); ++j) {
+      if (static_cast<int>(j) == kc) continue;
+      const int lj = lt->ColumnIndex(t->columns[j].name);
+      if (lj >= 0) cols.push_back(Col{d.c0 + static_cast<uint32_t>(j), lj, ms ? mt->ColumnIndex(t->columns[j].name) : -1});
+    }
+    for (uint32_t i = 0; i < d.Rows(); ++i) {
+      if (!take[i]) continue;
+      const uint32_t r = d.r0 + i;
+      const Value& key = s->GetValue(r, d.c0 + static_cast<uint32_t>(kc));
+      const uint32_t* lr = at_left.Find(key);
+      if (!lr || twice.Find(key)) continue;
+      const uint32_t* mr = ms ? at_made.Find(key) : nullptr;
+      for (const Col& c : cols) {
+        const uint32_t lrow = ld.r0 + *lr, lcol = ld.c0 + static_cast<uint32_t>(c.left);
+        if (s->GetFormula(r, c.c) || ls->GetFormula(lrow, lcol)) continue;
+        const Value& now = ls->GetValue(lrow, lcol);
+        // what the step itself left in the cell, unchanged since: it goes back with the step
+        if (mr && c.made >= 0 && ms->GetValue(md.r0 + *mr, md.c0 + static_cast<uint32_t>(c.made)) == now) continue;
+        if (!(s->GetValue(r, c.c) == now)) writes.push_back(Write{sid, r, c.c, now});
+      }
+    }
+  }
+  if (writes.empty()) return;
+  const bool was = live_topic_write_;
+  live_topic_write_ = true;
+  for (Write& w : writes) SetValue(w.sheet, w.r, w.c, std::move(w.v), kSrcLive);
+  live_topic_write_ = was;
+}
+
 void Document::BindRebuildMap(BindRt& rt, uint32_t sheet, const Table& t, int key_col) {
   const auto old_text = std::move(rt.row_of);
   const auto old_int = std::move(rt.int_row_of);
@@ -358,7 +457,7 @@ void Document::BindFlushTable(const std::string& name, BindRt& rt, int64_t now, 
 }
 
 // adds rows at the end of the table body; cells below move down when they aren't empty
-bool Document::BindGrow(uint32_t sheet, uint32_t table_id, uint32_t rows, std::string* error) {
+bool Document::BindGrow(uint32_t sheet, uint32_t table_id, uint32_t rows, std::string* error, bool* shifted) {
   const Table* t = TableById(sheet, table_id);
   if (!t || rows == 0) return t != nullptr;
   if (t->range.r1 + rows >= S(sheet)->row_limit) EnsureRowLimit(sheet, t->range.r1 + rows);
@@ -370,6 +469,7 @@ bool Document::BindGrow(uint32_t sheet, uint32_t table_id, uint32_t rows, std::s
   }
   // the first data row of a new table is the blank row AddTable made: fill it before adding more
   if (!empty && !InsertCells(sheet, band, true)) return false;  // refused: the table would take the cells in the way
+  if (!empty && shifted) *shifted = true;
   t = TableById(sheet, table_id);
   if (!t) return false;
   const Rect old_body = t->Data();
@@ -448,7 +548,11 @@ bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindRe
   if (Refuse(sid, &t->range)) return fail(TR("The sheet is protected"));
   const uint32_t tid = t->id;
   BindRt& rt = bind_rt_[Lower(def.name)];
-  bool structural = false;
+  // structural: cells moved (rows deleted, cells under or beside the table pushed away): the person's steps name
+  // places that are others now, and all end. grew: the table took empty cells at its end, and nothing moved: only the
+  // steps taken back with the whole workbook end (they would take the new rows back), as when a script writes cells.
+  // A blotter that got a row every few seconds ended every step the person had made
+  bool structural = false, grew = false;
   // columns: unknown ones are added at the right of the table
   std::vector<int> col_of(f.names.size(), -1);
   for (size_t i = 0; i < f.names.size(); ++i) {
@@ -462,8 +566,11 @@ bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindRe
         Rect nr = t->range;
         nr.c1 += 1;
         if (!ResizeTable(sid, tid, nr, error)) return false;
+        grew = true;
       } else if (!TableInsertColumn(sid, tid, -1)) {
         return fail(TR("The column couldn't be added: ") + f.names[i]);
+      } else {
+        structural = true;
       }
       t = TableById(sid, tid);
       const uint32_t c = t->range.c1;
@@ -471,7 +578,6 @@ bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindRe
       SyncTableHeaders(sid);
       t = TableById(sid, tid);
       idx = t->ColumnIndex(f.names[i]);
-      structural = true;
     }
     col_of[i] = idx;
   }
@@ -538,7 +644,7 @@ bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindRe
       const uint32_t have = t->HasData() ? static_cast<uint32_t>(d.Rows()) : 0;
       if (f.nrows > have) {
         if (!BindGrow(sid, tid, f.nrows - have, error)) return false;
-        structural = true;
+        structural = true;  // (the rows before were cleared and written anew: Replace)
       } else if (f.nrows < have && f.nrows > 0) {
         Rect nr = t->range;
         nr.r1 = d.r0 + f.nrows - 1;
@@ -583,8 +689,9 @@ bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindRe
         const uint32_t have = tt->HasData() ? static_cast<uint32_t>(tt->Data().Rows()) : 0;
         const uint32_t need = rows + static_cast<uint32_t>(fresh.size());
         if (need > have) {
-          if (!BindGrow(sid, tid, need - have, error)) return false;
-          structural = true;
+          bool shifted = false;
+          if (!BindGrow(sid, tid, need - have, error, &shifted)) return false;
+          (shifted ? structural : grew) = true;
         }
         for (size_t j = 0; j < fresh.size(); ++j) {
           target[fresh[j]] = rows + static_cast<uint32_t>(j);
@@ -703,6 +810,7 @@ bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindRe
   }
   bind_cells_written_ += res.cells;
   if (structural) ClearUndo();
+  else if (grew) ForeignWrite();
   res.rows = rt.rows;
   if (result) *result = res;
   wb_.dirty = true;

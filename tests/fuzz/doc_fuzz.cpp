@@ -911,6 +911,9 @@ struct Fuzz {
       const bool setting_only = no_step_;
       const bool force_save_check = interrupted_;
       no_step_ = interrupted_ = false;
+      // the formulas no cell holds are forgotten now and then, as between an engine's commands: nothing the workbook or
+      // a kept version shows may go with them
+      if (step % 3 == 1) d.CollectFormulas(true);
       if (d.StepsMade() > made && d.UndoDepth() > 0) {
         if (!d.Undo()) return Fail("Undo refused the step just made");
         d.Recalc();

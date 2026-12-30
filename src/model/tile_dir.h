@@ -153,6 +153,26 @@ class TileDir {
 
   void Clear() { chunks_.clear(); }
 
+  // the tiles of this directory that another one doesn't hold (for a later version of it, the tiles written since):
+  // fn(row_tile, col_tile)
+  template <class Fn>
+  void ForEachNotIn(const TileDir& other, Fn&& fn) const {
+    for (uint32_t ci = 0; ci < chunks_.size(); ++ci) {
+      if (!chunks_[ci]) continue;
+      const Chunk* oc = ci < other.chunks_.size() ? other.chunks_[ci].get() : nullptr;
+      if (oc == chunks_[ci].get()) continue;
+      for (uint32_t pi = 0; pi < kChunkPages; ++pi) {
+        const auto& page = chunks_[ci]->pages[pi];
+        if (!page) continue;
+        const Page* op = oc ? oc->pages[pi].get() : nullptr;
+        if (op == page.get()) continue;
+        for (uint32_t ct = 0; ct < page->hi; ++ct) {
+          if (page->tiles[ct] && (!op || op->tiles[ct] != page->tiles[ct])) fn(ci * kChunkPages + pi, ct);
+        }
+      }
+    }
+  }
+
  private:
   std::vector<std::shared_ptr<Chunk>> chunks_;
 };

@@ -7,6 +7,103 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.18.5 (2026-12-30)
+
+A screen that follows a feed all day stays right and keeps its memory. Memory no longer grows with every tick where
+formulas call Python functions, with every formula a macro writes, or with every row inserted in a long list. Ctrl+Z
+no longer brings old quotes back into a live table or leaves bound cells beside other rows, and it no longer takes back
+what was never a step: a sheet's protection, alert rules, the kill switch's settings, the file's password. It goes on
+working while a feed adds rows to a table.
+
+### Changed
+- `Application.CalculationState` is `xlCalculating` while Python functions the formulas called haven't answered yet, so
+  a macro can wait for their cells. It was `xlDone` as soon as the request returned, and a cell that adds a waiting
+  call to an error shows the error meanwhile, so the cells didn't tell either.
+
+### Fixed
+- Memory no longer grows with every call of a Python function whose arguments keep changing. A formula such as
+  `=Greeks(QUOTE("TXF"), B2, C2)` makes a new call at every tick, and each call was remembered with its answer for
+  as long as the workbook stayed open: 640 bytes a call, 320 MB after 500 cells had followed 1,000 ticks, 2 GB an
+  hour at two ticks a second. A call no formula makes any more is now forgotten (the newest 20,000 of them keep
+  their answers, for a value that comes back): 2.5 million calls stay at +25 MB.
+- Memory no longer grows with every formula a macro writes. A macro that puts a number in the formula's text
+  (`Range("C2").Formula = "=B2*" & rate`, at every tick) makes a new formula each time, and each was kept for as long
+  as the workbook stayed open, a kilobyte apiece: 500 MB after 500 cells were written 1,000 times. The formulas no
+  cell holds any more, in the workbook or in a step the Undo list can bring back, are now forgotten: two million of
+  them leave memory where it was.
+- Memory no longer grows with every step that moves a long list's rows. A row or a column inserted or deleted, or
+  any other step taken back with the whole workbook, kept a copy of the sheet for Undo without counting it: a row
+  inserted in a list of 300,000 rows and ten columns kept 97 MB, forty of them 3.9 GB, and the list keeps a hundred
+  steps. So did every step made while a feed or a script rewrote a large table. What a step keeps now counts in the
+  undo list's budget, which drops its oldest steps: memory stays level (under 400 MB there), and on such a list
+  Ctrl+Z takes back the last few of those steps instead of a hundred.
+- A script's write right after Ctrl+Z (a script that writes all the time, and a step taken back meanwhile) no longer
+  reads a sheet that was already freed. The write drops the steps that would take it back, and the version of the
+  sheet the write had started from could go with them while the write still read it: memory read after it was
+  freed, which can end the program. What a command drops now lives until the command has ended.
+- YCGrid closed while scripts are still connected (a feed that goes on pushing to a live table, a console left open)
+  ends as it does alone. The threads that served those connections, and the one that applies the rows a feed has
+  sent, went on while the window's objects were freed and used them: memory read and written after it was freed,
+  which can end the program with an error as it closes. They now end before those objects go.
+- Ctrl+Z works while a feed adds rows to a live table. A row added at the table's end (a new key, `append`), or a
+  column at its right, ended every step the person had made: beside a blotter that gets a fill every few seconds,
+  Ctrl+Z did nothing. Only the steps taken back with the whole workbook end now, which would take the new rows with
+  them; the others stay. Rows deleted or replaced by the feed, and cells in the table's way pushed down, still end
+  them all: the places below have moved.
+- Ctrl+Z no longer takes back an alert rule, a parameter cell, the safety settings, the change log's lines or the
+  file's password. None of them is a step, but a step made before them and taken back with the whole workbook (a row
+  inserted, a rule, a name) brought the workbook back as it was then: an alert added since was gone without a word,
+  the kill switch had no macro again, a parameter lost its limits, the change log its newest lines, and the next save
+  wrote the file without its password. They stay now, whatever is taken back.
+- A sheet's protection can't be taken off with Ctrl+Z. A step made before the sheet was protected (a row inserted,
+  a rule, a name) and taken back afterwards brought the workbook back as it was then, unprotected, whatever the
+  password; the other steps put earlier values back into locked cells. Protecting a sheet or the workbook's structure
+  now ends the steps made before, as in Excel, through the dialog and through `Worksheet.Protect`.
+- What a script keeps in `Worksheet.Store` stays when a step is taken back. Ctrl+Z of a row inserted, or of any step
+  taken back with the whole workbook, took the sheet's store back to what it held when the step was made: the last
+  order an app had handled, its settings. (`ThisWorkbook.Store` already stayed.)
+- Ctrl+Z after a script cut cells to another place (`Range.Cut` with a destination) no longer puts an old value
+  back where the cells had been. A value typed over 50, then moved by the script, left both in the list after
+  Ctrl+Z: the typed one where the script had put it and 50 where it had been. The person's steps end when a script
+  moves cells, as they do when it sorts or inserts rows: their places, and the places their formulas read, have moved.
+- A table Python feeds by key (`ws.bind`, `update`, `sync`) keeps what the feed sent when a step is taken back. Ctrl+Z
+  of a sort of the table, and of any step that is taken back with the whole workbook (rows inserted or deleted, a
+  rule, a name, a chart, on any sheet), put the table's cells back as they were when the step was made: quotes and
+  positions from before, which stayed until the feed sent each of them again, and a feed that sends only what
+  changed (`sync`) never did. The rows go back and each shows its latest values, found by its key; a value typed
+  into the table is still taken back, unless the feed has written the cell since.
+- Cells bound to a feed (`Range.BindTopics`) are beside their own rows again after Ctrl+Z or Ctrl+Y of a sort, of a
+  cut and paste, and of Remove Duplicates. The rows went back and the bindings stayed where the step had put them:
+  on a quote board each row then showed another symbol's price, and went on showing it with every push. Remove
+  Duplicates itself takes the bindings up with the rows it keeps: they stayed in place, beside other rows, and the
+  cells it cleared under the list went on ticking.
+- A formula that calls a slow Python function gets its answer though its cell moved while the function ran (a row or
+  column inserted or deleted, cells inserted), and so do the cells of a copy made of its sheet meanwhile. The answer
+  went to the place that had asked: the moved cell and the copy's kept waiting until something else calculated
+  them. Moved cells and copies also follow when the project is loaded again and a function answers otherwise, and a
+  step taken back after the answer came no longer leaves the cell waiting.
+- A copied sheet's `=QUOTE` and `=STREAM` cells follow their feed. They kept the values the sheet was copied with,
+  whatever was pushed since, while the sheet they came from went on: a copy of a quote board showed old prices until
+  the workbook was calculated in full or opened again.
+- `=QUOTE` cells go on following their feed after several steps are taken back or brought back at once (Ctrl+Z pressed
+  twice before the first is calculated, steps chosen from the Undo list, Undo under manual calculation). The second
+  step left the cells out of their topics: they kept the value they had, whatever was pushed since.
+- Rows deleted through the header row of a filtered list show the rows the filter hid, and `SUBTOTAL` and `AGGREGATE`
+  over them count them: they kept what they gave while the rows were hidden, and so did the formulas that read them,
+  until the workbook was calculated in full.
+- With manual calculation, formulas entered that read each other (one formula over a range with Ctrl+Enter, a macro's
+  writes) followed at once by a row inserted or deleted are all calculated by F9: some kept the value they got as they
+  were entered, from cells not calculated yet. So is a formula entered after the cells it reads were set to wait.
+- With manual calculation, a step made while formulas wait and taken back after F9 leaves them calculated. A step
+  over an array's cells is taken back by its whole version, which held the values the formulas showed before F9:
+  they came back, and nothing calculated them again.
+- With manual calculation, a sheet copied while formulas wait for F9 is calculated by F9 as the sheet it came from.
+  The copy's formulas kept the values the sheet showed when it was copied, and its arrays their old sizes, until the
+  cells they read changed again or the workbook was calculated in full (Ctrl+Alt+F9).
+- An array that a merged cell keeps from spilling (`#SPILL!`) spills as soon as the cell is unmerged or cleared of
+  its formats, also in a workbook where dozens of other arrays wait for room: with more than 64 of them it kept
+  `#SPILL!` until a cell of its range changed.
+
 ## 0.18.4 (2026-12-29)
 
 Long lists stay quick whatever is done to them. What works on the rows a filter shows (fills, pastes, clears,

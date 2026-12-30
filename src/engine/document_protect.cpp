@@ -23,9 +23,13 @@ bool Document::ProtectSheet(uint32_t sheet, const model::SheetProtection& p, std
   pr.on = true;
   pr.hash = model::ProtectionHash(password);
   pr.ranges = s->protection->ranges;  // the edit ranges stay as they are
+  const bool same = pr == *s->protection;
   s->protection.mut() = std::move(pr);
   wb_.dirty = true;
   changes_.push_back(CellChange{sheet, Rect{0, 0, 0, 0}, kSrcUser});
+  // the steps made before can't be taken back any more, as in Excel: one taken back with the whole workbook took the
+  // protection off without its password, and the others changed locked cells
+  if (!same && txn_depth_ == 0) ClearUndo();
   return true;
 }
 
@@ -45,10 +49,13 @@ bool Document::UnprotectSheet(uint32_t sheet, std::string_view password) {
 
 bool Document::ProtectWorkbook(std::string_view password, bool structure, bool windows) {
   if (RefuseReadOnly()) return false;
+  const uint16_t hash = model::ProtectionHash(password);
+  const bool same = wb_.protect_structure == structure && wb_.protect_windows == windows && wb_.protect_hash == hash;
   wb_.protect_structure = structure;
   wb_.protect_windows = windows;
-  wb_.protect_hash = model::ProtectionHash(password);
+  wb_.protect_hash = hash;
   wb_.dirty = true;
+  if (!same && txn_depth_ == 0) ClearUndo();  // (a sheet added before, taken back, isn't the structure it protects)
   return true;
 }
 

@@ -31,8 +31,9 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   that takes all by value and names the view holds a copy of it, its selection's areas too.
 - A change on one sheet rebuilds that sheet's dependencies (`RebuildForSheet`), not the workbook's (`RebuildAll`); a
   change that writes no value (hiding, a width) goes through `MarkRowsColsChanged`, never `MarkChanged`.
-- Dropping large state (undo entries, snapshots) goes to a release thread (`release_later`, `ReleaseLater`). Undo is
-  bounded by the cells it holds (`undo_cell_budget`); what an entry keeps beside its version is shared.
+- Dropping large state (undo entries, snapshots) goes to a release thread (`release_later`, `ReleaseLater`) once the
+  command that dropped it has ended. Undo is bounded by what its steps keep (`undo_cell_budget`): an entry weighs the
+  tiles no later version shares, not only the cells its step names; what it keeps beside its version is shared.
 - What is kept to save work (`RangeCache`, `SharedPivotSource`) is made only after the work it saves was done a few times,
   and is bounded by the cells it holds: a form for each window of `=AVERAGE(B2:B201)` filled 8 GB.
 - A calculation over many formulas goes through `EvaluatePendingTogether`, in manual calculation and for one sheet too.
@@ -48,6 +49,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - Work over a large file or dataset, a call into another process and anything per cell that is slow run on their own
   thread or in slices a frame, with something on screen saying so.
 - A `std::thread` member is assigned and joined by one thread only; a thread's id is set before it starts working.
+- A thread that reads its owner is ended before the owner goes: cancel the wait it sits in (`CancelIoEx` on its pipe)
+  and join it. Detached, it reads the freed owner when the wait returns (a script still connected as YCGrid closes).
 - A click action or an `on_click` handler in Python runs beside live loops: one lock around what both change.
 - `formula::NeedCell` isn't a `std::exception`: code that evaluates outside the calculation loop catches it by name.
 - An evaluation ends by `NeedCell` as a matter of course: what is raised around one (a depth, a flag) is put back by a
@@ -69,6 +72,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - What the Document keeps beside the workbook about its cells (spills, blocked anchors, circular references, pending
   cells) is restored by Undo / Redo, made for a copied sheet, and moved by inserted rows. Empty the pending set only
   through `ClearPending`.
+- A version that comes back (Undo with the whole workbook) brings all the workbook holds: what isn't a step (a dialog's
+  setting, a script's or a feed's state) is kept in `RestoreFrom`, or ends those steps when it changes (`OutsideStep`).
 - Every text that names cells is walked through `model/ref_texts.h`; every kept rectangle or cell gets its slot in
   `test_ref_registry.cpp`; every model field its line in `schema/model_fields.yaml`.
 - Walks that move references ask `RefSpec::HasCells`, never `!bad`. A reference pushed past the sheet is #REF!, the same
@@ -95,6 +100,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - A circular reference keeps the values shown and is found by what a calculation reads; an array is one formula with
   many values. Bound the work per calculation, not per cell or per call.
 - A volatile or dynamic read (OFFSET, INDIRECT, a name) records its dependencies when calculated.
+- What is kept by a cell's place between calculations (what waits, a topic's cells, who asked a Python function) follows
+  every way a cell moves or is copied: a shift, a copied sheet, a version that comes back, steps made before F9.
 - What a name stands for is decided by the names, the sheets and the tables (`Document::NamesState`): a name that comes
   to depend on anything else is not steady (`NameInfoOf`), or its formulas keep an old value.
 - Compare numbers at 15 digits (`Compare15`), text without case through `FoldCase`; wildcards step by UTF-8 character.
@@ -179,6 +186,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   see: when it is wrong, fix the recorder.
 - GitHub's runners are English, developers' machines may not be: run unit tests with `YCGRID_LANG=en` and `zh-TW`.
 - Timed checks run alone, and a time limit in a unit test goes through `Limit()`.
+- A random tool doesn't calculate in full after every step: that repairs what the step left wrong before the next step
+  can show it. Compare every few steps, or with a second document.
 - `Workbooks.Add()` opens another YCGrid that the connection follows: use a hidden instance of its own.
 - A screen, a dialog or a button is tried the way a person uses it, by mouse and keyboard, a failure and a double-click
   included.
