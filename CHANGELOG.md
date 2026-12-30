@@ -24,6 +24,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   debugger. Every thread that works with the window's objects is now out of them before they go, and closing with
   a script waiting takes three seconds, not eight. One that still can't be ended in five seconds (a request at work
   that long) ends with the program, which has saved everything by then, instead of going on with freed memory.
+- The Error Log keeps a bounded part of what a project logs. Python's `logging` writes to stderr, and lines less
+  than 0.3 s apart count as one error: a project that logs every tick wrote into one entry for as long as YCGrid
+  ran, 50 MB an hour at 200 lines a second, copied and laid out again in every frame while the Error Log was open
+  and sent whole by `yc.ui.errors()`. An entry now takes 16 KB and the log a megabyte, the oldest entries going
+  first; the daily log file still has every line.
 
 ## 0.18.5 (2026-12-30)
 

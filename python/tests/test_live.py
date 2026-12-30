@@ -1085,6 +1085,67 @@ class WaitingForPythonTest(unittest.TestCase):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class LogEveryTickTest(unittest.TestCase):
+    """A project that logs every tick writes to stderr, as Python's logging does, for as long as YCGrid runs. The Error
+    Log keeps a bounded part of it (the file has all): pieces less than 0.3 s apart are one error, so one entry took
+    every line and grew all day, and the window copied and drew all of it in every frame."""
+
+    MAIN = '''from yc.excel import *
+import sys, threading, time
+
+
+def Workbook_Open():
+    def run():
+        for i in range(20000):                      # 1.5 MB at 2,000 lines a second
+            sys.stderr.write("INFO:feed:tick %06d: 2330 at 601.5, 2317 at 105.0, position 12000\\n" % i)
+            if i % 20 == 19:
+                time.sleep(0.01)
+        sys.stderr.write("INFO:feed:done\\n")
+
+    threading.Thread(target=run, daemon=True).start()
+'''
+
+    def test_a_stream_of_lines_stays_bounded(self):
+        from yc import ui
+
+        tmp = tempfile.mkdtemp(prefix="yclogs_")
+        proj = os.path.join(tmp, "proj")
+        py = os.path.join(os.path.dirname(EXE), "runtime", "python", "python.exe")
+        subprocess.run([py, "-E", "-s", "-c", f"import sys;sys.path.insert(0,r'{os.path.join(ROOT, 'python')}');from yc.cli import main;sys.exit(main())",
+                        "init", proj], check=True, capture_output=True)
+        with open(os.path.join(proj, "main.py"), "w", encoding="utf-8") as f:
+            f.write(self.MAIN)
+        book = os.path.join(proj, "Book.ycg")
+        p0 = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=p0.pid)
+            from yc import excel
+
+            excel.ThisWorkbook.SaveAs(book)
+        finally:
+            p0.terminate()
+            p0.wait(10)
+        proc = yc.launch(book, hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=proc.pid)
+            end = time.time() + 90
+            errs = []
+            while time.time() < end:
+                errs = ui.errors()
+                if any("feed:done" in e["title"] + e["text"] for e in errs):
+                    break
+                time.sleep(0.5)
+            self.assertTrue(any("feed:done" in e["title"] + e["text"] for e in errs), "the stream didn't end")
+            self.assertLessEqual(max(len(e["text"]) for e in errs), 17000)               # an entry
+            self.assertLessEqual(sum(len(e["text"]) for e in errs), 1100000)             # all of them
+            self.assertIn("tick 019999", "".join(e["title"] + e["text"] for e in errs))  # the latest are there
+        finally:
+            proc.terminate()
+            proc.wait(10)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
     ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with
