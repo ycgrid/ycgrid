@@ -526,8 +526,9 @@ void StartDebugger(AppState& s, const std::wstring& dir) {
   const HWND owner = s.hwnd;
   const bool headless = s.headless;
   s.SetStatus(TR("Starting the debugger..."), 30.0);
-  std::thread([py, dir, owner, headless] {
-    for (int k = 0; k < 300 && !py->HostReady(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  std::thread([py, dir, owner, headless, use = PythonBridge::Use(py)] {
+    for (int k = 0; k < 300 && !py->HostReady() && !py->Closing(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    if (py->Closing()) return;
     io::MV job = io::MV::Map();
     job.Set("kind", io::MV::Str("exec"));
     job.Set("code", io::MV::Str("import yc.debug\nyc.debug.start()[\"port\"]"));

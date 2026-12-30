@@ -7,6 +7,24 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Fixed
+- YCGrid stays usable when its project's Python stops reading what YCGrid tells it: hung in a library that keeps
+  Python's lock, busy in one long call, stopped on a debugger's breakpoint. The threads that calculate and draw wrote
+  straight into the pipe to Python. Once more waited for Python than the pipe holds (a megabyte: 12,000 function
+  calls, a few seconds of a quote board whose formulas call Python functions while another script feeds it), the
+  calculation waited for Python, the window stood still a second later, and no save, Reload or Close got through:
+  only ending YCGrid did, with what wasn't saved. What YCGrid tells Python now waits in memory and a thread of its
+  own writes it. The sheet goes on, the work can be saved, the banner says that Python isn't responding, and Reload
+  starts it again. A Python that reads again gets what waited; past 256 MB the newest messages are dropped, and the
+  cells that wait for its functions ask again.
+- A script that waits for Python (a macro it ran, code it sent) is told at once when Python stops or starts again,
+  instead of waiting for its own time limit. YCGrid closed meanwhile waited five seconds for that script's thread
+  and then freed what the thread still used: a time limit that ended in that moment wrote into freed memory. So it
+  was for the thread that asks Python for the names the Immediate window completes, and the one that starts the
+  debugger. Every thread that works with the window's objects is now out of them before they go, and closing with
+  a script waiting takes three seconds, not eight. One that still can't be ended in five seconds (a request at work
+  that long) ends with the program, which has saved everything by then, instead of going on with freed memory.
+
 ## 0.18.5 (2026-12-30)
 
 A screen that follows a feed all day stays right and keeps its memory. Memory no longer grows with every tick where

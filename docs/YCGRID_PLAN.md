@@ -339,7 +339,7 @@ flowchart LR
 | UI (main thread) | Win32 message loop, ImGui + ImPlot, D3D11 (every swap chain of the main and floating windows), input state machine, IME, clipboard, running Python's view requests (`PythonBridge::OnUi`) at the start of a frame |
 | Engine (`yc-engine`) | runs the command queue in order (`Engine::Loop`), schedules recalculation, publishes snapshots |
 | Calc workers × N | parallel evaluation in waves (ADR 0002); N = logical cores − 2 (`core::ParallelFor`) |
-| YCP (`yc-python-host`, `yc-controller` and one thread per controller connection) | reads the host's pipe; listens on the controller pipe; decodes requests, answers reads from the snapshot, turns writes into engine commands, sends events and UDF batches to the host |
+| YCP (`yc-python-host`, `yc-python-send`, `yc-controller` and one thread per controller connection, `yc-request`) | reads the host's pipe; writes what the other threads queue for the host (events, function calls: none of them waits for a host that stopped reading); listens on the controller pipe; decodes requests, answers reads from the snapshot, turns writes into engine commands |
 | Data feeds (`yc-feed`, one per feed) | starts a data feed process, logs its output and restarts it (§13.13) |
 | Releasers (`yc-engine-release`, `yc-snapshot-release`) | free dropped undo entries and the snapshots the UI stopped using, off the engine and UI threads |
 | Watchdog (`yc-watchdog`, `yc-dump-writer`) | notices a UI thread that stopped pumping messages and writes crash and hang dumps |
