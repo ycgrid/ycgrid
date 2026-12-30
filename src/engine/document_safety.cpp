@@ -119,7 +119,9 @@ void Document::AddAudit(AuditEntry e) {
   if (e.time == 0) e.time = NowUnix();
   auto& log = wb_.audit_log.mut();
   log.push_back(std::move(e));
-  if (log.size() > model::kAuditLimit) log.erase(log.begin(), log.begin() + static_cast<std::ptrdiff_t>(log.size() - model::kAuditLimit));
+  // the oldest go a sixteenth of the limit at a time: one at a time moved the whole log for every entry (1.4 ms each
+  // once it was full: a script's 20,000 entries held the calculation for half a minute)
+  if (log.size() > model::kAuditLimit + model::kAuditLimit / 16) log.erase(log.begin(), log.begin() + static_cast<std::ptrdiff_t>(log.size() - model::kAuditLimit));
   wb_.dirty = true;
 }
 

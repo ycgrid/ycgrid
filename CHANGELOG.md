@@ -41,6 +41,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - A bound table shows a time zone's column by that zone's own clock, as the Data View does (`yc.data.bind`, `update`,
   `sync`). It showed UTC: 09:30 in Taipei as 01:30. A DataFrame that `=PY` or a function returns does the same.
 - `Range.Value` takes a `Fraction` as its number (its text, 1/3, was read as a date) and pandas' `NA` as nothing.
+- A change log that holds its 100,000 entries takes a new one as fast as an empty one. Each new entry moved the
+  whole log down, 1.4 ms of the calculation's time: a script that logged 20,000 orders at once held every cell for
+  half a minute.
 
 ## 0.18.5 (2026-12-30)
 

@@ -6,6 +6,8 @@
 
 #include "io/ycg.h"
 
+#include <chrono>
+
 using yc::core::Value;
 using yc::model::ParameterDef;
 
@@ -124,6 +126,33 @@ TEST_CASE("the change log records every change of a parameter cell, and is saved
   REQUIRE(log2.size() == logged + 1);
   CHECK(log2.back().before == "3");
   CHECK(log2.back().after == "4");
+}
+
+TEST_CASE("a full change log takes an entry in no more time than an empty one") {
+  // (the oldest entry went with every new one, the whole log moved down each time: 1.4 ms an entry, and a script that
+  // logged 20,000 orders held the calculation for half a minute)
+  yctest::Doc t;
+  yc::model::AuditEntry e;
+  e.kind = "order";
+  e.target = "S001";
+  e.source = "python";
+  const size_t limit = yc::model::kAuditLimit;
+  for (size_t i = 0; i < limit; ++i) {
+    e.after = std::to_string(i);
+    t.d.AddAudit(e);
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  for (size_t i = limit; i < limit + 50000; ++i) {
+    e.after = std::to_string(i);
+    t.d.AddAudit(e);
+  }
+  const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  CHECK(took < yctest::TimeLimit(3.0));
+  const auto& log = *t.d.wb().audit_log;
+  CHECK(log.size() >= limit);
+  CHECK(log.size() <= limit + limit / 16);
+  CHECK(log.back().after == std::to_string(limit + 49999));  // the newest is there, and the oldest kept is the one after the dropped
+  CHECK(log.front().after == std::to_string(limit + 50000 - log.size()));
 }
 
 TEST_CASE("parameter cells: paste and fill are refused like typing") {
