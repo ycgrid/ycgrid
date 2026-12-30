@@ -1237,14 +1237,31 @@ class DownloadsTest(unittest.TestCase):
     """The downloads of =WEBSERVICE wait in one list for four threads. Every cell had a thread of its own that waited
     its turn: a formula filled down 20,000 rows was 20,000 threads and 2.8 GB."""
 
+    @staticmethod
+    def threads_of(pid: int) -> int:
+        import ctypes
+        import ctypes.wintypes as w
+
+        class Entry(ctypes.Structure):
+            _fields_ = [("dwSize", w.DWORD), ("cntUsage", w.DWORD), ("th32ThreadID", w.DWORD), ("th32OwnerProcessID", w.DWORD),
+                        ("tpBasePri", w.LONG), ("tpDeltaPri", w.LONG), ("dwFlags", w.DWORD)]
+
+        k32 = ctypes.WinDLL("kernel32")
+        k32.CreateToolhelp32Snapshot.restype = w.HANDLE
+        snap = w.HANDLE(k32.CreateToolhelp32Snapshot(0x4, 0))   # TH32CS_SNAPTHREAD
+        e = Entry()
+        e.dwSize = ctypes.sizeof(Entry)
+        n, more = 0, k32.Thread32First(snap, ctypes.byref(e))
+        while more:
+            n += e.th32OwnerProcessID == pid
+            more = k32.Thread32Next(snap, ctypes.byref(e))
+        k32.CloseHandle(snap)
+        return n
+
     def test_a_web_formula_filled_down_keeps_to_a_few_threads(self):
         import http.server
         import threading
 
-        try:
-            import psutil
-        except ImportError:
-            self.skipTest("psutil not installed")
         from yc import excel
 
         class Slow(http.server.BaseHTTPRequestHandler):
@@ -1269,13 +1286,12 @@ class DownloadsTest(unittest.TestCase):
             while time.time() < end and ws.Range("A1").Value != "ok":
                 time.sleep(0.1)
             self.assertEqual(ws.Range("A1").Value, "ok")
-            me = psutil.Process(proc.pid)
-            before = me.num_threads()
+            before = self.threads_of(proc.pid)
             ws.Range("B1:B1500").Formula = f'=WEBSERVICE("http://127.0.0.1:{server.server_address[1]}/q?"&ROW())'
             most = 0
             end = time.time() + 90
             while time.time() < end and ws.Range("B1500").Value != "ok":
-                most = max(most, me.num_threads())
+                most = max(most, self.threads_of(proc.pid))
                 time.sleep(0.05)
             self.assertLess(most - before, 100, f"{most} threads while the downloads waited, {before} before")
             self.assertEqual({r[0] for r in ws.Range("B1:B1500").Value}, {"ok"})
