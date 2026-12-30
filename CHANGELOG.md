@@ -7,6 +7,14 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.18.5 (2026-12-30)
+
+A screen that follows a feed all day stays right and keeps its memory. Memory no longer grows with every tick where
+formulas call Python functions, with every formula a macro writes, or with every row inserted in a long list. Ctrl+Z
+no longer brings old quotes back into a live table or leaves bound cells beside other rows, and it no longer takes back
+what was never a step: a sheet's protection, alert rules, the kill switch's settings, the file's password. It goes on
+working while a feed adds rows to a table.
+
 ### Changed
 - `Application.CalculationState` is `xlCalculating` while Python functions the formulas called haven't answered yet, so
   a macro can wait for their cells. It was `xlDone` as soon as the request returned, and a cell that adds a waiting
