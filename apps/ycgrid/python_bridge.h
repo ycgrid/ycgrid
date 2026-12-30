@@ -213,7 +213,19 @@ class PythonBridge final : public engine::ExternalProvider {
   void ConnClosed(const Conn& c);  // its figures close (or show "(stopped)")
   std::atomic<int64_t> next_conn_{1};
   void ControllerLoop();
-  void ServeController(std::shared_ptr<Conn> c);
+  // A controller's connection and the thread that serves it. The bridge ends these threads before it goes: a thread
+  // left in its read (a script stays connected while its YCGrid closes) would go on with a bridge that was freed.
+  struct CtlWorker {
+    struct End {
+      std::mutex mu;
+      bool done = false;  // the thread has closed its pipe and reads nothing of the bridge any more
+      bool left = false;  // the bridge stopped waiting for the thread: it touches nothing of the bridge from here on
+    };
+    std::thread th;
+    std::shared_ptr<Conn> c;
+    std::shared_ptr<End> end = std::make_shared<End>();
+  };
+  void ServeController(std::shared_ptr<Conn> c, CtlWorker::End& end);
   bool ReadFrame(Conn& c, std::string* out);
   bool WriteFrame(Conn& c, const std::string& data);
   void Reply(Conn& c, int64_t id, const io::MV* err_code, const std::string& err_msg, const io::MV& result);
@@ -337,7 +349,7 @@ class PythonBridge final : public engine::ExternalProvider {
   std::wstring ctl_pipe_name_;
   std::thread ctl_thread_;
   std::atomic<bool> ctl_stop_{false};
-  std::vector<std::thread> ctl_workers_;
+  std::vector<CtlWorker> ctl_workers_;  // (under ctl_mu_)
   std::mutex ctl_mu_;
 
   std::mutex ui_mu_;

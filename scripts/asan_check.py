@@ -12,8 +12,10 @@ the first one and says where the memory was allocated, freed and used. This runs
   doc_fuzz   every stream that failed once (tests/fuzz/corpus), then fresh ones for --seconds
   open_fuzz  damaged copies of the example workbooks and of tests/compat, as .ycg, .xlsx and .csv, for --seconds
   input_fuzz any text typed into a cell, given to the text functions, as a number format, as a line of a file
-  live       the Python tests, basics.py and common_use.py (check_parallel.py --quick's jobs) against dist_asan\ycgrid.exe:
-             the UI and the bridge. Not in the default set: three hours. --live takes the jobs' names (prefixes)
+  live       the Python tests, basics.py and common_use.py (check_parallel.py --quick's jobs) and ui_sweep.py examples
+             (every example's screen closed while it runs) against dist_asan\ycgrid.exe: the UI, the bridge and the
+             way out. Not in the default set: three hours. --live takes the jobs' names (prefixes); a long test
+             module runs in parts, each with a YCGrid of its own (PART)
   chaos      eight fresh seeds of chaos.py against dist_asan\ycgrid.exe, six minutes each: a hurried person's clicks,
              keys and dialogs, where the tests don't go. Not in the default set
 Each job's output is in %TEMP%\yc_asan_<job>.txt. A report is printed with its frames in YCGrid's own code; a test that
@@ -38,6 +40,27 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 BUILD = os.path.join(ROOT, "build", "msvc-asan", "tests")
 DIST = os.path.join(ROOT, "dist_asan")
 UNIT_SHARDS = 12
+# A test module of more than twice this many tests runs in parts of this many at most, each with a YCGrid of its own:
+# the sanitizer keeps what the program frees, so one YCGrid that works through hundreds of tests passes the memory a
+# process may use, and every test left then waits for its time limit
+PART = 60
+# (arguments: module, k, n) every n-th test of the module from its k-th, in the order unittest runs them
+PART_RUN = ("import importlib.util, sys, unittest\n"   # (importlib.util: as python -m has it loaded for the modules)
+            "tests = []\n"
+            "def walk(suite):\n"
+            "    for t in suite:\n"
+            "        walk(t) if isinstance(t, unittest.TestSuite) else tests.append(t)\n"
+            "walk(unittest.defaultTestLoader.loadTestsFromName(sys.argv[1]))\n"
+            "part = unittest.TestSuite(tests[int(sys.argv[2])::int(sys.argv[3])])\n"
+            "sys.exit(not unittest.TextTestRunner().run(part).wasSuccessful())\n")
+
+
+def module_tests(cmd: list[str]) -> int:
+    """How many tests a job that runs a whole test module holds (0 for any other job)."""
+    if cmd[-3:-1] != ["-m", "unittest"] or cmd[-1].count(".") != 1:
+        return 0
+    with open(os.path.join(ROOT, "python", *cmd[-1].split(".")) + ".py", encoding="utf-8") as f:
+        return len(re.findall(r"^    def test_", f.read(), re.M))
 
 
 def jobs(seconds: int, seed: int, only: set[str], live: str) -> list[tuple[str, list[str], dict]]:
@@ -75,7 +98,17 @@ def jobs(seconds: int, seed: int, only: set[str], live: str) -> list[tuple[str, 
             if name.endswith("CrashDumpTest"):   # (it ends the program on purpose, to see its dump written)
                 continue
             safe = "".join(ch if ch.isalnum() else "_" for ch in name)
-            out.append((f"live_{safe}", cmd, {"YCGRID_EXE": cp.EXE, "CWD": cwd}))
+            env = {"YCGRID_EXE": cp.EXE, "CWD": cwd}
+            parts = -(-module_tests(cmd) // PART)
+            if parts > 2:
+                for k in range(parts):
+                    out.append((f"live_{safe}_part{k}", cmd[:-3] + ["-c", PART_RUN, cmd[-1], str(k), str(parts)], env))
+            else:
+                out.append((f"live_{safe}", cmd, env))
+        # every example's screen, opened and closed as a person closes it with its feeds and charts still running
+        if not keep or any("ui_sweep:examples".startswith(k) for k in keep):
+            out.append(("live_ui_sweep_examples", [cp.PY, "-E", "-s", os.path.join(ROOT, "scripts", "ui_sweep.py"), "examples", "--exe", cp.EXE],
+                        {"CWD": ROOT}))
     return out
 
 
