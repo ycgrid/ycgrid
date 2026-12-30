@@ -888,6 +888,10 @@ Event functions go in the module of the control's sheet (`sheets/<CodeName>.py`)
 - `vectorize=True`: every parameter receives a numpy array of length N and it returns an array of length N; called once per batch of cells.
 - Parameters annotated as `Range` receive a read-only snapshot Range; parameters annotated as `float`, `str` etc. receive scalars.
 - UDFs must not modify the workbook. Inside a UDF `Application.Caller` is the calling cell.
+- What it returns: a value; a list of rows or a numpy array, which spills (a flat list is a row); a DataFrame, which
+  spills with its header. NaN and infinity are `#NUM!`; a function that raises, or returns what no cell can show,
+  gives `#PYTHON!` with the reason in the Error Log. A time with a time zone is shown as this machine's clock shows
+  it; a time zone's column of a DataFrame (here, in a bound table, in a Data View) by that zone's own clock.
 
 **`@stream(name)`**: a stream provider; cells write `=STREAM("NAME", args...)`.
 

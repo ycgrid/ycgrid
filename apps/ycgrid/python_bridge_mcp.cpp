@@ -77,6 +77,7 @@ MV PythonBridge::RunJob(MV params, int timeout_ms, bool auto_dialogs, std::strin
     std::lock_guard<std::mutex> lk(job_mu_);
     jobs_[id] = prom;
   }
+  if (!host_ready_.load()) FailJobs("The Python host stopped before it answered");  // (it stopped between the check and the entry)
   uint64_t cursor;
   {
     std::lock_guard<std::mutex> lk(state_mu_);

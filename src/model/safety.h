@@ -70,6 +70,6 @@ inline uint32_t PinHash(const std::string& pin) {
   return h;
 }
 
-inline constexpr size_t kAuditLimit = 100000;  // oldest entries are dropped beyond this
+inline constexpr size_t kAuditLimit = 100000;  // the oldest entries are dropped beyond this, a sixteenth of it at a time
 
 }  // namespace yc::model

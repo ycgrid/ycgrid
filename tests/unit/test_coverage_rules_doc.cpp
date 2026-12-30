@@ -52,7 +52,10 @@ TEST_CASE("Rules coverage: dynamic date filters around today") {
   using V = std::vector<int>;
   CHECK(shown(1) == V{kToday});
   CHECK(shown(2) == V{kYesterday});
-  CHECK(shown(3) == V{kTomorrow});
+  auto tomorrow = shown(3);  // (on a month's last day the first day of the next month is tomorrow too)
+  CHECK(has(tomorrow, kTomorrow));
+  CHECK_FALSE(has(tomorrow, kToday));
+  CHECK_FALSE(has(tomorrow, kNextWeek));
   auto week = shown(4);  // this week: today, never a week away
   CHECK(has(week, kToday));
   CHECK_FALSE(has(week, kLastWeek));

@@ -37,6 +37,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - What is kept to save work (`RangeCache`, `SharedPivotSource`) is made only after the work it saves was done a few times,
   and is bounded by the cells it holds: a form for each window of `=AVERAGE(B2:B201)` filled 8 GB.
 - A calculation over many formulas goes through `EvaluatePendingTogether`, in manual calculation and for one sheet too.
+- What a stream is added to is bounded in bytes, not only in entries: one Error Log entry took every line a project
+  logged, all day.
 - Try a new command on 300,000 rows with formulas, on a filtered list with every other row hidden, on whole columns, and
   with a value in XFD1048576 (`scripts/scale_sweep.py`).
 
@@ -51,6 +53,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - A `std::thread` member is assigned and joined by one thread only; a thread's id is set before it starts working.
 - A thread that reads its owner is ended before the owner goes: cancel the wait it sits in (`CancelIoEx` on its pipe)
   and join it. Detached, it reads the freed owner when the wait returns (a script still connected as YCGrid closes).
+- The threads that calculate and draw never write into another process's pipe: the other side can stop reading (a
+  hung or paused Python), and the window stands still with it. A writer thread takes it (`WriteFrame` to the host).
 - A click action or an `on_click` handler in Python runs beside live loops: one lock around what both change.
 - `formula::NeedCell` isn't a `std::exception`: code that evaluates outside the calculation loop catches it by name.
 - An evaluation ends by `NeedCell` as a matter of course: what is raised around one (a depth, a flag) is put back by a

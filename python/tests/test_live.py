@@ -857,6 +857,492 @@ class FeedRestartTest(unittest.TestCase):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class PythonStopsReadingTest(unittest.TestCase):
+    """A project's Python that stops reading what YCGrid tells it (hung in a library that keeps the interpreter's lock,
+    stopped on a debugger's breakpoint) never holds the window. What is meant for it waits in memory and a thread of
+    its own writes it: the threads that calculate and draw waited in that write, the window stood still for good, and
+    neither a save nor Reload nor closing got through."""
+
+    MAIN = '''from yc.excel import *
+import os
+
+
+@udf
+def Twice(x):
+    return x * 2
+
+
+def Workbook_Open():
+    Worksheets(1).Range("H1").Value = os.getpid()
+'''
+
+    def setUp(self):
+        import ctypes
+
+        self.tmp = tempfile.mkdtemp(prefix="ycstops_")
+        proj = os.path.join(self.tmp, "proj")
+        py = os.path.join(os.path.dirname(EXE), "runtime", "python", "python.exe")
+        subprocess.run([py, "-E", "-s", "-c", f"import sys;sys.path.insert(0,r'{os.path.join(ROOT, 'python')}');from yc.cli import main;sys.exit(main())",
+                        "init", proj], check=True, capture_output=True)
+        with open(os.path.join(proj, "main.py"), "w", encoding="utf-8") as f:
+            f.write(self.MAIN)
+        book = os.path.join(proj, "Book.ycg")
+        p0 = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=p0.pid)
+            from yc import excel
+
+            excel.ThisWorkbook.SaveAs(book)
+        finally:
+            p0.terminate()
+            p0.wait(10)
+        self.proc = yc.launch(book, hidden=True, exe=EXE, lang="en")
+        self.addCleanup(self.close)
+        self.conn = yc.connect(target=self.proc.pid)
+        from yc import excel
+
+        self.ws = excel.Worksheets(1)
+        self.assertTrue(self.wait(lambda: isinstance(self.ws.Range("H1").Value, (int, float))), "Workbook_Open didn't run")
+        self.ws.Range("A1").Value = 1
+        self.ws.Range("B1:B3000").Formula = "=Twice($A$1*10000+ROW())"   # 3,000 questions to Python for every A1
+        self.assertTrue(self.wait(lambda: self.ws.Range("B3000").Value == 26000))
+        k32 = ctypes.WinDLL("kernel32")
+        k32.OpenProcess.restype = ctypes.c_void_p
+        self.host = k32.OpenProcess(0x0800, False, int(self.ws.Range("H1").Value))   # PROCESS_SUSPEND_RESUME
+        self.assertTrue(self.host)
+        ctypes.WinDLL("ntdll").NtSuspendProcess(ctypes.c_void_p(self.host))             # it reads nothing from here on
+        self.conn.default_timeout = 10
+
+    def close(self):
+        import ctypes
+
+        self.proc.terminate()
+        self.proc.wait(10)
+        if getattr(self, "host", None):
+            ctypes.WinDLL("kernel32").CloseHandle(ctypes.c_void_p(self.host))
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def wait(cond, seconds=60.0):
+        end = time.time() + seconds
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.1)
+        return cond()
+
+    def resume(self):
+        import ctypes
+
+        ctypes.WinDLL("ntdll").NtResumeProcess(ctypes.c_void_p(self.host))
+
+    def controller(self):
+        c = yc.Connection.open_controller(r"\\.\pipe\ycgrid.%d.ctl" % self.proc.pid)
+        c.request("hello", {"role": "controller", "pid": os.getpid()})
+        return c
+
+    def write_on(self, times=8):
+        """The sheet goes on asking: after four of these more waits for Python than the pipe to it holds."""
+        for i in range(times):
+            t0 = time.time()
+            self.ws.Range("A1").Value = i + 2
+            self.assertLess(time.time() - t0, 5, f"write {i + 1} waited for Python")
+        return (times + 1) * 10000
+
+    def test_the_window_works_on_and_python_starts_again(self):
+        from yc import excel, safety
+
+        base = self.write_on()
+        other = self.controller()
+        self.assertTrue(self.wait(lambda: any("not responding" in a for a in safety.alarms()), 20), safety.alarms())   # and says so
+        t0 = time.time()
+        other.request("ui.ping", {}, timeout=10)                                   # the thread that draws
+        self.assertLess(time.time() - t0, 3)
+        other.request("ui.input", {"script": "g:D1|t:typed|k:Enter|w:3", "timeout_ms": 8000}, timeout=20)
+        self.assertEqual(self.ws.Range("D1").Value, "typed")                       # the thread that calculates
+        copy = os.path.join(self.tmp, "copy.ycg")
+        excel.ActiveWorkbook.SaveCopyAs(copy)
+        self.assertTrue(self.wait(lambda: os.path.exists(copy), 15), "the workbook couldn't be saved")
+        t0 = time.time()
+        other.request("ui.command", {"id": "ReloadPython"}, timeout=30)            # the way out: Python started again
+        self.assertLess(time.time() - t0, 20)
+        self.assertTrue(self.wait(lambda: self.ws.Range("B3000").Value == (base + 3000) * 2), self.ws.Range("B3000").Value)
+        self.assertEqual(self.ws.Range("B1").Value, (base + 1) * 2)
+
+    def test_what_waited_is_sent_when_python_reads_again(self):
+        from yc import ui
+
+        base = self.write_on()
+        self.resume()
+        self.assertTrue(self.wait(lambda: self.ws.Range("B3000").Value == (base + 3000) * 2), self.ws.Range("B3000").Value)
+        self.assertEqual([v[0] for v in self.ws.Range("B1:B3000").Value], [(base + r) * 2.0 for r in range(1, 3001)])
+        self.assertEqual([e["title"] for e in ui.errors() if e.get("error")], [])
+
+    def test_more_than_may_wait_is_dropped_and_the_functions_are_asked_again(self):
+        from yc import ui
+
+        other = self.controller()
+        note = "pass  # " + "x" * (1 << 20)
+        for _ in range(300):                       # 300 MB for the host's console: more than is kept for it
+            other.request("host.eval", {"code": note, "shown": False}, timeout=20)
+        base = self.write_on(12)                   # the last of these calls find no room
+        self.resume()
+        self.assertTrue(self.wait(lambda: any("were dropped" in e["title"] for e in ui.errors()), 120), "nothing was dropped")
+        self.assertTrue(self.wait(lambda: self.ws.Range("B3000").Value == (base + 3000) * 2, 120), self.ws.Range("B3000").Value)
+        self.assertEqual([v[0] for v in self.ws.Range("B1:B3000").Value], [(base + r) * 2.0 for r in range(1, 3001)])
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class WaitingForPythonTest(unittest.TestCase):
+    """A script that waits for Python (a macro it ran, code it sent) is told when Python stops: it waited out its own
+    time limit, and YCGrid closed meanwhile freed what the thread that served it still used."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="ycwaits_")
+        proj = os.path.join(self.tmp, "proj")
+        py = os.path.join(os.path.dirname(EXE), "runtime", "python", "python.exe")
+        subprocess.run([py, "-E", "-s", "-c", f"import sys;sys.path.insert(0,r'{os.path.join(ROOT, 'python')}');from yc.cli import main;sys.exit(main())",
+                        "init", proj], check=True, capture_output=True)
+        self.book = os.path.join(proj, "Book.ycg")
+        p0 = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=p0.pid)
+            from yc import excel
+
+            excel.ThisWorkbook.SaveAs(self.book)
+        finally:
+            p0.terminate()
+            p0.wait(10)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def open(self):
+        proc = yc.launch(self.book, hidden=True, exe=EXE, lang="en")
+        self.addCleanup(lambda: (proc.terminate(), proc.wait(10)))
+        conn = yc.connect(target=proc.pid)
+        end = time.time() + 60
+        while time.time() < end and not conn.request("python.status", {}).get("ready"):
+            time.sleep(0.1)
+        return proc, conn
+
+    @staticmethod
+    def controller(proc):
+        c = yc.Connection.open_controller(r"\\.\pipe\ycgrid.%d.ctl" % proc.pid)
+        c.request("hello", {"role": "controller", "pid": os.getpid()})
+        return c
+
+    def waiting(self, proc):
+        """A script's request for code that takes a minute, on a thread: (the thread, what it got)."""
+        import threading
+
+        got = {}
+
+        def ask():
+            t0 = time.time()
+            try:
+                got["answer"] = self.controller(proc).request("host.job", {"kind": "exec", "code": "import time\ntime.sleep(60)", "timeout_ms": 120000}, timeout=150)
+            except Exception as e:  # noqa: BLE001
+                got["error"] = e
+            got["after"] = time.time() - t0
+
+        th = threading.Thread(target=ask, daemon=True)
+        th.start()
+        time.sleep(1.5)   # the code runs
+        return th, got
+
+    def test_the_script_is_told_when_python_starts_again(self):
+        proc, conn = self.open()
+        th, got = self.waiting(proc)
+        conn.request("ui.command", {"id": "ReloadPython"}, timeout=30)
+        th.join(20)
+        self.assertFalse(th.is_alive(), "the script still waits for the Python that was stopped")
+        self.assertIn("stopped", (got.get("answer") or {}).get("error", ""), got)
+
+    def test_ycgrid_closes_as_soon_with_a_script_waiting(self):
+        from yc import YcConnectionError, excel
+
+        def close(with_script):
+            proc, conn = self.open()
+            closer = self.controller(proc)
+            th = self.waiting(proc)[0] if with_script else None
+            excel.ActiveWorkbook.Saved = True
+            t0 = time.time()
+            try:
+                closer.request("ui.command", {"id": "FileClose"}, timeout=30)
+            except YcConnectionError:
+                pass
+            code = proc.wait(60)
+            took = time.time() - t0
+            if th:
+                th.join(20)
+                self.assertFalse(th.is_alive())
+            return code, took
+
+        code, alone = close(False)
+        self.assertEqual(code, 0)
+        code, took = close(True)
+        self.assertEqual(code, 0)
+        # (Python busy with the script's code is given three seconds to end; the thread that waited for it got five more)
+        self.assertLess(took, alone + 6.0, f"{took:.1f} s against {alone:.1f} s alone")
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class LogEveryTickTest(unittest.TestCase):
+    """A project that logs every tick writes to stderr, as Python's logging does, for as long as YCGrid runs. The Error
+    Log keeps a bounded part of it (the file has all): pieces less than 0.3 s apart are one error, so one entry took
+    every line and grew all day, and the window copied and drew all of it in every frame."""
+
+    MAIN = '''from yc.excel import *
+import sys, threading, time
+
+
+def Workbook_Open():
+    def run():
+        for i in range(20000):                      # 1.5 MB at 2,000 lines a second
+            sys.stderr.write("INFO:feed:tick %06d: 2330 at 601.5, 2317 at 105.0, position 12000\\n" % i)
+            if i % 20 == 19:
+                time.sleep(0.01)
+        sys.stderr.write("INFO:feed:done\\n")
+
+    threading.Thread(target=run, daemon=True).start()
+'''
+
+    def test_a_stream_of_lines_stays_bounded(self):
+        from yc import ui
+
+        tmp = tempfile.mkdtemp(prefix="yclogs_")
+        proj = os.path.join(tmp, "proj")
+        py = os.path.join(os.path.dirname(EXE), "runtime", "python", "python.exe")
+        subprocess.run([py, "-E", "-s", "-c", f"import sys;sys.path.insert(0,r'{os.path.join(ROOT, 'python')}');from yc.cli import main;sys.exit(main())",
+                        "init", proj], check=True, capture_output=True)
+        with open(os.path.join(proj, "main.py"), "w", encoding="utf-8") as f:
+            f.write(self.MAIN)
+        book = os.path.join(proj, "Book.ycg")
+        p0 = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=p0.pid)
+            from yc import excel
+
+            excel.ThisWorkbook.SaveAs(book)
+        finally:
+            p0.terminate()
+            p0.wait(10)
+        proc = yc.launch(book, hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=proc.pid)
+            end = time.time() + 90
+            errs = []
+            while time.time() < end:
+                errs = ui.errors()
+                if any("feed:done" in e["title"] + e["text"] for e in errs):
+                    break
+                time.sleep(0.5)
+            self.assertTrue(any("feed:done" in e["title"] + e["text"] for e in errs), "the stream didn't end")
+            self.assertLessEqual(max(len(e["text"]) for e in errs), 17000)               # an entry
+            self.assertLessEqual(sum(len(e["text"]) for e in errs), 1100000)             # all of them
+            self.assertIn("tick 019999", "".join(e["title"] + e["text"] for e in errs))  # the latest are there
+        finally:
+            proc.terminate()
+            proc.wait(10)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _has_pandas() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("pandas") is not None
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+@unittest.skipUnless(_has_pandas(), "numpy / pandas not installed")
+class FunctionResultTest(unittest.TestCase):
+    """What a Python function returns answers its cell, whatever it is. A result that couldn't be converted or sent (a
+    pandas Timestamp with a time zone, a text with half a surrogate pair) left the cell waiting for good, for a
+    function that had returned; a numpy time with nanoseconds arrived as 1.8E+18; a DataFrame as its printed text."""
+
+    MAIN = '''from yc.excel import *
+import datetime as dt
+
+
+@udf
+def Back(what):
+    import numpy as np
+    import pandas as pd
+
+    zone = dt.timezone(dt.timedelta(hours=-5))
+    return {
+        "zone": lambda: pd.Timestamp("2026-12-30 09:30", tz=zone),
+        "zones": lambda: [[pd.Timestamp("2026-12-30 09:30", tz=zone), 1.5]],
+        "nanos": lambda: np.datetime64("2026-12-30T09:30:00.123456789"),
+        "nano_list": lambda: np.array(["2026-12-30T09:30:00.000000001", "2026-12-31T09:30:00"], dtype="datetime64[ns]"),
+        "frame": lambda: pd.DataFrame({"Sym": ["2330", "2317"], "Px": [601.5, 105.0]}),
+        "frame_zone": lambda: pd.DataFrame({"T": pd.to_datetime(["2026-12-30 09:30"]).tz_localize("America/New_York"), "Px": [1.5]}),
+        "half": lambda: "a\\ud800b",
+        "after": lambda: 7,
+    }[what]()
+'''
+
+    def test_every_result_answers_its_cell(self):
+        import datetime as dt
+
+        from yc import excel
+        from yc.types import datetime_to_serial as serial
+
+        tmp = tempfile.mkdtemp(prefix="ycback_")
+        proj = os.path.join(tmp, "proj")
+        py = os.path.join(os.path.dirname(EXE), "runtime", "python", "python.exe")
+        subprocess.run([py, "-E", "-s", "-c", f"import sys;sys.path.insert(0,r'{os.path.join(ROOT, 'python')}');from yc.cli import main;sys.exit(main())",
+                        "init", proj], check=True, capture_output=True)
+        with open(os.path.join(proj, "main.py"), "w", encoding="utf-8") as f:
+            f.write(self.MAIN)
+        book = os.path.join(proj, "Book.ycg")
+        p0 = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=p0.pid)
+            excel.ThisWorkbook.SaveAs(book)
+        finally:
+            p0.terminate()
+            p0.wait(10)
+        proc = yc.launch(book, hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=proc.pid)
+            ws = excel.Worksheets(1)
+            cells = {"zone": "A1", "zones": "A3", "nanos": "A5", "nano_list": "A7", "frame": "A9", "half": "A13", "after": "A15", "frame_zone": "A17"}
+            for what, at in cells.items():
+                ws.Range(at).Formula = f'=Back("{what}")'
+            end = time.time() + 60
+            while time.time() < end and any(ws.Range(at).Text == "#GETTING_DATA" for at in cells.values()):
+                time.sleep(0.2)
+            shown = {what: ws.Range(at).Text for what, at in cells.items()}
+            self.assertNotIn("#GETTING_DATA", shown.values(), shown)
+            there = dt.datetime(2026, 12, 30, 9, 30, tzinfo=dt.timezone(dt.timedelta(hours=-5)))
+            here = serial(there.astimezone().replace(tzinfo=None))                       # as this machine's clock shows it
+            self.assertAlmostEqual(ws.Range("A1").Value, here, places=9)
+            self.assertAlmostEqual(ws.Range("A3").Value, here, places=9)
+            self.assertEqual(ws.Range("B3").Value, 1.5)
+            self.assertAlmostEqual(ws.Range("A5").Value, serial(dt.datetime(2026, 12, 30, 9, 30, 0, 123456)), places=9)
+            self.assertAlmostEqual(ws.Range("A7").Value, serial(dt.datetime(2026, 12, 30, 9, 30)), places=9)
+            self.assertAlmostEqual(ws.Range("B7").Value, serial(dt.datetime(2026, 12, 31, 9, 30)), places=9)
+            self.assertEqual(ws.Range("A9:B11").Value, [["Sym", "Px"], ["2330", 601.5], ["2317", 105.0]])
+            self.assertEqual(shown["half"], "#PYTHON!")
+            self.assertEqual(ws.Range("A17:B17").Value, [["T", "Px"]])
+            self.assertAlmostEqual(ws.Range("A18").Value, serial(dt.datetime(2026, 12, 30, 9, 30)), places=9)   # a column: its zone's own clock
+            self.assertEqual(ws.Range("A15").Value, 7)
+        finally:
+            proc.terminate()
+            proc.wait(10)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class DownloadsTest(unittest.TestCase):
+    """The downloads of =WEBSERVICE wait in one list for four threads. Every cell had a thread of its own that waited
+    its turn: a formula filled down 20,000 rows was 20,000 threads and 2.8 GB."""
+
+    @staticmethod
+    def threads_of(pid: int) -> int:
+        import ctypes
+        import ctypes.wintypes as w
+
+        class Entry(ctypes.Structure):
+            _fields_ = [("dwSize", w.DWORD), ("cntUsage", w.DWORD), ("th32ThreadID", w.DWORD), ("th32OwnerProcessID", w.DWORD),
+                        ("tpBasePri", w.LONG), ("tpDeltaPri", w.LONG), ("dwFlags", w.DWORD)]
+
+        k32 = ctypes.WinDLL("kernel32")
+        k32.CreateToolhelp32Snapshot.restype = w.HANDLE
+        snap = w.HANDLE(k32.CreateToolhelp32Snapshot(0x4, 0))   # TH32CS_SNAPTHREAD
+        e = Entry()
+        e.dwSize = ctypes.sizeof(Entry)
+        n, more = 0, k32.Thread32First(snap, ctypes.byref(e))
+        while more:
+            n += e.th32OwnerProcessID == pid
+            more = k32.Thread32Next(snap, ctypes.byref(e))
+        k32.CloseHandle(snap)
+        return n
+
+    def test_a_web_formula_filled_down_keeps_to_a_few_threads(self):
+        import http.server
+        import threading
+
+        from yc import excel
+
+        class Slow(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                time.sleep(0.02)
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)   # this machine only: nothing leaves it
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        proc = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=proc.pid)
+            ws = excel.Worksheets(1)
+            ws.Range("A1").Formula = f'=WEBSERVICE("http://127.0.0.1:{server.server_address[1]}/first")'
+            end = time.time() + 30
+            while time.time() < end and ws.Range("A1").Value != "ok":
+                time.sleep(0.1)
+            self.assertEqual(ws.Range("A1").Value, "ok")
+            before = self.threads_of(proc.pid)
+            ws.Range("B1:B1500").Formula = f'=WEBSERVICE("http://127.0.0.1:{server.server_address[1]}/q?"&ROW())'
+            most = 0
+            end = time.time() + 90
+            while time.time() < end and ws.Range("B1500").Value != "ok":
+                most = max(most, self.threads_of(proc.pid))
+                time.sleep(0.05)
+            self.assertLess(most - before, 100, f"{most} threads while the downloads waited, {before} before")
+            self.assertEqual({r[0] for r in ws.Range("B1:B1500").Value}, {"ok"})
+        finally:
+            proc.terminate()
+            proc.wait(10)
+            server.shutdown()
+            server.server_close()
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class ConnectAtOnceTest(unittest.TestCase):
+    """Scripts that connect at the same instant all get through. The pipe is busy for a moment while YCGrid takes one
+    of them: the others got "Invalid argument" at once (two of three, with sixteen at a time)."""
+
+    def test_sixteen_scripts_connect_at_the_same_instant(self):
+        import threading
+
+        proc = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            pipe = r"\\.\pipe\ycgrid.%d.ctl" % proc.pid
+            failed, opened = [], []
+            for _ in range(5):
+                go = threading.Event()
+
+                def one():
+                    go.wait()
+                    try:
+                        c = yc.Connection.open_controller(pipe)
+                        c.request("hello", {"role": "controller", "pid": os.getpid()})
+                        opened.append(c)
+                    except OSError as e:
+                        failed.append(repr(e))
+
+                threads = [threading.Thread(target=one) for _ in range(16)]
+                for t in threads:
+                    t.start()
+                go.set()
+                for t in threads:
+                    t.join(30)
+                for c in opened:
+                    c.close()
+                del opened[:]
+            self.assertEqual(failed, [])
+        finally:
+            proc.terminate()
+            proc.wait(10)
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
     ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with

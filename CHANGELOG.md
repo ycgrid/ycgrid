@@ -7,6 +7,51 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Fixed
+- YCGrid stays usable when its project's Python stops reading what YCGrid tells it: hung in a library that keeps
+  Python's lock, busy in one long call, stopped on a debugger's breakpoint. The threads that calculate and draw wrote
+  straight into the pipe to Python. Once more waited for Python than the pipe holds (a megabyte: 12,000 function
+  calls, a few seconds of a quote board whose formulas call Python functions while another script feeds it), the
+  calculation waited for Python, the window stood still a second later, and no save, Reload or Close got through:
+  only ending YCGrid did, with what wasn't saved. What YCGrid tells Python now waits in memory and a thread of its
+  own writes it. The sheet goes on, the work can be saved, the banner says that Python isn't responding, and Reload
+  starts it again. A Python that reads again gets what waited; past 256 MB the newest messages are dropped, and the
+  cells that wait for its functions ask again.
+- A script that waits for Python (a macro it ran, code it sent) is told at once when Python stops or starts again,
+  instead of waiting for its own time limit. YCGrid closed meanwhile waited five seconds for that script's thread
+  and then freed what the thread still used: a time limit that ended in that moment wrote into freed memory. So it
+  was for the thread that asks Python for the names the Immediate window completes, and the one that starts the
+  debugger. Every thread that works with the window's objects is now out of them before they go, and closing with
+  a script waiting takes three seconds, not eight. One that still can't be ended in five seconds (a request at work
+  that long) ends with the program, which has saved everything by then, instead of going on with freed memory.
+- The Error Log keeps a bounded part of what a project logs. Python's `logging` writes to stderr, and lines less
+  than 0.3 s apart count as one error: a project that logs every tick wrote into one entry for as long as YCGrid
+  ran, 50 MB an hour at 200 lines a second, copied and laid out again in every frame while the Error Log was open
+  and sent whole by `yc.ui.errors()`. An entry now takes 16 KB and the log a megabyte, the oldest entries going
+  first; the daily log file still has every line.
+- A Python function's cell no longer waits for good for a result that couldn't be shown. A pandas `Timestamp` with a
+  time zone (the last tick's time, `df.index[-1]`) raised inside its conversion and a text with half a surrogate
+  pair couldn't be sent: the cell stayed on `#GETTING_DATA` with the function long returned. Such a time now arrives
+  as this machine's clock shows it, as a `datetime` with a zone does, and what can't be shown or sent gives
+  `#PYTHON!` with the reason in the Error Log.
+- A numpy time with nanoseconds that a Python function returns (a value of a pandas time column) shows its time. It
+  arrived as its count of nanoseconds, 1.8E+18.
+- A DataFrame a `@udf` function returns spills with its header, as `=PY` shows one. It arrived as its printed text,
+  in one cell.
+- A bound table shows a time zone's column by that zone's own clock, as the Data View does (`yc.data.bind`, `update`,
+  `sync`). It showed UTC: 09:30 in Taipei as 01:30. A DataFrame that `=PY` or a function returns does the same.
+- `Range.Value` takes a `Fraction` as its number (its text, 1/3, was read as a date) and pandas' `NA` as nothing.
+- A `=WEBSERVICE` formula filled down a long list no longer takes a thread, and its memory, for every cell that
+  waits its turn: 20,000 rows were 20,000 threads and 2.8 GB while four downloads at a time worked through them.
+  The downloads wait in one list now, the pictures of `=IMAGE` with them; and YCGrid closed while a slow picture
+  still loads no longer leaves a thread with the freed picture cache.
+- Scripts that connect to one YCGrid at the same instant all get through (`Workbooks("Other.ycg")` from a host and
+  its feed at once, extra connections a script opens): the pipe is busy for a moment while YCGrid takes one of them,
+  and the others failed with "Invalid argument" instead of trying again.
+- A change log that holds its 100,000 entries takes a new one as fast as an empty one. Each new entry moved the
+  whole log down, 1.4 ms of the calculation's time: a script that logged 20,000 orders at once held every cell for
+  half a minute.
+
 ## 0.18.5 (2026-12-30)
 
 A screen that follows a feed all day stays right and keeps its memory. Memory no longer grows with every tick where

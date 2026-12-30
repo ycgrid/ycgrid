@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// net.cpp - downloads for WEBSERVICE and IMAGE (WinHTTP, in background threads; at most 4 at a time)
+// net.cpp - downloads for WEBSERVICE and IMAGE (WinHTTP, on at most 4 background threads)
 #include "net.h"
 
 #include "app_state.h"
@@ -8,11 +8,13 @@
 #include <windows.h>
 #include <winhttp.h>
 
-#include <condition_variable>
+#include <deque>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <system_error>
 #include <thread>
 
 namespace yc::app {
@@ -26,24 +28,40 @@ std::wstring Widen(const std::string& s) {
   return w;
 }
 
-// at most 4 downloads at a time
-std::mutex g_slots_mu;
-std::condition_variable g_slots_cv;
-int g_slots = 4;
-struct Slot {
-  Slot() {
-    std::unique_lock<std::mutex> lk(g_slots_mu);
-    g_slots_cv.wait(lk, [] { return g_slots > 0; });
-    --g_slots;
-  }
-  ~Slot() {
-    {
-      std::lock_guard<std::mutex> lk(g_slots_mu);
-      ++g_slots;
-    }
-    g_slots_cv.notify_one();
-  }
+// The downloads wait in one list, and at most four threads take from it. A thread for every download, each waiting for
+// its turn, was 20,000 threads and 2.8 GB for a WEBSERVICE formula filled down 20,000 rows.
+struct Downloads {
+  std::mutex mu;
+  std::deque<std::function<void()>> waiting;
+  int threads = 0;
 };
+
+void Download(std::function<void()> job) {
+  static Downloads* const all = new Downloads;  // never freed: its threads may outlive everything else
+  std::lock_guard<std::mutex> lk(all->mu);
+  all->waiting.push_back(std::move(job));
+  if (all->threads >= 4) return;
+  ++all->threads;
+  try {
+    std::thread([] {
+      for (;;) {
+        std::function<void()> next;
+        {
+          std::lock_guard<std::mutex> lk2(all->mu);
+          if (all->waiting.empty()) {
+            --all->threads;
+            return;
+          }
+          next = std::move(all->waiting.front());
+          all->waiting.pop_front();
+        }
+        next();
+      }
+    }).detach();
+  } catch (const std::system_error&) {
+    --all->threads;  // no thread to be had now: the next download asks for one again
+  }
+}
 
 }  // namespace
 
@@ -125,16 +143,18 @@ void NetFetcher::Shutdown() {
 }
 
 void NetFetcher::Fetch(const std::string& key, const std::string& url) {
-  std::shared_ptr<State> st = state_;
-  std::thread([st, key, url] {
-    Slot slot;
+  Download([st = state_, key, url] {
+    {
+      std::lock_guard<std::mutex> lk(st->mu);
+      if (!st->eng) return;  // YCGrid is closing: nobody waits for what is still in the list
+    }
     std::string body, err;
     core::Value v;
     if (HttpGet(url, &body, &err, 4 << 20)) v = core::Value::String(body);
     else v = core::Value::Error(core::Err::Value);
     std::lock_guard<std::mutex> lk(st->mu);
     if (st->eng) st->eng->Post([key, v](engine::Document& d) { d.SetUdfResult(key, v); });
-  }).detach();
+  });
 }
 
 // ---- IMAGE ----
@@ -155,7 +175,7 @@ ImageCache::~ImageCache() {
 ImTextureID ImageCache::Get(const std::string& url, ImVec2* size) {
   std::shared_ptr<Entry> e;
   {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<std::mutex> lk(*mu_);
     static uint32_t epoch = TextureEpoch();
     if (TexturesLost(&epoch)) {  // the pictures are fetched again: their bytes weren't kept
       for (auto& [u, x] : items_) {
@@ -169,9 +189,8 @@ ImTextureID ImageCache::Get(const std::string& url, ImVec2* size) {
       slot = std::make_shared<Entry>();
       std::shared_ptr<Entry> job = slot;
       HWND hwnd = hwnd_;
-      std::mutex* mu = &mu_;
-      std::thread([job, url, hwnd, mu] {
-        Slot s;
+      // (the lock goes with the download: the cache may be gone, YCGrid closing, before a slow server has answered)
+      Download([job, url, hwnd, mu = mu_] {
         std::string body, err;
         const bool ok = HttpGet(url, &body, &err, 32 << 20);
         {
@@ -181,7 +200,7 @@ ImTextureID ImageCache::Get(const std::string& url, ImVec2* size) {
           job->done = true;
         }
         if (hwnd) ::PostMessageW(hwnd, WM_NULL, 0, 0);  // wake the UI to draw it
-      }).detach();
+      });
     }
     e = slot;
     if (!e->done || e->failed) return ImTextureID{};

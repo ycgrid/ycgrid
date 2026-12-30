@@ -173,6 +173,11 @@ def _py_cells(v):
     if mod.startswith("pandas"):
         if hasattr(v, "columns"):  # DataFrame
             df = v if type(v.index).__name__ == "RangeIndex" else v.reset_index()  # row labels become a column
+            zoned = [i for i, t in enumerate(df.dtypes) if getattr(t, "tz", None) is not None]
+            if zoned:  # a time zone's column: the wall-clock time of its own zone, as a bound table and a Data View show it
+                df = df.copy()
+                for i in zoned:
+                    df.isetitem(i, df.iloc[:, i].dt.tz_localize(None))
             return [[str(c) for c in df.columns]] + df.astype(object).where(df.notna(), None).values.tolist()
         if hasattr(v, "to_frame"):  # Series
             return [[x] for x in v.astype(object).where(v.notna(), None).tolist()]
@@ -994,19 +999,34 @@ def _on_udf_call(p: dict) -> None:
         result = XlError(11)  # #PYTHON!
     finally:
         excel._Application._caller.range = None
-    if hasattr(result, "tolist") and hasattr(result, "ndim"):
-        result = result.tolist()
+    try:
+        _conn_obj.notify("udf.result", _udf_answer(key, result))
+    except Exception as e:  # noqa: BLE001
+        # What it returned can't be shown in a cell, or can't be sent (a text with half a surrogate pair): the cell gets
+        # the error. Without an answer it waited for good, for a function that had returned.
+        _report(f"UDF {name}", e)
+        _conn_obj.notify("udf.result", {"key": key, "value": XlError(11)})
+
+
+def _udf_answer(key: str, result) -> dict:
+    """udf.result for what a function returned. An array spills: numpy's, lists of rows (a flat one is a row, as in
+    Excel), a DataFrame with its header as =PY shows it."""
+    from . import excel
+
+    if type(result).__module__.startswith("pandas") and hasattr(result, "columns"):
+        result = _py_cells(result)
+    elif hasattr(result, "tolist") and hasattr(result, "ndim"):
+        result = excel._numpy_time(result).tolist()
     if isinstance(result, (list, tuple)):
         rows = [list(r) for r in result] if result and isinstance(result[0], (list, tuple)) else [list(result)]
         if len(rows) == 1 and len(rows[0]) == 1:
             result = rows[0][0]
         elif rows and rows[0]:  # an array: the formula spills it
             width = max(len(r) for r in rows)
-            _conn_obj.notify("udf.result", {"key": key, "array": [[excel._to_wire(v) for v in r] + [None] * (width - len(r)) for r in rows]})
-            return
+            return {"key": key, "array": [[excel._to_wire(v) for v in r] + [None] * (width - len(r)) for r in rows]}
         else:
             result = None
-    _conn_obj.notify("udf.result", {"key": key, "value": excel._to_wire(result)})
+    return {"key": key, "value": excel._to_wire(result)}
 
 
 class _Topic:
