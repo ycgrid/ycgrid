@@ -41,6 +41,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - A bound table shows a time zone's column by that zone's own clock, as the Data View does (`yc.data.bind`, `update`,
   `sync`). It showed UTC: 09:30 in Taipei as 01:30. A DataFrame that `=PY` or a function returns does the same.
 - `Range.Value` takes a `Fraction` as its number (its text, 1/3, was read as a date) and pandas' `NA` as nothing.
+- A `=WEBSERVICE` formula filled down a long list no longer takes a thread, and its memory, for every cell that
+  waits its turn: 20,000 rows were 20,000 threads and 2.8 GB while four downloads at a time worked through them.
+  The downloads wait in one list now, the pictures of `=IMAGE` with them; and YCGrid closed while a slow picture
+  still loads no longer leaves a thread with the freed picture cache.
 - A change log that holds its 100,000 entries takes a new one as fast as an empty one. Each new entry moved the
   whole log down, 1.4 ms of the calculation's time: a script that logged 20,000 orders at once held every cell for
   half a minute.

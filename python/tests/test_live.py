@@ -1233,6 +1233,60 @@ def Back(what):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class DownloadsTest(unittest.TestCase):
+    """The downloads of =WEBSERVICE wait in one list for four threads. Every cell had a thread of its own that waited
+    its turn: a formula filled down 20,000 rows was 20,000 threads and 2.8 GB."""
+
+    def test_a_web_formula_filled_down_keeps_to_a_few_threads(self):
+        import http.server
+        import threading
+
+        try:
+            import psutil
+        except ImportError:
+            self.skipTest("psutil not installed")
+        from yc import excel
+
+        class Slow(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                time.sleep(0.02)
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)   # this machine only: nothing leaves it
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        proc = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=proc.pid)
+            ws = excel.Worksheets(1)
+            ws.Range("A1").Formula = f'=WEBSERVICE("http://127.0.0.1:{server.server_address[1]}/first")'
+            end = time.time() + 30
+            while time.time() < end and ws.Range("A1").Value != "ok":
+                time.sleep(0.1)
+            self.assertEqual(ws.Range("A1").Value, "ok")
+            me = psutil.Process(proc.pid)
+            before = me.num_threads()
+            ws.Range("B1:B1500").Formula = f'=WEBSERVICE("http://127.0.0.1:{server.server_address[1]}/q?"&ROW())'
+            most = 0
+            end = time.time() + 90
+            while time.time() < end and ws.Range("B1500").Value != "ok":
+                most = max(most, me.num_threads())
+                time.sleep(0.05)
+            self.assertLess(most - before, 100, f"{most} threads while the downloads waited, {before} before")
+            self.assertEqual({r[0] for r in ws.Range("B1:B1500").Value}, {"ok"})
+        finally:
+            proc.terminate()
+            proc.wait(10)
+            server.shutdown()
+            server.server_close()
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
     ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with
