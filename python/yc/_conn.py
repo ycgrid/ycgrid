@@ -80,7 +80,20 @@ class Connection:
 
     @classmethod
     def open_controller(cls, pipe: str) -> "Connection":
-        f = open(pipe, "r+b", buffering=0)
+        """A script's connection to a YCGrid. The pipe is busy for a moment while that YCGrid takes another connection
+        (two scripts connecting at the same instant, a host and its feed reaching for another window's workbook): tried
+        again for two seconds. It failed at once with "Invalid argument"."""
+        deadline = time.monotonic() + 2.0
+        while True:
+            try:
+                f = open(pipe, "r+b", buffering=0)
+                break
+            except FileNotFoundError:
+                raise  # no YCGrid there
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.005)
         return cls(f, f, duplex=True)
 
     # ---- Frames ----

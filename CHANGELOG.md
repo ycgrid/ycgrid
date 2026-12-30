@@ -45,6 +45,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   waits its turn: 20,000 rows were 20,000 threads and 2.8 GB while four downloads at a time worked through them.
   The downloads wait in one list now, the pictures of `=IMAGE` with them; and YCGrid closed while a slow picture
   still loads no longer leaves a thread with the freed picture cache.
+- Scripts that connect to one YCGrid at the same instant all get through (`Workbooks("Other.ycg")` from a host and
+  its feed at once, extra connections a script opens): the pipe is busy for a moment while YCGrid takes one of them,
+  and the others failed with "Invalid argument" instead of trying again.
 - A change log that holds its 100,000 entries takes a new one as fast as an empty one. Each new entry moved the
   whole log down, 1.4 ms of the calculation's time: a script that logged 20,000 orders at once held every cell for
   half a minute.

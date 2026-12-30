@@ -1287,6 +1287,45 @@ class DownloadsTest(unittest.TestCase):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class ConnectAtOnceTest(unittest.TestCase):
+    """Scripts that connect at the same instant all get through. The pipe is busy for a moment while YCGrid takes one
+    of them: the others got "Invalid argument" at once (two of three, with sixteen at a time)."""
+
+    def test_sixteen_scripts_connect_at_the_same_instant(self):
+        import threading
+
+        proc = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            pipe = r"\\.\pipe\ycgrid.%d.ctl" % proc.pid
+            failed, opened = [], []
+            for _ in range(5):
+                go = threading.Event()
+
+                def one():
+                    go.wait()
+                    try:
+                        c = yc.Connection.open_controller(pipe)
+                        c.request("hello", {"role": "controller", "pid": os.getpid()})
+                        opened.append(c)
+                    except OSError as e:
+                        failed.append(repr(e))
+
+                threads = [threading.Thread(target=one) for _ in range(16)]
+                for t in threads:
+                    t.start()
+                go.set()
+                for t in threads:
+                    t.join(30)
+                for c in opened:
+                    c.close()
+                del opened[:]
+            self.assertEqual(failed, [])
+        finally:
+            proc.terminate()
+            proc.wait(10)
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
     ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with
