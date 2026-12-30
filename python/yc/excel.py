@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as _dt
 import decimal as _decimal
 import math as _math
+import numbers as _numbers
 import os as _os
 import re as _re
 import struct as _struct
@@ -279,6 +280,10 @@ def _to_wire(v: Any) -> Any:
         return v.Value
     if hasattr(v, "item") and not hasattr(v, "__len__"):
         return _numpy_time(v).item()  # numpy scalars
+    if isinstance(v, _numbers.Real):  # a Fraction: its text, "1/3", was read as a date
+        return _to_wire(float(v))
+    if type(v).__name__ == "NAType":  # pandas' NA: nothing, as None is
+        return None
     return str(v)
 
 

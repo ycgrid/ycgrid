@@ -25,6 +25,7 @@ import time
 from typing import Any, Iterable, Optional
 
 from ._conn import YcError, current as _conn
+from .types import local_clock
 
 __all__ = ["bind", "table", "tables", "read", "read_range", "write_frame", "BoundTable", "number_format", "encode_frame", "decode_frame"]
 
@@ -95,6 +96,10 @@ def _to_list_or_array(col):
     if mod == "pandas":
         if str(col.dtype) == "category":
             col = col.astype(object)
+        if getattr(col.dtype, "tz", None) is not None:
+            # a time zone's column: the wall-clock time of its own zone, as a Data View shows it (to_numpy gives UTC:
+            # 09:30 in Taipei reached a bound table as 01:30)
+            col = col.dt.tz_localize(None) if hasattr(col, "dt") else col.tz_localize(None)
         if np is not None:
             if str(col.dtype).startswith("datetime64"):
                 return col.to_numpy(dtype="datetime64[ns]")
@@ -140,7 +145,7 @@ def date_offset(refresh=False) -> float:
 def _excel_serial(v) -> float:
     if isinstance(v, _dt.datetime):
         if v.tzinfo is not None:
-            v = v.astimezone().replace(tzinfo=None)
+            v = local_clock(v)
         d = v - _EPOCH
     else:
         d = _dt.datetime(v.year, v.month, v.day) - _EPOCH

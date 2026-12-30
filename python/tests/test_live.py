@@ -1145,6 +1145,93 @@ def Workbook_Open():
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _has_pandas() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("pandas") is not None
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+@unittest.skipUnless(_has_pandas(), "numpy / pandas not installed")
+class FunctionResultTest(unittest.TestCase):
+    """What a Python function returns answers its cell, whatever it is. A result that couldn't be converted or sent (a
+    pandas Timestamp with a time zone, a text with half a surrogate pair) left the cell waiting for good, for a
+    function that had returned; a numpy time with nanoseconds arrived as 1.8E+18; a DataFrame as its printed text."""
+
+    MAIN = '''from yc.excel import *
+import datetime as dt
+
+
+@udf
+def Back(what):
+    import numpy as np
+    import pandas as pd
+
+    zone = dt.timezone(dt.timedelta(hours=-5))
+    return {
+        "zone": lambda: pd.Timestamp("2026-12-30 09:30", tz=zone),
+        "zones": lambda: [[pd.Timestamp("2026-12-30 09:30", tz=zone), 1.5]],
+        "nanos": lambda: np.datetime64("2026-12-30T09:30:00.123456789"),
+        "nano_list": lambda: np.array(["2026-12-30T09:30:00.000000001", "2026-12-31T09:30:00"], dtype="datetime64[ns]"),
+        "frame": lambda: pd.DataFrame({"Sym": ["2330", "2317"], "Px": [601.5, 105.0]}),
+        "frame_zone": lambda: pd.DataFrame({"T": pd.to_datetime(["2026-12-30 09:30"]).tz_localize("America/New_York"), "Px": [1.5]}),
+        "half": lambda: "a\\ud800b",
+        "after": lambda: 7,
+    }[what]()
+'''
+
+    def test_every_result_answers_its_cell(self):
+        import datetime as dt
+
+        from yc import excel
+        from yc.types import datetime_to_serial as serial
+
+        tmp = tempfile.mkdtemp(prefix="ycback_")
+        proj = os.path.join(tmp, "proj")
+        py = os.path.join(os.path.dirname(EXE), "runtime", "python", "python.exe")
+        subprocess.run([py, "-E", "-s", "-c", f"import sys;sys.path.insert(0,r'{os.path.join(ROOT, 'python')}');from yc.cli import main;sys.exit(main())",
+                        "init", proj], check=True, capture_output=True)
+        with open(os.path.join(proj, "main.py"), "w", encoding="utf-8") as f:
+            f.write(self.MAIN)
+        book = os.path.join(proj, "Book.ycg")
+        p0 = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=p0.pid)
+            excel.ThisWorkbook.SaveAs(book)
+        finally:
+            p0.terminate()
+            p0.wait(10)
+        proc = yc.launch(book, hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=proc.pid)
+            ws = excel.Worksheets(1)
+            cells = {"zone": "A1", "zones": "A3", "nanos": "A5", "nano_list": "A7", "frame": "A9", "half": "A13", "after": "A15", "frame_zone": "A17"}
+            for what, at in cells.items():
+                ws.Range(at).Formula = f'=Back("{what}")'
+            end = time.time() + 60
+            while time.time() < end and any(ws.Range(at).Text == "#GETTING_DATA" for at in cells.values()):
+                time.sleep(0.2)
+            shown = {what: ws.Range(at).Text for what, at in cells.items()}
+            self.assertNotIn("#GETTING_DATA", shown.values(), shown)
+            there = dt.datetime(2026, 12, 30, 9, 30, tzinfo=dt.timezone(dt.timedelta(hours=-5)))
+            here = serial(there.astimezone().replace(tzinfo=None))                       # as this machine's clock shows it
+            self.assertAlmostEqual(ws.Range("A1").Value, here, places=9)
+            self.assertAlmostEqual(ws.Range("A3").Value, here, places=9)
+            self.assertEqual(ws.Range("B3").Value, 1.5)
+            self.assertAlmostEqual(ws.Range("A5").Value, serial(dt.datetime(2026, 12, 30, 9, 30, 0, 123456)), places=9)
+            self.assertAlmostEqual(ws.Range("A7").Value, serial(dt.datetime(2026, 12, 30, 9, 30)), places=9)
+            self.assertAlmostEqual(ws.Range("B7").Value, serial(dt.datetime(2026, 12, 31, 9, 30)), places=9)
+            self.assertEqual(ws.Range("A9:B11").Value, [["Sym", "Px"], ["2330", 601.5], ["2317", 105.0]])
+            self.assertEqual(shown["half"], "#PYTHON!")
+            self.assertEqual(ws.Range("A17:B17").Value, [["T", "Px"]])
+            self.assertAlmostEqual(ws.Range("A18").Value, serial(dt.datetime(2026, 12, 30, 9, 30)), places=9)   # a column: its zone's own clock
+            self.assertEqual(ws.Range("A15").Value, 7)
+        finally:
+            proc.terminate()
+            proc.wait(10)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of

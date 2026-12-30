@@ -29,6 +29,18 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   ran, 50 MB an hour at 200 lines a second, copied and laid out again in every frame while the Error Log was open
   and sent whole by `yc.ui.errors()`. An entry now takes 16 KB and the log a megabyte, the oldest entries going
   first; the daily log file still has every line.
+- A Python function's cell no longer waits for good for a result that couldn't be shown. A pandas `Timestamp` with a
+  time zone (the last tick's time, `df.index[-1]`) raised inside its conversion and a text with half a surrogate
+  pair couldn't be sent: the cell stayed on `#GETTING_DATA` with the function long returned. Such a time now arrives
+  as this machine's clock shows it, as a `datetime` with a zone does, and what can't be shown or sent gives
+  `#PYTHON!` with the reason in the Error Log.
+- A numpy time with nanoseconds that a Python function returns (a value of a pandas time column) shows its time. It
+  arrived as its count of nanoseconds, 1.8E+18.
+- A DataFrame a `@udf` function returns spills with its header, as `=PY` shows one. It arrived as its printed text,
+  in one cell.
+- A bound table shows a time zone's column by that zone's own clock, as the Data View does (`yc.data.bind`, `update`,
+  `sync`). It showed UTC: 09:30 in Taipei as 01:30. A DataFrame that `=PY` or a function returns does the same.
+- `Range.Value` takes a `Fraction` as its number (its text, 1/3, was read as a date) and pandas' `NA` as nothing.
 
 ## 0.18.5 (2026-12-30)
 
