@@ -2100,7 +2100,7 @@ As with traditional Excel, one workbook is one file that can be copied, mailed a
 
 - **Saves come from a published snapshot** (background thread): the UI doesn't freeze, and the contents are one consistent point in time; layout and view state come from the UI thread (the `LAYT` chunk).
 - **Atomic writes**: write to a temporary file in the same folder first, flush, then replace the original with `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` (`src/io/ycg.cpp`); a crash or power loss midway leaves the original untouched. Optionally keep a `.bak`.
-- **File locking**: an open file is held with "deny write to others"; another YCGrid opening the same file is told "file in use" and opens it read-only instead (same as Excel).
+- **No lock on an open file**: other programs can read and rewrite it (a pipeline that regenerates a `.csv`, a script, a second window). A save over a file that was written since this window read or wrote it asks first (`NoteFileStamp`, `SaveWorkbookTo`); where nobody can answer it goes on and the Error Log has the notice. A person's second open of a workbook brings its window to the front (`ActivateWindowWithFile`).
 - **Loading**: tile chunks are decoded in parallel; the dependency graph is rebuilt with a parallel Kahn pass. When a chunk's crc is wrong, repair mode kicks in: skip the damaged chunk, open the rest and notify the user.
 - Ways to open and save: the UI (File → Open / Save / Save As, Ctrl+O / Ctrl+S, dropping onto the window), double-clicking a `.ycg`, the command line `ycgrid.exe <file>`, Python `Workbook.Save()` / `SaveAs()`, MCP `yc_workbook_file`.
 

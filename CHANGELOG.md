@@ -8,6 +8,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 ## Unreleased
 
 ### Fixed
+- A save over a file that another program has written since this window read it asks first: the same workbook open
+  in a second window (a script's `yc.launch(file)`, another person on a shared folder), or a script that rewrote the
+  file. The last to save replaced what the other had saved, without a word. Where nobody can answer (a hidden
+  window, a script's `Save`) the save goes on and the Error Log has the notice.
 - YCGrid stays usable when its project's Python stops reading what YCGrid tells it: hung in a library that keeps
   Python's lock, busy in one long call, stopped on a debugger's breakpoint. The threads that calculate and draw wrote
   straight into the pipe to Python. Once more waited for Python than the pipe holds (a megabyte: 12,000 function

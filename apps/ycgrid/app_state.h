@@ -171,6 +171,9 @@ class PythonBridge;
 struct AppState {
   HWND hwnd = nullptr;
   std::wstring file_path;
+  // the file's time of last write and its size when this window last read or wrote it (0: no file, or not known): a
+  // save over a file that another program has written since asks first (NoteFileStamp, SaveWorkbookTo)
+  uint64_t file_time = 0, file_size = 0;
   std::wstring opened_from;  // the file the workbook was opened from (also an Excel or CSV file, which opens untitled)
   bool headless = false;      // --hidden: no window on screen, no AutoRecover copies or recovery pane (CI, agents)
   int alert_sounds = 0;       // the alert sounds a hidden instance would have made (ui.state's "alert_sounds"): it makes none
@@ -976,6 +979,8 @@ void StyleFormatDone(AppState& s, bool ok);
 std::string StyleFormatCode();  // the number style's own code (Comma: #,##0.00...) while its Format... is open
 std::vector<std::string> ThemeMenuIds(int which);  // 0 themes, 1 colors, 2 fonts
 bool SaveWorkbookTo(AppState& s, std::wstring path, int filter = 1, bool background = false);  // no dialog (filter 2 = CSV)
+void NoteFileStamp(AppState& s);  // the workbook's file as it is now is the one this window knows
+bool OkToReplaceFile(AppState& s, const std::wstring& path);  // false: another program changed it and the person said no
 bool IsYcgSavePath(const std::wstring& path);  // not .xlsx / .csv / .txt / .tsv: saved as a .ycg
 void FinishBackgroundSave(AppState& s, bool wait);  // every frame (wait=false); before exiting or replacing the workbook (true)
 // a .ycg save in three steps: prepare and finish on the UI thread, the write (the slow part) on any thread, so a

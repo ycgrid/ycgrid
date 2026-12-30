@@ -328,6 +328,43 @@ bool NewWorkbook(AppState& s) {
   return true;
 }
 
+namespace {
+// a file's time of last write and its size (0, 0: it isn't there)
+std::pair<uint64_t, uint64_t> FileStamp(const std::wstring& path) {
+  WIN32_FILE_ATTRIBUTE_DATA d{};
+  if (path.empty() || !::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) return {0, 0};
+  return {(uint64_t{d.ftLastWriteTime.dwHighDateTime} << 32) | d.ftLastWriteTime.dwLowDateTime, (uint64_t{d.nFileSizeHigh} << 32) | d.nFileSizeLow};
+}
+}  // namespace
+
+void NoteFileStamp(AppState& s) {
+  const auto [time, size] = FileStamp(s.file_path);
+  s.file_time = time;
+  s.file_size = size;
+}
+
+// Another window, a script or another person has written the file since this window read or wrote it: a save now replaces
+// what they saved, and did so without a word. A person is asked first. A script's save goes on (no message box opens
+// during a request) and so does a hidden window's, with the notice in the Error Log.
+bool OkToReplaceFile(AppState& s, const std::wstring& path) {
+  std::error_code same;
+  if (!s.file_time || s.file_path.empty() || !std::filesystem::equivalent(path, s.file_path, same)) return true;
+  const auto [time, size] = FileStamp(path);
+  // (a file server may give the time back a second or two off: the same size within two seconds is the same file)
+  const uint64_t apart = time > s.file_time ? time - s.file_time : s.file_time - time;
+  if (!time || (size == s.file_size && apart <= 20'000'000)) return true;
+  const std::string notice = TR("Another program has changed \"") + ToUtf8(std::filesystem::path(path).filename().wstring()) +
+                             TR("\" since this window opened or saved it. Saving now replaces those changes.");
+  if (s.in_request) {
+    ReportError("YCGrid", "YCGrid", notice + "\n(" + TR("a script saved: nobody was asked") + ")", false);
+  } else if (AppMessageBox(s, notice + "\n\n" + TR("Save anyway?"), "YCGrid", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2, IDYES) != IDYES) {
+    return false;
+  }
+  s.file_time = time;  // said once for this change
+  s.file_size = size;
+  return true;
+}
+
 bool OpenWorkbook(AppState& s, const std::wstring& path, const std::string& password, bool prompt, std::string* error_out) {
   FinishBackgroundSave(s, true);  // its path and "saved" state belong to the workbook it saved
   model::Workbook wb;
@@ -400,6 +437,7 @@ bool OpenWorkbook(AppState& s, const std::wstring& path, const std::string& pass
   else s.circ_check = false;
   s.engine->Replace(std::move(wb));
   s.file_path = csv ? std::wstring() : path;
+  NoteFileStamp(s);
   s.opened_from = path;
   SafetyOnOpen(s, start_read_only);
   ResetViews(s);
@@ -552,6 +590,7 @@ static bool WriteCopy(AppState& s, bool background, const std::wstring& path, st
 bool SaveWorkbookTo(AppState& s, std::wstring path, int filter, bool background) {
   if (!s.engine || !s.snap) return false;
   FinishBackgroundSave(s, true);  // saves happen in order
+  if (!OkToReplaceFile(s, path)) return false;
   if (s.edit.active) CommitEdit(s, false, 0);
   // File > Options > Formulas > Recalculate workbook before saving (Application.CalculateBeforeSave): in manual
   // calculation the file gets calculated values, as Excel saves them
@@ -567,12 +606,13 @@ bool SaveWorkbookTo(AppState& s, std::wstring path, int filter, bool background)
     s.engine->Sync();
     s.snap = s.engine->Current();
     return WriteCopy(s, background, path, [snap = s.snap, path](std::string* err) { return io::ExportXlsx(snap->wb, path, err); },
-                     [&s, snap = s.snap](bool ok, const std::string& err) {
+                     [&s, snap = s.snap, path](bool ok, const std::string& err) {
       if (!ok) {
         s.ShowError("YCGrid", TR("Can't save the Excel workbook: ") + err);
         FireAfterSave(s, false);
         return false;
       }
+      if (path == s.file_path) NoteFileStamp(s);  // (a workbook opened from an Excel file saves back to it)
       FireAfterSave(s, true);
       // what the copy doesn't hold is said every time (ADR 0004); a person's Save As was asked first (SaveAsExcelChecked)
       std::string left_out;
@@ -697,6 +737,7 @@ bool FinishYcgSave(AppState& s, const YcgSave& plan, bool ok, const std::string&
   const bool code_copied = moved && !s.file_path.empty() &&
                            CopyPythonProject(std::filesystem::path(s.file_path).parent_path(), std::filesystem::path(path).parent_path());
   s.file_path = path;
+  NoteFileStamp(s);
   UpdateWindowTitle(s);
   AddRecent(path);
   s.SetStatus(TR("Saved ") + ToUtf8(std::filesystem::path(path).filename().wstring()) + (code_copied ? TR(" with its Python code") : ""));

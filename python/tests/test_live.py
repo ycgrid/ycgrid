@@ -1343,6 +1343,77 @@ class ConnectAtOnceTest(unittest.TestCase):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class FileChangedElsewhereTest(unittest.TestCase):
+    """A save over a file that another program has written since this window read it is noticed: a second window on the
+    same workbook, a script that rewrote it. The last to save replaced what the other had saved without a word. A
+    person is asked first; here nobody can answer, so the save goes on and the Error Log has the notice."""
+
+    def test_a_save_over_what_another_window_saved_is_noticed(self):
+        from yc import excel, ui
+
+        tmp = tempfile.mkdtemp(prefix="yctwo_")
+        path = os.path.join(tmp, "Shared.ycg")
+
+        def notices():
+            return [e["text"] for e in ui.errors() if "Saving now replaces those changes" in e["text"]]
+
+        def save(keys=False):
+            before = os.path.getmtime(path) if os.path.exists(path) else 0
+            if keys:   # as a person saves: Ctrl+S
+                yc._conn.current().request("ui.input", {"script": "k:c-S|w:3", "timeout_ms": 8000}, timeout=20)
+            else:
+                excel.ActiveWorkbook.Save()
+            end = time.time() + 20
+            while time.time() < end and (not os.path.exists(path) or os.path.getmtime(path) == before):
+                time.sleep(0.05)
+
+        def elsewhere(text):
+            """A second window on the same workbook writes a cell and saves."""
+            b = yc.launch(path, hidden=True, exe=EXE, lang="en")
+            try:
+                excel.Worksheets(1).Range("C1:C300").Value = [[f"{text} {r}"] for r in range(300)]
+                save()
+                self.assertEqual(notices(), [])
+            finally:
+                b.terminate()
+                b.wait(10)
+            yc.connect(target=a.pid)
+
+        a = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            excel.Worksheets(1).Range("A1").Value = "base"
+            excel.ActiveWorkbook.SaveAs(path)
+            excel.Worksheets(1).Range("B1").Value = "first"
+            save()
+            save(keys=True)
+            self.assertEqual(notices(), [])                       # its own saves are no change by another program
+            elsewhere("theirs")
+            excel.Worksheets(1).Range("B1").Value = "again"
+            save()                                                 # a script's save: it goes on, and says so
+            self.assertEqual(len(notices()), 1, ui.errors())
+            self.assertIn("Shared.ycg", notices()[0])
+            excel.Worksheets(1).Range("D1").Value = 1
+            save()
+            self.assertEqual(len(notices()), 1)                    # not again for its own save after that
+            elsewhere("theirs again")
+            excel.Worksheets(1).Range("D1").Value = 2
+            save(keys=True)                                        # a person's: asked (answered here, nobody sees it)
+            self.assertEqual(len(notices()), 2, ui.errors())
+            self.assertIn("Save anyway?", notices()[1])
+        finally:
+            a.terminate()
+            a.wait(10)
+        c = yc.launch(path, hidden=True, exe=EXE, lang="en")
+        try:
+            self.assertEqual(excel.Worksheets(1).Range("A1:D1").Value, [["base", "again", None, 2.0]])   # the saves went on
+            self.assertIsNone(excel.Worksheets(1).Range("C300").Value)
+        finally:
+            c.terminate()
+            c.wait(10)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
     ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with
