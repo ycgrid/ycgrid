@@ -2180,6 +2180,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         FinishBackgroundSave(s, true);  // after a Save the user started
         const std::wstring target = wpath.empty() ? s.file_path : wpath;
         if (target.empty() || !IsYcgSavePath(target) || (wpath.empty() && s.snap->wb.read_only)) return MV::Int(0);
+        OkToReplaceFile(s, target);  // (a script's save goes on: the Error Log has the notice of a file changed elsewhere)
         *plan = PrepareYcgSave(s, target);
         return MV::Int(1);
       }).i;

@@ -630,6 +630,7 @@ void DrawRecoveryPane(AppState& s) {
         if (ConfirmDiscard(s) && OpenWorkbook(s, r.file)) {
           // it continues as the original file (or untitled), with unsaved changes
           s.file_path = FromUtf8(r.original);
+          NoteFileStamp(s);  // (the original as it is now: saving the recovered work over it is what was asked for)
           const std::string orig = r.original;
           s.engine->Post([orig](Document& d) {
             d.wb_mut().path = orig;
