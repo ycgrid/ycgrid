@@ -950,10 +950,11 @@ def Workbook_Open():
         return (times + 1) * 10000
 
     def test_the_window_works_on_and_python_starts_again(self):
-        from yc import excel
+        from yc import excel, safety
 
         base = self.write_on()
         other = self.controller()
+        self.assertTrue(self.wait(lambda: any("not responding" in a for a in safety.alarms()), 20), safety.alarms())   # and says so
         t0 = time.time()
         other.request("ui.ping", {}, timeout=10)                                   # the thread that draws
         self.assertLess(time.time() - t0, 3)
