@@ -1414,6 +1414,267 @@ class FileChangedElsewhereTest(unittest.TestCase):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class DriveStopsAnsweringTest(unittest.TestCase):
+    """A workbook on a network drive that stops answering (a VPN that dropped, a server that restarts). Windows holds
+    every question about a file there for some twenty seconds. The window asked by itself, every second (is there a
+    customUI.xml? has the project's code changed? was a linked workbook saved?), and at every save: it stood still for
+    twenty seconds at a time. And it took a folder it couldn't read for code that was deleted, which restarted the
+    project's Python into a project that couldn't be read: a hiccup of the network ended what the project ran.
+
+    The drive is a letter that only this test's YCGrid sees (private_drive.py): a local folder first, then an address
+    nobody answers at."""
+
+    MAIN = '''import time
+from yc.excel import *
+
+STARTED = time.time()
+
+
+@udf(volatile=True)
+def Started():
+    return STARTED
+
+
+@udf(volatile=True)
+def Version():
+    return 1
+'''
+    ADDRESS = 200   # (an address of its own for every time a drive goes away: Windows remembers one that didn't answer)
+
+    def setUp(self):
+        from tests.private_drive import PrivateDrive
+
+        self.tmp = tempfile.mkdtemp(prefix="ycdrive_")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.folder = os.path.join(self.tmp, "share")
+        os.makedirs(self.folder)
+        try:
+            self.drive = PrivateDrive("Y")
+        except OSError as e:
+            self.skipTest(f"no drive letter of its own here: {e}")
+        self.addCleanup(self.drive.close)
+        self.drive.alive(self.folder)
+        self.procs = []
+        self.addCleanup(self.close)
+
+    def close(self):
+        for p in self.procs:
+            p.terminate()
+            p.wait(10)
+
+    def make(self, path, fill):
+        """A workbook written into the folder behind the drive, by a YCGrid that needs no letter."""
+        from yc import excel
+
+        p = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            fill(excel)
+            excel.ActiveWorkbook.SaveAs(path)
+        finally:
+            p.terminate()
+            p.wait(10)
+
+    def open(self, file=None):
+        """A YCGrid that sees the drive, started with the file as a double-click on it starts one."""
+        args = [EXE, "--new-window"] + ([file] if file else []) + ["--hidden", "--parent-pid", str(os.getpid()), "--lang", "en",
+                                                                    "--automation-security", "1"]
+        p = self.drive.start(args)
+        self.procs.append(p)
+        end = time.time() + 60
+        while time.time() < end and not [i for i in yc.find_instances() if i.get("pid") == p.pid and i.get("pipe") and not i.get("opening")]:
+            time.sleep(0.1)
+        yc.connect(target=p.pid)
+        self.watch(p.pid)
+        return p
+
+    def watch(self, pid):
+        """ui.ping four times a second on a connection of its own: the longest the window didn't answer."""
+        import threading
+
+        c = yc.Connection.open_controller(rf"\\.\pipe\ycgrid.{pid}.ctl")
+        c.request("hello", {"role": "controller", "pid": os.getpid()})
+        self.silence = 0.0
+
+        def run():
+            while True:
+                t0 = time.time()
+                try:
+                    c.request("ui.ping", {}, timeout=120)
+                except Exception:  # noqa: BLE001 - the instance closed
+                    c.close()
+                    return
+                self.silence = max(self.silence, time.time() - t0)
+                time.sleep(0.25)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def gone(self):
+        DriveStopsAnsweringTest.ADDRESS += 1
+        self.drive.dead(f"192.0.2.{DriveStopsAnsweringTest.ADDRESS}")
+        time.sleep(0.3)
+        self.silence = 0.0
+
+    @staticmethod
+    def wait(cond, seconds=30.0):
+        end = time.time() + seconds
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.2)
+        return False
+
+    def test_the_window_goes_on_and_the_project_keeps_running(self):
+        from tests.private_drive import children
+        from yc import excel, ui
+
+        proj = os.path.join(self.folder, "proj")
+        py = os.path.join(os.path.dirname(EXE), "runtime", "python", "python.exe")
+        subprocess.run([py, "-E", "-s", "-c", f"import sys;sys.path.insert(0,r'{os.path.join(ROOT, 'python')}');from yc.cli import main;sys.exit(main())",
+                        "init", proj], check=True, capture_output=True)
+        with open(os.path.join(proj, "main.py"), "w", encoding="utf-8") as f:
+            f.write(self.MAIN)
+
+        def fill(x):
+            x.Worksheets(1).Range("A1").Formula = "=Started()"
+            x.Worksheets(1).Range("A2").Formula = "=Version()"
+
+        self.make(os.path.join(proj, "Book.ycg"), fill)
+        p = self.open("Y:\\proj\\Book.ycg")
+        ws = excel.Worksheets(1)
+
+        def cells():
+            excel.Application.CalculateFull()
+            self.wait(lambda: all(isinstance(r[0], float) for r in ws.Range("A1:A2").Value), 15)
+            return [r[0] for r in ws.Range("A1:A2").Value]
+
+        self.assertTrue(self.wait(lambda: isinstance(ws.Range("A1").Value, float), 60), ui.errors())
+        started, host = cells()[0], children(p.pid)
+        self.assertTrue(host)
+        self.gone()
+        time.sleep(30)   # (the window asked within a second, and stood still for the twenty that followed)
+        self.assertLess(self.silence, 3.0, "the window stood still while the drive didn't answer")
+        self.assertEqual(children(p.pid), host, "Python was restarted")
+        self.assertEqual(cells(), [started, 1.0], "the project lost what it held")
+        self.drive.alive(self.folder)
+        time.sleep(3)
+        self.assertEqual(cells(), [started, 1.0])
+        with open(os.path.join(proj, "main.py"), "w", encoding="utf-8") as f:   # code saved again is still noticed
+            f.write(self.MAIN.replace("return 1", "return 2"))
+        self.assertTrue(self.wait(lambda: cells()[1] == 2.0, 20), "the code saved afterwards wasn't loaded")
+        self.assertEqual(cells()[0], started)
+        self.assertLess(self.silence, 3.0)
+
+    def test_a_save_leaves_the_window_working_and_says_why_it_failed(self):
+        from yc import excel, ui
+
+        book = os.path.join(self.folder, "Book.ycg")
+        self.make(book, lambda x: x.Worksheets(1).Range("A1").__setattr__("Value", "saved"))
+        self.open("Y:\\Book.ycg")
+        ws = excel.Worksheets(1)
+        self.assertEqual(ws.Range("A1").Value, "saved")
+        ws.Range("A2").Value = "typed"
+
+        def said():
+            return [e["text"] for e in ui.errors() if "doesn't answer" in e["text"]]
+
+        self.gone()
+        yc._conn.current().request("ui.input", {"script": "k:c-S|w:3", "timeout_ms": 8000}, timeout=20)   # as a person saves
+        self.assertTrue(self.wait(lambda: said(), 60), ui.errors())
+        self.assertLess(self.silence, 3.0, "the window stood still while the save waited for the drive")
+        self.assertIn("not saved", said()[0])
+        self.assertFalse(excel.ActiveWorkbook.Saved)       # still to be saved, and closing asks
+        self.gone()
+        with self.assertRaises(Exception) as raised:       # a script's save waits for the answer; the window doesn't
+            excel.ActiveWorkbook.Save()
+        self.assertIn("doesn't answer", str(raised.exception))
+        self.assertLess(self.silence, 3.0, "the window stood still while a script's save waited for the drive")
+        self.gone()
+        for name in ("Copy.xlsx", "Copy.csv"):              # ... and neither does it for a copy in another format
+            with self.assertRaises(Exception):
+                excel.ActiveWorkbook.SaveAs("Y:\\" + name)
+        self.assertLess(self.silence, 3.0, "the window stood still while a copy waited for the drive")
+        self.drive.alive(self.folder)
+        before = os.path.getmtime(book)
+        yc._conn.current().request("ui.input", {"script": "k:c-S|w:3", "timeout_ms": 8000}, timeout=20)
+        self.assertTrue(self.wait(lambda: os.path.getmtime(book) != before, 20), "the drive is back, and the save didn't write")
+        self.assertTrue(self.wait(lambda: excel.ActiveWorkbook.Saved, 10))
+
+    def test_a_linked_workbook_there_doesnt_hold_the_window(self):
+        from yc import excel
+
+        src = os.path.join(self.folder, "Source.ycg")
+        self.make(src, lambda x: x.Worksheets(1).Range("A1").__setattr__("Value", 5))
+        self.open()
+        ws = excel.Worksheets(1)
+        ws.Range("B2").Formula = "='Y:\\[Source.ycg]Sheet1'!$A$1*2"
+        self.assertTrue(self.wait(lambda: ws.Range("B2").Value == 10.0))
+        excel.ActiveWorkbook.SaveAs(os.path.join(self.tmp, "Reads.ycg"))
+        self.gone()
+        time.sleep(30)
+        self.assertLess(self.silence, 3.0, "the window stood still while the source's drive didn't answer")
+        self.assertEqual(ws.Range("B2").Value, 10.0)
+        self.drive.alive(self.folder)
+        self.make(src, lambda x: x.Worksheets(1).Range("A1").__setattr__("Value", 7))   # the source saved again
+        yc.connect(target=self.procs[0].pid)
+        self.assertTrue(self.wait(lambda: ws.Range("B2").Value == 14.0, 20), "the source saved again wasn't read")
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class TwoWindowsSettingsTest(unittest.TestCase):
+    """Every workbook is a YCGrid of its own, and each wrote all the settings, and the list of recent workbooks, as it had
+    read them when it started. An option changed in one window was put back by the next window that saved anything, and
+    the workbooks one window had opened went out of Recent when another saved one."""
+
+    def test_what_one_window_saved_stays_when_another_saves(self):
+        import json
+
+        from yc import excel
+
+        tmp = tempfile.mkdtemp(prefix="yctwoset_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        settings = os.path.join(tmp, "settings.json")
+        before = os.environ.get("YCGRID_SETTINGS")
+        os.environ["YCGRID_SETTINGS"] = settings   # the test's own: a hidden YCGrid leaves the person's files alone
+        procs = []
+
+        def done():
+            if before is None:
+                os.environ.pop("YCGRID_SETTINGS", None)
+            else:
+                os.environ["YCGRID_SETTINGS"] = before
+            for p in procs:
+                p.terminate()
+                p.wait(10)
+
+        self.addCleanup(done)
+
+        def read(name):
+            with open(os.path.join(tmp, name), encoding="utf-8") as f:
+                return json.load(f)
+
+        a = yc.launch(hidden=True, exe=EXE, lang="en")
+        procs.append(a)
+        b = yc.launch(hidden=True, exe=EXE, lang="en")   # both have read the settings by now
+        procs.append(b)
+        yc.connect(target=a.pid)
+        excel.Application.AutoRecover.Time = 7
+        excel.ActiveWorkbook.SaveAs(os.path.join(tmp, "First.ycg"))
+        self.assertEqual(read("settings.json")["save"]["autorecover_minutes"], 7)
+        yc.connect(target=b.pid)
+        excel.Application.AddCustomList(["low", "mid", "high"])   # the second window saves a setting of its own
+        excel.ActiveWorkbook.SaveAs(os.path.join(tmp, "Second.ycg"))
+        saved = read("settings.json")
+        self.assertIn(["low", "mid", "high"], saved["editing"]["custom_lists"])
+        self.assertEqual(saved["save"]["autorecover_minutes"], 7, "the second window put the first one's setting back")
+        self.assertEqual(sorted(os.path.basename(p) for p in read("recent.json")), ["First.ycg", "Second.ycg"])
+        yc.connect(target=a.pid)
+        excel.Application.AutoRecover.Time = 9                    # ... and the first one's next save keeps the second's
+        saved = read("settings.json")
+        self.assertEqual(saved["save"]["autorecover_minutes"], 9)
+        self.assertIn(["low", "mid", "high"], saved["editing"]["custom_lists"])
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
     ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with

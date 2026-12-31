@@ -246,8 +246,7 @@ bool WorkbookInUse(const AppState& s) {
 
 bool ActivateWindowWithFile(const std::wstring& path) {
   for (const auto& w : OtherWindows()) {
-    std::error_code ec;
-    if (!w.file.empty() && fs::equivalent(w.file, path, ec)) {
+    if (SameFile(w.file, path)) {
       Activate(w.hwnd);
       return true;
     }

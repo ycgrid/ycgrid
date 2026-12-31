@@ -55,6 +55,9 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   and join it. Detached, it reads the freed owner when the wait returns (a script still connected as YCGrid closes).
 - The threads that calculate and draw never write into another process's pipe: the other side can stop reading (a
   hung or paused Python), and the window stands still with it. A writer thread takes it (`WriteFrame` to the host).
+- The thread that draws asks the file system nothing by itself (a check every second, what a save needs): a network
+  drive that stopped answering holds each question for 20 s. A file thread asks (`Looked<T>`, `AskFiles`, `workers.h`).
+- A folder that can't be read now isn't a folder whose files are gone: nothing is restarted, reloaded or removed for it.
 - A click action or an `on_click` handler in Python runs beside live loops: one lock around what both change.
 - `formula::NeedCell` isn't a `std::exception`: code that evaluates outside the calculation loop catches it by name.
 - An evaluation ends by `NeedCell` as a matter of course: what is raised around one (a depth, a flag) is put back by a

@@ -14,6 +14,7 @@ namespace yc::core {
 inline constexpr uint32_t kDefaultRows = 1048576;
 inline constexpr uint32_t kMaxRows = 2147483647u;   // hard max_rows limit (within int32)
 inline constexpr uint32_t kMaxCols = 16384;         // XFD
+inline constexpr int32_t kMaxRowHeightPx = 546;     // 409.5 points: Excel's tallest row
 inline constexpr uint32_t kRowEnd = 0xFFFFFFFFu;    // open-ended rectangle: up to the current limit (entire-column references)
 inline constexpr uint32_t kColEnd = 0xFFFFFFFFu;
 

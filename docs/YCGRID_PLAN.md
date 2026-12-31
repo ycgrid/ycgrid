@@ -341,6 +341,7 @@ flowchart LR
 | Calc workers × N | parallel evaluation in waves (ADR 0002); N = logical cores − 2 (`core::ParallelFor`) |
 | YCP (`yc-python-host`, `yc-python-send`, `yc-controller` and one thread per controller connection, `yc-request`) | reads the host's pipe; writes what the other threads queue for the host (events, function calls: none of them waits for a host that stopped reading); listens on the controller pipe; decodes requests, answers reads from the snapshot, turns writes into engine commands |
 | Data feeds (`yc-feed`, one per feed) | starts a data feed process, logs its output and restarts it (§13.13) |
+| Files and downloads (`yc-files`, `yc-download`, at most four each, `workers.h`) | ask the file system what the window wants to know by itself (the project's code changed, a linked workbook saved, `customUI.xml`), so that a network drive that stopped answering holds one of them and not the window; fetch `WEBSERVICE` and `IMAGE`. A save a person asks for is written on a thread of its own |
 | Releasers (`yc-engine-release`, `yc-snapshot-release`) | free dropped undo entries and the snapshots the UI stopped using, off the engine and UI threads |
 | Watchdog (`yc-watchdog`, `yc-dump-writer`) | notices a UI thread that stopped pumping messages and writes crash and hang dumps |
 | (external) Python host and other clients | separate processes, see §13 |

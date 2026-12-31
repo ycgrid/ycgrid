@@ -519,6 +519,8 @@ void RemoveAutosave() {
 // the workbook into its copy, and the copy's description beside it
 void WriteCopy(const engine::Snapshot& snap, const io::SaveOptions& opt, const std::wstring& file, const std::string& info) {
   std::string err;
+  std::error_code ec;
+  fs::create_directories(fs::path(file).parent_path(), ec);
   const std::wstring tmp = file + L".tmp";
   if (!io::SaveYcg(snap.wb, tmp, opt, &err)) return;
   ::MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
@@ -566,8 +568,6 @@ void UpdateAutoRecover(AppState& s) {
   if (s.snap->version == g_saved_version) return;
   g_last_autosave = ImGui::GetTime();
   g_saved_version = s.snap->version;
-  std::error_code ec;
-  fs::create_directories(AutoRecoverDir(), ec);
   const std::wstring stem = s.file_path.empty() ? L"Book1" : fs::path(s.file_path).stem().wstring();
   if (g_autosave_file.empty()) g_autosave_file = (fs::path(AutoRecoverDir()) / (stem + L"_" + std::to_wstring(::GetCurrentProcessId()) + L".ycg")).wstring();
   nlohmann::json info = {{"pid", ::GetCurrentProcessId()}, {"started", StartedAt(::GetCurrentProcess())}, {"original", ToUtf8(s.file_path)},
@@ -591,8 +591,6 @@ void AutoRecoverNow(AppState& s) {
   if (!snap || !snap->wb.dirty) return;
   for (int i = 0; i < 300 && g_saving; ++i) ::Sleep(10);  // a copy on its way is finished first
   if (snap->version == g_saved_version && !g_autosave_file.empty()) return;  // (it is this very version)
-  std::error_code ec;
-  fs::create_directories(AutoRecoverDir(), ec);
   const std::wstring stem = s.file_path.empty() ? L"Book1" : fs::path(s.file_path).stem().wstring();
   if (g_autosave_file.empty()) g_autosave_file = (fs::path(AutoRecoverDir()) / (stem + L"_" + std::to_wstring(::GetCurrentProcessId()) + L".ycg")).wstring();
   nlohmann::json info = {{"pid", ::GetCurrentProcessId()}, {"started", StartedAt(::GetCurrentProcess())}, {"original", ToUtf8(s.file_path)},

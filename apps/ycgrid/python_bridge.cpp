@@ -810,6 +810,7 @@ bool PythonBridge::StartHost(const std::wstring& app_dir, std::string* error) {
   host_crashed_ = false;
   last_pong_ = 0;
   StopHost(app_dir == app_dir_ ? "restart" : "close");  // the same project again: a restart; another one: this one closes
+  unanswered_since_ = 0;
   app_dir_ = app_dir;
   python_exe_ = FindPython(app_dir);
   const std::wstring ycdir = FindYcPackage();
@@ -1043,8 +1044,13 @@ void PythonBridge::StopHost(const char* reason) {
     WriteFrame(*c, w.buf());
   }
   if (host_process_) {
-    // Workbook_HostShutdown has 2 s; a margin for the rest of the exit
-    if (::WaitForSingleObject(host_process_, 3000) != WAIT_OBJECT_0) ::TerminateProcess(host_process_, 0);
+    // Workbook_HostShutdown has 2 s; a margin for the rest of the exit. A host that has left the window's pings
+    // unanswered for three seconds isn't reading and won't read "shutdown" either: the person who pressed Reload because
+    // Python hangs waited three more seconds, with a window that stood still.
+    const double since = unanswered_since_.load();
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const bool silent = since > 0 && now - since > 3.0;
+    if (::WaitForSingleObject(host_process_, silent ? 250 : 3000) != WAIT_OBJECT_0) ::TerminateProcess(host_process_, 0);
   }
   if (c) StopHostWriter(*c);
   {
@@ -1709,6 +1715,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   }
   if (m == "host.pong") {
     last_pong_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    unanswered_since_ = 0;
     return {};
   }
   if (m == "host.opened") {
@@ -2180,14 +2187,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         FinishBackgroundSave(s, true);  // after a Save the user started
         const std::wstring target = wpath.empty() ? s.file_path : wpath;
         if (target.empty() || !IsYcgSavePath(target) || (wpath.empty() && s.snap->wb.read_only)) return MV::Int(0);
-        OkToReplaceFile(s, target);  // (a script's save goes on: the Error Log has the notice of a file changed elsewhere)
         *plan = PrepareYcgSave(s, target);
         return MV::Int(1);
       }).i;
       if (ready == 1) {
-        auto err = std::make_shared<std::string>();
-        const bool ok = WriteYcgSave(*plan, err.get());
-        return on_ui_save([plan, ok, err](AppState& s) { return FinishYcgSave(s, *plan, ok, *err); }, ok ? std::string() : *err);
+        // (a file that another program has changed since: a script's save goes on, with the notice in the Error Log)
+        auto done = std::make_shared<YcgSaved>(WriteYcgSave(*plan));
+        return on_ui_save([plan, done](AppState& s) { return FinishYcgSave(s, *plan, *done); }, done->ok ? std::string() : done->err);
       }
     }
     if (copy) {  // SaveCopyAs: only the layout comes from the UI thread
@@ -2217,6 +2223,23 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       std::filesystem::create_directories(std::filesystem::path(wpath).parent_path(), dir_ec);
       if (!io::SaveYcg(eng.Current()->wb, wpath, opt, &err)) throw refused(err);
       return MV::Bool(true);
+    }
+    if (!wpath.empty() && !IsYcgSavePath(wpath)) {
+      // SaveAs to .xlsx or .csv: the copy is written here too, off the UI thread (a million rows held the screen for
+      // seconds, and a network drive that didn't answer for twenty)
+      auto plan = std::make_shared<CopySave>();
+      const bool ready = OnUi([plan, wpath](AppState& s) {
+        if (!s.engine || !s.snap) return MV::Bool(false);
+        FinishBackgroundSave(s, true);  // after a Save the user started
+        if (s.edit.active) CommitEdit(s, false, 0);
+        *plan = PrepareCopySave(s, wpath, 1);
+        return MV::Bool(true);
+      }).b;
+      if (ready) {
+        auto err = std::make_shared<std::string>();
+        const bool ok = WriteCopySave(*plan, err.get());
+        return on_ui_save([plan, ok, err](AppState& s) { return FinishCopySave(s, *plan, ok, *err); }, ok ? std::string() : *err);
+      }
     }
     return on_ui_save([path](AppState& s) {
       // SaveAs: SaveWorkbookTo notices the new folder and switches to that folder's Python project
@@ -3962,8 +3985,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       // a workbook open in another YCGrid: its styles as they are there now
       std::string pipe;
       for (const auto& b : OtherWorkbooks(true)) {
-        std::error_code ec;
-        if (!b.file.empty() && std::filesystem::equivalent(b.file, path, ec)) pipe = b.pipe;
+        if (SameFile(b.file, path)) pipe = b.pipe;
       }
       MergeStylesFrom(s, path, false, pipe);
       s.engine->Sync();
@@ -4610,8 +4632,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     MV r = OnUi([&err, path, password, open = m == "wb.open_window"](AppState& s) {
       trust::AutomationScope automation;  // a script opens it: Application.AutomationSecurity decides whether its code runs
       MV x = MV::Map();
-      std::error_code ec;
-      if (open && !s.file_path.empty() && std::filesystem::equivalent(s.file_path, path, ec)) {
+      if (open && SameFile(s.file_path, path)) {
         x.Set("here", MV::Bool(true));
       } else if (!WorkbookInUse(s)) {
         // an empty Book1 is replaced, like Excel

@@ -3,6 +3,7 @@
 // Data > Edit Links (Update Values, Change Source, Open Source, Break Link)
 #include "app_state.h"
 #include "core/i18n.h"
+#include "workers.h"
 
 #include "commands/command_registry.h"
 #include "engine/external.h"
@@ -32,7 +33,6 @@ namespace {
 
 std::map<std::string, fs::file_time_type> g_seen;  // source path -> the write time last read
 std::string g_seen_book;                            // the workbook the times belong to
-double g_next_poll = 0;
 int g_sel = 0;
 
 std::string Lower(std::string s) {
@@ -40,18 +40,24 @@ std::string Lower(std::string s) {
   return s;
 }
 
-// where a source is: its path, else the same name next to this workbook
-std::wstring ResolveSource(const AppState& s, const std::string& path) {
+// where a source is: its path, else the same name next to the workbook (`book`: its file). Any thread.
+std::wstring ResolveSource(const std::wstring& book, const std::string& path) {
   std::error_code ec;
   const std::wstring w = FromUtf8(path);
   if (!w.empty() && fs::exists(w, ec)) return fs::absolute(w, ec).wstring();
   const std::wstring name = fs::path(w).filename().wstring();
-  if (!s.file_path.empty()) {
-    const fs::path here = fs::path(s.file_path).parent_path() / name;
+  if (!book.empty()) {
+    const fs::path here = fs::path(book).parent_path() / name;
     if (fs::exists(here, ec)) return here.wstring();
   }
   return {};
 }
+
+// a source's file as a look found it
+struct SourceTime {
+  std::string path;  // the link's
+  fs::file_time_type time;
+};
 
 }  // namespace
 
@@ -60,7 +66,7 @@ bool UpdateLink(AppState& s, size_t link, std::string* err) {
   if (!s.snap || link >= s.snap->wb.external_links->size()) return false;
   const model::ExternalLink l = (*s.snap->wb.external_links)[link];
   if (l.path.empty()) return false;  // a broken link
-  const std::wstring src = ResolveSource(s, l.path);
+  const std::wstring src = ResolveSource(s.file_path, l.path);
   std::string error;
   std::vector<std::map<uint64_t, core::Value>> values(l.sheets.size());
   model::Workbook wb;
@@ -135,23 +141,44 @@ void UpdateLinksUi(AppState& s) {
     if (!links.empty()) UpdateAllLinks(s, nullptr);
     return;
   }
-  // a source saved again (also from another YCGrid window): read it again, like Excel's live links
+  // a source saved again (also from another YCGrid window): read it again, like Excel's live links. The sources' files
+  // are looked at every two seconds on a file thread (workers.h): looked at on this one, a source on a network drive that
+  // had stopped answering held the window for twenty seconds, again and again
   if (links.empty()) return;
-  if (ImGui::GetTime() < g_next_poll) {
-    ui::RequestRedrawIn(g_next_poll - ImGui::GetTime());  // an idle window still looks again
-    return;
+  ui::RequestRedrawIn(2.0);  // an idle window still looks again
+  std::vector<std::string> paths;
+  std::wstring key = s.file_path;
+  for (const auto& l : links) {
+    if (l.path.empty()) continue;
+    paths.push_back(l.path);
+    key += L"\n" + FromUtf8(l.path);
   }
-  g_next_poll = ImGui::GetTime() + 2.0;
-  for (size_t i = 0; i < links.size(); ++i) {
-    if (links[i].path.empty()) continue;
-    const std::wstring src = ResolveSource(s, links[i].path);
-    if (src.empty()) continue;
-    std::error_code ec;
-    const auto t = fs::last_write_time(src, ec);
-    auto it = g_seen.find(links[i].path);
-    if (it == g_seen.end() || it->second != t) UpdateLink(s, i, nullptr);
+  static Looked<std::vector<SourceTime>> looked;
+  static uint64_t acted_on = 0;
+  uint64_t seq = 0;
+  const auto found = looked.Get(
+      key, 2.0,
+      [paths = std::move(paths), book = s.file_path] {
+        std::vector<SourceTime> out;
+        for (const std::string& path : paths) {
+          const std::wstring src = ResolveSource(book, path);
+          if (src.empty()) continue;
+          std::error_code ec;
+          const auto t = fs::last_write_time(src, ec);
+          if (!ec) out.push_back({path, t});
+        }
+        return out;
+      },
+      &seq);
+  if (!found || seq == acted_on) return;
+  acted_on = seq;
+  for (const SourceTime& f : *found) {
+    const auto it = g_seen.find(f.path);
+    if (it != g_seen.end() && it->second == f.time) continue;
+    for (size_t i = 0; i < links.size(); ++i) {
+      if (links[i].path == f.path) UpdateLink(s, i, nullptr);
+    }
   }
-  ui::RequestRedrawIn(2.0);
 }
 
 void RegisterLinkCommands(AppState& s) {
@@ -252,7 +279,7 @@ void DrawLinksDialog(AppState& s) {
     }
   }
   if (ImGui::Button(TR("Open Source"), bw)) {
-    const std::wstring src = ResolveSource(s, links[cur].path);
+    const std::wstring src = ResolveSource(s.file_path, links[cur].path);
     if (src.empty()) s.ShowError("YCGrid", TR("The source wasn't found: ") + links[cur].path);
     else OpenInNewWindow(src);
   }

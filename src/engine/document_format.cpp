@@ -994,6 +994,9 @@ void Document::SetRowHeights(uint32_t sheet, std::vector<std::pair<uint32_t, uin
   if (Refuse(sheet, nullptr, Allow::FormatRows)) return;
   Sheet* s = M(sheet);
   if (!s) return;
+  // No row is taller than Excel's tallest, also one that fits its text: a long text wrapped made a row of a million
+  // pixels, which nothing could scroll through and whose copy border was half a million dashes with every frame.
+  px = std::min(px, core::kMaxRowHeightPx);
   std::sort(runs.begin(), runs.end());
   std::vector<std::pair<int64_t, int64_t>> lines;  // ascending and apart, inside the sheet
   for (const auto& [a, b0] : runs) {

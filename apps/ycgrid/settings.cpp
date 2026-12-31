@@ -23,6 +23,8 @@ using nlohmann::json;
 
 Settings g_settings;
 json g_doc = json::object();  // the whole file as read: unknown keys survive a save
+json g_base;                  // ... as this window read or last wrote it: what differs at a save is what this window changed
+const json& BuildDoc();
 
 std::wstring KnownFolder(REFKNOWNFOLDERID id) {
   wchar_t* p = nullptr;
@@ -265,6 +267,7 @@ void LoadSettings() {
   }
   g_settings.ribbon_mode = std::clamp(g_settings.ribbon_mode, 0, 2);
   i18n::SetLanguageSaver(&SaveLanguageSetting);
+  g_base = BuildDoc();
 }
 
 namespace {
@@ -300,9 +303,31 @@ bool OpenOnDesktop(const std::wstring& target, const std::wstring& params, void*
   return reinterpret_cast<INT_PTR>(r) > 32;
 }
 
-bool SaveSettings() {
-  // a hidden instance (tests, agents): the user's settings file stays as it is (one named by YCGRID_SETTINGS is written)
-  if (!g_save_enabled && SettingsOverride().empty()) return true;
+namespace {
+// What another window saved since this one read the file stays, unless this window changed it too: `mine` gets the
+// file's value wherever it still holds what this window read or last wrote (`base`).
+void KeepOthers(json& mine, const json& base, const json& disk) {
+  if (!disk.is_object()) return;
+  for (auto it = disk.begin(); it != disk.end(); ++it) {
+    const std::string& k = it.key();
+    if (!mine.contains(k)) {
+      mine[k] = it.value();
+    } else if (mine[k].is_object() && it.value().is_object()) {
+      KeepOthers(mine[k], base.is_object() && base.contains(k) ? base[k] : json(), it.value());
+    } else if (base.is_object() && base.contains(k) && mine[k] == base[k]) {
+      mine[k] = it.value();
+    }
+  }
+}
+
+json ReadSettingsFile() {
+  std::ifstream f(fs::path(SettingsPath()), std::ios::binary);
+  if (!f) return {};
+  return json::parse(f, nullptr, /*allow_exceptions=*/false, /*ignore_comments=*/true);
+}
+
+// the file's document with every setting as it is now
+const json& BuildDoc() {
   json& j = g_doc;
   if (!j.is_object()) j = json::object();
   auto section = [&](const char* name) -> json& {
@@ -424,11 +449,25 @@ bool SaveSettings() {
     }
   }
 
+  return j;
+}
+}  // namespace
+
+bool SaveSettings() {
+  // a hidden instance (tests, agents): the user's settings file stays as it is (one named by YCGRID_SETTINGS is written)
+  if (!g_save_enabled && SettingsOverride().empty()) return true;
+  // Every workbook is a YCGrid of its own, and each wrote all the settings as it had read them when it started: an
+  // option changed in one window was put back by the next window that saved anything (a function inserted there, a
+  // symbol). What this window didn't change is written as the file has it now.
+  json j = BuildDoc();
+  const json mine = j;
+  KeepOthers(j, g_base, ReadSettingsFile());
+  g_base = mine;
   // write to a temporary file and swap it in, so a crash never leaves half a file
   const fs::path path = SettingsPath();
   std::error_code ec;
   fs::create_directories(path.parent_path(), ec);
-  const fs::path tmp = path.wstring() + L".tmp";
+  const fs::path tmp = path.wstring() + L"." + std::to_wstring(::GetCurrentProcessId()) + L".tmp";  // (two windows may save at once)
   {
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     if (!f) return false;
