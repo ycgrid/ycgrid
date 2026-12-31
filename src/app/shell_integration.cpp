@@ -296,8 +296,9 @@ bool ForwardToRunningInstance(const std::wstring& app_dir, const std::wstring& f
   ::AllowSetForegroundWindow(pid);
   COPYDATASTRUCT cds{kCopyDataOpenFile, static_cast<DWORD>((file.size() + 1) * sizeof(wchar_t)), const_cast<wchar_t*>(file.c_str())};
   DWORD_PTR result = 0;
-  ::SendMessageTimeoutW(ctx.found, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds), SMTO_ABORTIFHUNG, 2000, &result);
-  return true;
+  // false when that window didn't take it (busy for two seconds, or not answering): this YCGrid opens the file itself.
+  // It ended as if the file had been handed over, and a double-clicked workbook didn't open, without a word.
+  return ::SendMessageTimeoutW(ctx.found, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds), SMTO_ABORTIFHUNG, 2000, &result) != 0;
 }
 
 void RegisterInstance(HWND hwnd, const std::wstring& app_dir) {

@@ -25,7 +25,7 @@ t = Sheets("Chain").bind(
 
 | Parameter | Meaning |
 |---|---|
-| `data` | pandas or polars DataFrame, pyarrow Table, dict of columns (lists or numpy arrays), list of dicts, numpy record array; `None` with `columns=[...]` for an empty table |
+| `data` | pandas or polars DataFrame, pyarrow Table, dict of columns (lists or numpy arrays), list of dicts, numpy record array; `None` with `columns=[...]` for an empty table. A column holds one kind of value (numbers, dates and times, True / False, or text): numbers with text among them (`"-"`, `"N/A"`) make a text column, which `SUM` skips, so clean it first (`pd.to_numeric(col, errors="coerce")`: what isn't a number becomes an empty cell) |
 | `key` | the column rows are found by (int, float or text); without it `update()` appends |
 | `name` | the table's name (structured references: `=SUM(TXO[bid])`); a binding with the same name is replaced |
 | `at` | the header row's top-left cell (`"B3"` or a Range) |

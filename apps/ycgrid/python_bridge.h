@@ -99,7 +99,11 @@ class PythonBridge final : public engine::ExternalProvider {
   void SetBeforeCloseDone(bool v) { before_close_done_ = v; }
   void RunMacro(const std::string& name);
   // liveness of the host (safety): a ping it answers from its event loop; a busy or hung host doesn't answer
-  void PingHost() { Notify("ping", io::MV::Map()); }
+  void PingHost() {
+    double none = 0;
+    unanswered_since_.compare_exchange_strong(none, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    Notify("ping", io::MV::Map());
+  }
   void NotifyHost(const std::string& method, const io::MV& params) { Notify(method, params); }
   double LastPong() const { return last_pong_.load(); }  // steady-clock seconds; 0 = never
   bool HostCrashed() const { return host_crashed_.load(); }  // it exited without being asked to (until the next start)
@@ -285,6 +289,7 @@ class PythonBridge final : public engine::ExternalProvider {
   };
   BindInbox bind_inbox_;
   std::atomic<double> last_pong_{0};
+  std::atomic<double> unanswered_since_{0};  // when the oldest ping the host hasn't answered was sent (0: none waits)
   std::atomic<bool> host_crashed_{false};
   // queues a decoded frame for the engine (bind.frame and replays); wait = backpressure while the engine is behind
   void EnqueueFrame(std::shared_ptr<engine::ColumnFrame> frame, bool wait);

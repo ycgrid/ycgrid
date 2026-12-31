@@ -810,6 +810,7 @@ bool PythonBridge::StartHost(const std::wstring& app_dir, std::string* error) {
   host_crashed_ = false;
   last_pong_ = 0;
   StopHost(app_dir == app_dir_ ? "restart" : "close");  // the same project again: a restart; another one: this one closes
+  unanswered_since_ = 0;
   app_dir_ = app_dir;
   python_exe_ = FindPython(app_dir);
   const std::wstring ycdir = FindYcPackage();
@@ -1043,8 +1044,13 @@ void PythonBridge::StopHost(const char* reason) {
     WriteFrame(*c, w.buf());
   }
   if (host_process_) {
-    // Workbook_HostShutdown has 2 s; a margin for the rest of the exit
-    if (::WaitForSingleObject(host_process_, 3000) != WAIT_OBJECT_0) ::TerminateProcess(host_process_, 0);
+    // Workbook_HostShutdown has 2 s; a margin for the rest of the exit. A host that has left the window's pings
+    // unanswered for three seconds isn't reading and won't read "shutdown" either: the person who pressed Reload because
+    // Python hangs waited three more seconds, with a window that stood still.
+    const double since = unanswered_since_.load();
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const bool silent = since > 0 && now - since > 3.0;
+    if (::WaitForSingleObject(host_process_, silent ? 250 : 3000) != WAIT_OBJECT_0) ::TerminateProcess(host_process_, 0);
   }
   if (c) StopHostWriter(*c);
   {
@@ -1709,6 +1715,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   }
   if (m == "host.pong") {
     last_pong_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    unanswered_since_ = 0;
     return {};
   }
   if (m == "host.opened") {

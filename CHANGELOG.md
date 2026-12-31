@@ -33,6 +33,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   that saved anything, such as a function inserted there, and the workbooks one window had opened went out of Recent
   when another saved one. A window now writes what it changed itself, and File > Open shows what the other windows
   have opened and pinned meanwhile.
+- A save waits a second for a file that another program holds for a moment (a sync client that uploads the last save,
+  a virus scanner, the search index) before it says "is it open in another program?".
+- A double-clicked workbook that the running window didn't take within two seconds opens in the YCGrid started for
+  it. It ended as if the file had been handed over, and nothing opened.
+- Reload Python, and closing, no longer wait three seconds for a Python that already hasn't answered for three.
 - File > Info and Insert > Link's Current Folder no longer ask the file system with every frame, and a custom ribbon's
   pictures are looked for once instead of with every frame.
 - A save over a file that another program has written since this window read it asks first: the same workbook open

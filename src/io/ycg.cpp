@@ -5280,8 +5280,21 @@ bool WriteFileAtomic(const std::wstring& path, std::string_view data, std::strin
       return false;
     }
   }
-  if (!::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-    const DWORD why = ::GetLastError();
+  // The file may be held for a moment by a program that looks at what was just saved (a sync client that uploads it, a
+  // virus scanner, the search index): a save right after another failed with "is it open in another program?". Tried
+  // again for a second; a read-only file is said at once.
+  bool moved = false;
+  DWORD why = 0;
+  for (int attempt = 0; attempt < 20 && !moved; ++attempt) {
+    if (attempt) ::Sleep(50);
+    moved = ::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    if (moved) break;
+    why = ::GetLastError();
+    const DWORD attrs = ::GetFileAttributesW(path.c_str());
+    const bool read_only = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY);
+    if (read_only || (why != ERROR_SHARING_VIOLATION && why != ERROR_ACCESS_DENIED && why != ERROR_LOCK_VIOLATION && why != ERROR_USER_MAPPED_FILE)) break;
+  }
+  if (!moved) {
     ::DeleteFileW(tmp.c_str());
     const DWORD attrs = ::GetFileAttributesW(path.c_str());
     if (error) {
