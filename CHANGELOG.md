@@ -21,6 +21,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   that code had been saved; Python found none of its files and restarted, into a project it couldn't read: a hiccup of
   the network ended the project's feeds and what it held in memory, and it didn't come back when the drive did. The
   code that runs now stays, and code saved after the drive is back is loaded as before.
+- A save that fails no longer takes the AutoRecover copy with it. A save cleared "unsaved" before its file was written,
+  and the copy of the unsaved work was deleted at that moment: when the save then failed (a network drive that
+  didn't answer, a read-only file), or YCGrid ended while the file was being written, what had been typed since the
+  last save that worked was neither in the file nor in a copy. The copy stays until a save is known to be written,
+  and a new one is made at once when a save fails.
 - A workbook whose formulas read other workbooks opens without waiting for them, and a large source saved again no
   longer holds the window while it is read: the sources are read on a thread of their own, the first time too (it
   was done in the window's first frame). A recent workbook on a drive that doesn't answer is left to the window that

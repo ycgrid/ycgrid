@@ -963,6 +963,8 @@ void AutoRecoverOnExit();             // a clean exit removes this session's Aut
 // its AutoRecover copy at once, on this thread. Windows ends the program seconds after asking, and what was typed since
 // the last copy (up to its interval, ten minutes) went with it
 void AutoRecoverNow(AppState& s);
+void AutoRecoverSaveBegan();              // a save has cleared "unsaved": the copy stays until its file is known to be written
+void AutoRecoverSaveEnded(bool written);  // ... it is, or it couldn't be (a new copy is made at once)
 void DrawRecoveryPane(AppState& s);
 bool HandleImeMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRESULT* result);
 void UpdateIme(AppState& s);
@@ -980,6 +982,7 @@ std::vector<std::string> ThemeMenuIds(int which);  // 0 themes, 1 colors, 2 font
 bool SaveWorkbookTo(AppState& s, std::wstring path, int filter = 1, bool background = false);  // no dialog (filter 2 = CSV)
 void NoteFileStamp(AppState& s);  // the workbook's file as it is now is the one this window knows
 bool SameFile(const std::wstring& a, const std::wstring& b);  // one file? (never holds the window for a drive that doesn't answer)
+int FileThereSoon(const std::wstring& path, int ms);  // 1 there, 0 not there, -1 can't tell now (asked for `ms` at most)
 bool IsYcgSavePath(const std::wstring& path);  // not .xlsx / .csv / .txt / .tsv: saved as a .ycg
 void FinishBackgroundSave(AppState& s, bool wait);  // every frame (wait=false); before exiting or replacing the workbook (true)
 bool SaveUnderWay();  // a save a person asked for is still being written

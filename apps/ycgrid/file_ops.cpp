@@ -770,6 +770,7 @@ YcgSave PrepareYcgSave(AppState& s, std::wstring path) {
   });
   s.engine->Sync();
   plan.snap = s.engine->Current();
+  AutoRecoverSaveBegan();  // "unsaved" is cleared, the file isn't written: the copy of the work stays (FinishYcgSave ends it)
   return plan;
 }
 
@@ -848,10 +849,12 @@ bool FinishYcgSave(AppState& s, const YcgSave& plan, const YcgSaved& done) {
         return RunYcgSave(s, std::move(again));
       }
       if (plan.was_dirty) s.engine->Post([](Document& d) { d.wb_mut().dirty = true; });  // as it was before the save began
+      AutoRecoverSaveEnded(!plan.was_dirty);
       s.SetStatus(TR("Not saved"), 8.0);
       return false;
     }
   }
+  AutoRecoverSaveEnded(done.ok);
   if (!done.ok) {
     s.engine->Post([](Document& d) { d.wb_mut().dirty = true; });
     s.ShowError(TR("Can't save"), ToUtf8(path) + "\n\n" + done.err);
