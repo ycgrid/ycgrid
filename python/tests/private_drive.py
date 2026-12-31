@@ -110,6 +110,11 @@ class PrivateDrive:
         """The letter is this local folder."""
         self._point("\\GLOBAL??\\" + os.path.abspath(folder))
 
+    def unplugged(self) -> None:
+        """The letter is a device that isn't there (a memory stick pulled out, a share unmounted): every question about a
+        file on it is answered at once, with "the path isn't there", and nothing can be made on it."""
+        self._point("\\Device\\YcNoSuchDevice\\gone")
+
     def dead(self, address: str) -> None:
         """The letter is a share at an address nobody answers at (192.0.2.x is kept for documentation: never routed).
         Windows remembers for some seconds that an address didn't answer, so every test takes one of its own."""

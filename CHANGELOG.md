@@ -21,6 +21,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   that code had been saved; Python found none of its files and restarted, into a project it couldn't read: a hiccup of
   the network ended the project's feeds and what it held in memory, and it didn't come back when the drive did. The
   code that runs now stays, and code saved after the drive is back is loaded as before.
+- A project's ribbon (customUI.xml) stays as it is while its drive is away. A drive gone for a moment (a memory stick
+  pulled out, a share unmounted) was a ribbon file that isn't there: the ribbon was loaded again when the drive came
+  back, its `onLoad` with it. And the first look for that file, as a workbook opens, no longer holds the window when
+  the drive stops answering just then.
 - A save that fails no longer takes the AutoRecover copy with it. A save cleared "unsaved" before its file was written,
   and the copy of the unsaved work was deleted at that moment: when the save then failed (a network drive that
   didn't answer, a read-only file), or YCGrid ended while the file was being written, what had been typed since the
