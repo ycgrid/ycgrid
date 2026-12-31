@@ -1712,6 +1712,78 @@ class TwoWindowsSettingsTest(unittest.TestCase):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class FilesHandedOverTest(unittest.TestCase):
+    """Workbooks handed to a window that is open (several selected in Explorer and opened with Enter): every one opens.
+    The window kept one name to open at its next frame, and a name that came before that frame took the first one's
+    place: of three workbooks opened together, one or two opened."""
+
+    def test_files_that_come_before_the_next_frame_all_open(self):
+        import ctypes
+        import ctypes.wintypes as w
+        import threading
+
+        from yc import excel
+
+        class CopyData(ctypes.Structure):
+            _fields_ = [("dwData", ctypes.c_size_t), ("cbData", w.DWORD), ("lpData", ctypes.c_void_p)]
+
+        tmp = tempfile.mkdtemp(prefix="ychand_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        names = ["One.ycg", "Two.ycg", "Three.ycg"]
+        p0 = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            for n in names:
+                excel.Worksheets(1).Range("A1").Value = n
+                excel.ActiveWorkbook.SaveCopyAs(os.path.join(tmp, n))
+        finally:
+            p0.terminate()
+            p0.wait(10)
+        a = yc.launch(hidden=True, exe=EXE, lang="en")
+        self.addCleanup(lambda: (a.terminate(), a.wait(10)))
+        conn = yc._conn.current()
+        excel.Worksheets(1).Range("A1").Value = "in use"   # so what is handed over opens in windows of its own
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        found = []
+
+        @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        def each(hwnd, _):
+            pid = w.DWORD()
+            u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            cls = ctypes.create_unicode_buffer(64)
+            u32.GetClassNameW(hwnd, cls, 64)
+            if pid.value == a.pid and cls.value == "YCGrid.MainWindow":
+                found.append(hwnd)
+            return True
+
+        u32.EnumWindows(each, 0)
+        self.assertTrue(found, "the window wasn't found")
+        u32.SendMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, ctypes.c_void_p]
+
+        def hand(name):   # as a YCGrid started for the file hands it to the one that is open (WM_COPYDATA)
+            text = ctypes.create_unicode_buffer(os.path.join(tmp, name))
+            data = CopyData(0x59434F50, ctypes.sizeof(text), ctypes.cast(text, ctypes.c_void_p))
+            u32.SendMessageW(found[0], 0x004A, 0, ctypes.byref(data))
+
+        # the window is busy for a moment, and the three names arrive meanwhile: all before its next frame
+        busy = threading.Thread(target=lambda: conn.request("ui.input", {"script": "s:800|w:2", "timeout_ms": 20000}, timeout=30))
+        busy.start()
+        time.sleep(0.2)
+        senders = [threading.Thread(target=hand, args=(n,)) for n in names]
+        for t in senders:
+            t.start()
+        for t in senders + [busy]:
+            t.join(30)
+
+        def opened():
+            return sorted(os.path.basename(i.get("file") or "") for i in yc.find_instances() if (i.get("file") or "").startswith(tmp))
+
+        end = time.time() + 30
+        while time.time() < end and opened() != sorted(names):
+            time.sleep(0.3)
+        self.assertEqual(opened(), sorted(names))
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
     ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with

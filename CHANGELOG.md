@@ -40,6 +40,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   have opened and pinned meanwhile.
 - A save waits a second for a file that another program holds for a moment (a sync client that uploads the last save,
   a virus scanner, the search index) before it says "is it open in another program?".
+- Several workbooks opened together (selected in Explorer and opened with Enter, or dropped on the window) all open.
+  A window that already showed a workbook of that folder kept one name to open, and of three workbooks one or two
+  opened; of several dropped on the window, the first.
 - A double-clicked workbook that the running window didn't take within two seconds opens in the YCGrid started for
   it. It ended as if the file had been handed over, and nothing opened.
 - No row is taller than 409.5 points, as in Excel, also one that fits its text: a note of 5,000 characters with Wrap
