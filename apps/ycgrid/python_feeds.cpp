@@ -201,6 +201,12 @@ void PythonBridge::RunFeed(Feed* f, const std::wstring& ycdir, const std::wstrin
         const bool err = line.rfind("Traceback", 0) == 0 || line.rfind("  File ", 0) == 0 || line.find("Error:") != std::string::npos;
         Log("[" + f->name + "] " + line, err ? 1 : 0);
       }
+      // a line that never ends (a progress bar rewrites its line with \r, and writes no \n) is said in pieces: it was
+      // kept, and grew, for as long as the feed ran
+      if (pending.size() > 65536) {
+        Log("[" + f->name + "] " + pending, 0);
+        pending.clear();
+      }
     }
     ::CloseHandle(rd);
     ::WaitForSingleObject(pi.hProcess, INFINITE);
