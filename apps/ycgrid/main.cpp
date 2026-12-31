@@ -2223,13 +2223,14 @@ struct ScriptStep {
   std::string text;
   ImGuiKey key = ImGuiKey_None;
   bool ctrl = false, shift = false, alt = false;
-  int n = 1;
+  int n = 1;  // Wait, Sleep: how long. Key: the frames it stays down
   float x = 0, y = 0, x2 = 0, y2 = 0;
 };
 std::deque<ScriptStep> g_script;  // deque: appending steps does not invalidate pointers to existing steps
 size_t g_script_pos = 0;
 int g_script_wait = 0;
 ScriptStep* g_key_release = nullptr;
+int g_key_hold = 0;  // the frames the key stays down before it is let go
 int g_click_phase = 0;
 // a scripted double-click: ImGui takes the two presses frames apart, and on a slow frame (a debug build under load)
 // they were further apart than its double-click time, two single clicks (chaos 7138: the Error Log's tab stayed docked).
@@ -2322,6 +2323,10 @@ std::string ParseScript(const std::string& src) {
       }
       default: {
         st.kind = ScriptStep::Key;
+        // K: the key stays down for six frames, as under a person's finger (a tenth of a second); k: lets it go in the
+        // next frame, which no hand does: what a key still down does to the frames after it was never seen (the dialog
+        // that Enter opened lost the keyboard of its first field)
+        st.n = tok[0] == 'K' ? 6 : 1;
         std::string k = arg;
         while (k.size() > 2 && k[1] == '-') {
           if (k[0] == 'c') st.ctrl = true;
@@ -2494,6 +2499,10 @@ void FeedScript(bool step) {
     io.MouseSingleClickDelay = g_single_delay;
   }
   if (g_key_release) {
+    if (g_key_hold > 0) {
+      --g_key_hold;
+      return;
+    }
     io.AddKeyEvent(g_key_release->key, false);
     if (g_key_release->ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, false), io.AddKeyEvent(ImGuiKey_LeftCtrl, false);
     if (g_key_release->shift) io.AddKeyEvent(ImGuiMod_Shift, false), io.AddKeyEvent(ImGuiKey_LeftShift, false);
@@ -2639,6 +2648,7 @@ void FeedScript(bool step) {
       // Windows sends Shift+Space as a typed space as well (WM_CHAR): the grid must not type it into the cell
       if (st.key == ImGuiKey_Space && st.shift && !st.ctrl && !st.alt) io.AddInputCharacter(' ');
       g_key_release = &st;
+      g_key_hold = st.n - 1;
       break;
   }
 }
@@ -2782,9 +2792,14 @@ void RenderFrame() {
     }
   }
   if (g_app.dialog != app::Dialog::None && ImGui::IsKeyDown(ImGuiKey_Enter)) {
-    // Enter is the dialog's default button (DlgOkButton): it doesn't also tick the check box the keyboard is on
+    // Enter is the dialog's default button (DlgOkButton): it doesn't also tick the check box the keyboard is on.
+    // What is given the keyboard (a dialog's first field as it opens, the next box at Tab) is left alone: Enter is still
+    // down, under a person's finger, in the frames after it opened a dialog, and NavIdItemFlags are then those of the
+    // item the keyboard was on before. The first field of a dialog that Enter opened never took the keyboard, and what
+    // was typed next went nowhere.
     ImGuiContext& g = *GImGui;
-    if (g.NavActivateId && !(g.NavIdItemFlags & ImGuiItemFlags_Inputable) && !ImGui::IsKeyDown(ImGuiKey_Space))
+    const bool given = (g.NavActivateFlags & (ImGuiActivateFlags_FromFocusApi | ImGuiActivateFlags_FromTabbing)) != 0;
+    if (g.NavActivateId && !given && !(g.NavIdItemFlags & ImGuiItemFlags_Inputable) && !ImGui::IsKeyDown(ImGuiKey_Space))
       g.NavActivateId = g.NavActivateDownId = g.NavActivatePressedId = 0;
   }
   BuildFrame(last_ms);

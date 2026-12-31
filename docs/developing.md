@@ -52,6 +52,7 @@ cd python
   `test_pure`, `test_example_lib`.
 - `test_live*` drive a hidden YCGrid as a person does; `test_parity_*` and `test_round*` hold Excel's behavior by area;
   `test_excel_*` replay results measured in Excel (`tests/data`). A known difference there stays unless it is a P0 / P1.
+  A date typed without its year is in the year the replay runs in: compare with `scripts\measured_year.py`.
 - `scripts\check_parallel.py [--quick | --chaos] [--only name,...] [--list]` runs the slow jobs side by side, each with
   its own YCGrid and TEMP folder; logs in `%TEMP%\yc_check_<job>.txt`. New test modules are found by themselves.
 - `scripts\check_all.cmd` is everything: the build, the static checks, `check_parallel.py`, the chaos seeds on the debug

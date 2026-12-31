@@ -728,26 +728,45 @@ namespace {
 struct RibbonFile {
   std::wstring path;
   std::filesystem::file_time_type mtime{};
-  bool same = false;  // the file the ribbon was built from when the look began: not read again
+  bool same = false;     // the file the ribbon was built from when the look began: not read again
+  bool unknown = false;  // the folder can't be read now: the ribbon stays as it is
   std::string xml;
 };
 
 RibbonFile LookForRibbonFile(const std::wstring& dir, const std::wstring& have, std::filesystem::file_time_type have_mtime) {
   RibbonFile r;
   if (dir.empty()) return r;
-  std::error_code ec;
+  // A folder that can't be read now (its drive doesn't answer, a memory stick pulled out) says nothing about its files,
+  // and only a folder that is there can say that the file is gone. (Not std::filesystem::exists, which takes both for
+  // a file that doesn't exist: the project's ribbon went with the drive, and its onLoad ran again when it came back.)
+  const DWORD folder = ::GetFileAttributesW(dir.c_str());
+  r.unknown = folder == INVALID_FILE_ATTRIBUTES || !(folder & FILE_ATTRIBUTE_DIRECTORY);
+  if (r.unknown) return r;
   for (const wchar_t* name : {L"customUI14.xml", L"customUI.xml"}) {
     const std::filesystem::path p = std::filesystem::path(dir) / name;
-    if (std::filesystem::exists(p, ec)) {
+    if (::GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) {
       r.path = p.wstring();
       break;
     }
+    if (::GetLastError() != ERROR_FILE_NOT_FOUND) {
+      r.unknown = true;
+      return r;
+    }
   }
   if (r.path.empty()) return r;
+  std::error_code ec;
   r.mtime = std::filesystem::last_write_time(r.path, ec);
+  if (ec) {
+    r.unknown = true;
+    return r;
+  }
   r.same = r.path == have && r.mtime == have_mtime;
   if (r.same) return r;
   std::ifstream f(std::filesystem::path(r.path), std::ios::binary);
+  if (!f) {
+    r.unknown = true;
+    return r;
+  }
   r.xml.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
   return r;
 }
@@ -758,11 +777,12 @@ Looked<RibbonFile> g_ribbon_file;
 void UpdateCustomRibbon(AppState& s) {
   Rx& x = X();
   // looked for on a file thread (workers.h): on this one, a network drive that had stopped answering held the window for
-  // twenty seconds, again and again, for as long as a workbook opened from it stayed open
+  // twenty seconds, again and again, for as long as a workbook opened from it stayed open. The first look of a folder
+  // is waited for a second at most, so the ribbon shows with the workbook
   const std::shared_ptr<RibbonFile> f = g_ribbon_file.Get(
       s.app_dir, 1.0, [dir = s.app_dir, have = x.path, have_mtime = x.mtime] { return LookForRibbonFile(dir, have, have_mtime); }, nullptr,
-      /*first_here=*/true);
-  if (f && !f->same && (f->path != x.path || f->mtime != x.mtime)) {
+      /*first_wait=*/1.0);
+  if (f && !f->unknown && !f->same && (f->path != x.path || f->mtime != x.mtime)) {
     const bool had = !x.tabs.empty() || !x.path.empty();
     x.path = f->path;
     x.mtime = f->mtime;

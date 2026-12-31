@@ -21,6 +21,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   that code had been saved; Python found none of its files and restarted, into a project it couldn't read: a hiccup of
   the network ended the project's feeds and what it held in memory, and it didn't come back when the drive did. The
   code that runs now stays, and code saved after the drive is back is loaded as before.
+- A project's ribbon (customUI.xml) stays as it is while its drive is away. A drive gone for a moment (a memory stick
+  pulled out, a share unmounted) was a ribbon file that isn't there: the ribbon was loaded again when the drive came
+  back, its `onLoad` with it. And the first look for that file, as a workbook opens, no longer holds the window when
+  the drive stops answering just then.
 - A save that fails no longer takes the AutoRecover copy with it. A save cleared "unsaved" before its file was written,
   and the copy of the unsaved work was deleted at that moment: when the save then failed (a network drive that
   didn't answer, a read-only file), or YCGrid ended while the file was being written, what had been typed since the
@@ -45,6 +49,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   have opened and pinned meanwhile.
 - A save waits a second for a file that another program holds for a moment (a sync client that uploads the last save,
   a virus scanner, the search index) before it says "is it open in another program?".
+- A dialog that the Enter key opens takes what is typed next. A finger holds Enter for a tenth of a second, and the
+  dialog it had opened (a tool chosen in Data Analysis' list, for one) was drawn with the key still down: its first
+  box didn't take the keyboard, what was typed first went nowhere, and what was typed after Tab landed a box early:
+  Regression, given its two ranges, said that the X range wasn't valid.
 - Several workbooks opened together (selected in Explorer and opened with Enter, or dropped on the window) all open.
   A window that already showed a workbook of that folder kept one name to open, and of three workbooks one or two
   opened; of several dropped on the window, the first.

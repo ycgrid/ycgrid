@@ -43,6 +43,7 @@ class _ExcelData(ExcelDataBase):
 
     def test_each_operation_gives_excels_result(self):
         import data_diff
+        import measured_year
         from yc import excel
 
         parts = data_diff.load_fixture(FIXTURE)  # (its files: excel_data_measured.json, _2...)
@@ -53,7 +54,8 @@ class _ExcelData(ExcelDataBase):
             if n % SHARDS != self.shard:
                 continue
             got = json.loads(json.dumps(data_diff.one(ws, c["section"], c["q"], None)))
-            ok = data_diff.same(c["r"], got)
+            # (Jan-26 typed into a cell is the 26th of January of the year it is typed in: measured_year)
+            ok = data_diff.same(c["r"], got) or measured_year.agree(c["r"], got, data_diff.same)
             if not ok and not c.get("known"):
                 bad.append((n, c["section"], c["q"], c["r"], got))
             elif ok and c.get("known"):

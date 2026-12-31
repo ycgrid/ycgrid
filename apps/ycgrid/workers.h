@@ -4,6 +4,7 @@
 #pragma once
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -77,11 +78,13 @@ class Looked {
  public:
   // The answer of the last look for `key` (null before the first is back), and its number in *seq (it grows with every
   // answer). `look` runs on a file thread, again once the last answer is `every` seconds old, and holds what it needs
-  // by value. first_here: the first look of a key is made at once, on this thread (the folder was read a moment ago:
-  // the workbook has just been opened from it, and what is there shows with the workbook).
-  std::shared_ptr<T> Get(const std::wstring& key, double every, std::function<T()> look, uint64_t* seq = nullptr, bool first_here = false) {
+  // by value. first_wait: this thread waits that many seconds, at most, for the first answer of a key (what is in the
+  // folder shows with the workbook that was just opened from it). The look itself is never made here: the first frame
+  // can come seconds after the workbook was read, and the drive may have stopped answering meanwhile.
+  std::shared_ptr<T> Get(const std::wstring& key, double every, std::function<T()> look, uint64_t* seq = nullptr, double first_wait = 0.0) {
     const std::shared_ptr<State> st = st_;
     std::unique_lock<std::mutex> lk(st->mu);
+    bool first = false;
     if (!st->keyed || st->key != key) {  // another workbook or folder: what was found is about the last one
       st->keyed = true;
       st->key = key;
@@ -89,18 +92,7 @@ class Looked {
       st->asking = false;
       st->due = {};
       ++st->gen;
-      if (first_here) {
-        lk.unlock();
-        std::shared_ptr<T> v;
-        try {
-          v = std::make_shared<T>(look());
-        } catch (...) {
-        }
-        lk.lock();
-        st->value = std::move(v);
-        ++st->seq;
-        st->due = std::chrono::steady_clock::now() + Span(every);
-      }
+      first = true;
     }
     if (!st->asking && std::chrono::steady_clock::now() >= st->due) {
       st->asking = true;
@@ -115,12 +107,17 @@ class Looked {
           if (st->gen != gen) return;  // asked about what the window has left since
           st->asking = false;
           st->due = std::chrono::steady_clock::now() + Span(every);
-          if (!v) return;
-          st->value = std::move(v);
-          ++st->seq;
+          if (v) {
+            st->value = std::move(v);
+            ++st->seq;
+          }
         }
+        st->answered.notify_all();
         WakeWindow();
       });
+    }
+    if (first && first_wait > 0.0) {
+      st->answered.wait_for(lk, Span(first_wait), [&st, gen = st->gen] { return st->gen != gen || !st->asking; });
     }
     if (seq) *seq = st->seq;
     return st->value;
@@ -132,6 +129,7 @@ class Looked {
   }
   struct State {
     std::mutex mu;
+    std::condition_variable answered;
     bool keyed = false, asking = false;
     std::wstring key;
     std::shared_ptr<T> value;

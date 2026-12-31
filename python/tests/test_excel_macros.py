@@ -16,6 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 import macro_diff  # noqa: E402
+import measured_year  # noqa: E402
 import yc  # noqa: E402
 
 EXE = os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe")
@@ -87,7 +88,9 @@ class _Macros:
                         continue  # Excel gives a merged cell's corner, YCGrid the merged cell
                     if k == "cells":
                         keys = sorted(set(case[k]) | set(got[k]))
-                        diffs += [f"{c}: Excel {case[k].get(c)} YCGrid {got[k].get(c)}" for c in keys if not macro_diff.same(case[k].get(c), got[k].get(c))]
+                        # (a date written without its year, Value = "1/2", is in the year the line runs in: measured_year)
+                        diffs += [f"{c}: Excel {case[k].get(c)} YCGrid {got[k].get(c)}" for c in keys
+                                  if not measured_year.agree(case[k].get(c), got[k].get(c), macro_diff.same)]
                     elif case[k] != got[k]:
                         diffs.append(f"{k}: Excel {case[k]} YCGrid {got[k]}")
                 if diffs:

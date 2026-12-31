@@ -1660,6 +1660,50 @@ def Version():
         self.drive.alive(self.folder)
         self.assertTrue(self.wait(lambda: ws.Range("B2").Value == 14.0, 20), "the source wasn't read once its drive was back")
 
+    def test_the_projects_ribbon_stays_as_it_is_while_the_drive_is_away(self):
+        from yc import excel, ui
+
+        proj = os.path.join(self.folder, "proj")
+        py = os.path.join(os.path.dirname(EXE), "runtime", "python", "python.exe")
+        subprocess.run([py, "-E", "-s", "-c", f"import sys;sys.path.insert(0,r'{os.path.join(ROOT, 'python')}');from yc.cli import main;sys.exit(main())",
+                        "init", proj], check=True, capture_output=True)
+        ribbon = ('<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui" onLoad="Ribbon.OnLoad"><ribbon><tabs>'
+                  '<tab id="tabDesk" label="Desk"><group id="grpRun" label="Run"><button id="btnFlat" label="Flatten" size="large"/>'
+                  '</group></tab></tabs></ribbon></customUI>')
+        with open(os.path.join(proj, "customUI.xml"), "w", encoding="utf-8") as f:
+            f.write(ribbon)
+        os.makedirs(os.path.join(proj, "modules"), exist_ok=True)
+        with open(os.path.join(proj, "modules", "Ribbon.py"), "w", encoding="utf-8") as f:
+            f.write("from yc.excel import *\n\n\ndef OnLoad(ribbon):\n    c = Worksheets(1).Range('C1')\n    c.Value = (c.Value or 0) + 1\n")
+        self.make(os.path.join(proj, "Book.ycg"), lambda x: x.Worksheets(1).Range("A1").__setattr__("Value", 1))
+        self.open("Y:\\proj\\Book.ycg")
+        ws = excel.Worksheets(1)
+
+        def tabs():
+            return list(ui.state()["ribbon"]["tabs"])
+
+        self.assertTrue(self.wait(lambda: ws.Range("C1").Value == 1.0 and "Desk" in tabs(), 60), (ws.Range("C1").Value, tabs(), ui.errors()))
+        time.sleep(3)   # (what the host does as it starts is done)
+
+        def changed():   # (asked through the window, so it draws meanwhile, and looks)
+            return ws.Range("C1").Value != 1.0 or "Desk" not in tabs()
+
+        # the drive is gone for a moment (a stick pulled out, a share unmounted) and back: a file that couldn't be asked
+        # for was a file that isn't there, and the ribbon was loaded again when it came back, its onLoad with it
+        self.drive.unplugged()
+        self.assertFalse(self.wait(changed, 5))
+        self.drive.alive(self.folder)
+        self.assertFalse(self.wait(changed, 8), "the ribbon was loaded again")
+        self.gone()                                                   # ... and a drive that doesn't answer
+        self.assertFalse(self.wait(lambda: "Desk" not in tabs(), 25))
+        self.assertLess(self.silence, 3.0)
+        self.assertEqual(ws.Range("C1").Value, 1.0)
+        self.drive.alive(self.folder)
+        with open(os.path.join(proj, "customUI.xml"), "w", encoding="utf-8") as f:   # a file saved again is still loaded
+            f.write(ribbon.replace('label="Desk"', 'label="Desk two"'))
+        self.assertTrue(self.wait(lambda: "Desk two" in tabs() and ws.Range("C1").Value == 2.0, 120),
+                        (tabs(), ws.Range("C1").Value, [e["text"][-300:] for e in ui.errors()]))
+
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class TwoWindowsSettingsTest(unittest.TestCase):
@@ -1811,6 +1855,36 @@ class LongTextCellTest(unittest.TestCase):
         frames = max(1, conn.request("perf.stats", {})["frames"] - first)
         each = sorted(conn.request("perf.stats", {"last": frames, "each": True})["frame_cpu_each_ms"])
         self.assertLess(each[len(each) // 2], 300, f"a frame with the cell on screen: {each}")
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class EnterHeldTest(unittest.TestCase):
+    """A finger holds Enter for a tenth of a second, so the dialog that Enter opens is drawn with Enter still down. Its
+    first field didn't take the keyboard then: what was typed next went nowhere, and the text after the first Tab landed
+    a field early. A script's key is let go in the next frame, which is why nothing saw it; K: holds it as a finger does."""
+
+    def test_a_dialog_that_enter_opens_takes_what_is_typed_next(self):
+        from yc import excel, ui
+
+        p = yc.launch(hidden=True, exe=EXE, lang="en")
+        self.addCleanup(lambda: (p.terminate(), p.wait(10)))
+        conn = yc._conn.current()
+        ws = excel.Worksheets(1)
+        ws.Range("A1:B1").Value = [["Y", "X"]]
+        ws.Range("A2:B21").Value = [[i * 2.0 + i % 3, float(i)] for i in range(20)]
+        sheets = excel.Worksheets.Count
+
+        def inp(script):
+            conn.request("ui.input", {"script": script, "timeout_ms": 20000}, timeout=30)
+
+        ui.command("DataAnalysis")
+        inp("w:6|k:R|w:2|k:R|w:2|k:R|w:2|K:Enter|w:8")       # Regression, chosen in the list and opened with Enter
+        inp("t:$A$1:$A$21|k:Tab|t:$B$1:$B$21|k:Tab|k:Space|K:Enter|w:15")   # Y, X, Labels, OK
+        end = time.time() + 10
+        while time.time() < end and excel.Worksheets.Count == sheets:
+            time.sleep(0.2)
+        self.assertEqual((excel.Worksheets.Count, ui.state()["dialog"]), (sheets + 1, 0),
+                         [e["text"] for e in ui.errors()])
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
