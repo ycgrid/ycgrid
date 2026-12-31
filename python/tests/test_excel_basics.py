@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 import yc  # noqa: E402
 import excel_basics_cases as cases  # noqa: E402
+import measured_year  # noqa: E402
 
 EXE = os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe")
 LIVE = os.path.exists(EXE) and os.environ.get("YC_NO_LIVE") != "1"
@@ -230,9 +231,10 @@ class ExcelBasicsTest(unittest.TestCase):
                     want = rec["cells"].get(addr) or (["", None, "General", False] if p["merge"] else ["", None, "General"])
                     have = got[addr]
                     bad = []
-                    if not _same_formula(want[0], have[0]):
+                    # (a date without its year, "1/2" split out of a text, is in the year the case runs in: measured_year)
+                    if not measured_year.agree(want[0], have[0], _same_formula):
                         bad.append("formula")
-                    if not _same_value(want[1], have[1]):
+                    if not measured_year.agree(want[1], have[1], _same_value):
                         bad.append("value")
                     if not skip_fmt and want[2] != have[2]:
                         bad.append("numfmt")
