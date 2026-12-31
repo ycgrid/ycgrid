@@ -1071,6 +1071,13 @@ void PythonBridge::StopHost(const char* reason) {
 
 void PythonBridge::RestartHost() {
   const std::wstring dir = app_dir_;
+  // The project's folder can't be read now (its drive doesn't answer, a memory stick was pulled out): the host that
+  // runs has its code and what it holds, and nothing could start in its place. It stays. Stopped first, a Reload pressed
+  // while the network was away ended the project.
+  if (host_running_ && !dir.empty() && FileThereSoon(dir, 1000) != 1) {
+    Log(std::string("[YCGrid] ") + TR("The project's folder can't be read now, so Python goes on with the code it has. Reload again when the folder is back."), 1);
+    return;
+  }
   StopHost("restart");
   std::string err;
   if (!StartHost(dir, &err)) Log("[YCGrid]" + err, 1);

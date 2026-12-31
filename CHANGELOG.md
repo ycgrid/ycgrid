@@ -53,6 +53,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - No row is taller than 409.5 points, as in Excel, also one that fits its text: a note of 5,000 characters with Wrap
   Text made a row of 15,000 points (twenty screens), and a file pasted into one cell a row of a million pixels, whose
   copy border took hundreds of megabytes. A dashed border draws only the dashes that are on screen.
+- Reload pressed while the project's folder can't be read (its drive doesn't answer) leaves the Python that runs as it
+  is, and says so in the Immediate window. It stopped Python first, and nothing could be started in its place.
 - Reload Python, and closing, no longer wait three seconds for a Python that already hasn't answered for three.
 - File > Info and Insert > Link's Current Folder no longer ask the file system with every frame, and a custom ribbon's
   pictures are looked for once instead of with every frame.

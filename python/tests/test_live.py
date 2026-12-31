@@ -1557,6 +1557,11 @@ def Version():
         self.assertLess(self.silence, 3.0, "the window stood still while the drive didn't answer")
         self.assertEqual(children(p.pid), host, "Python was restarted")
         self.assertEqual(cells(), [started, 1.0], "the project lost what it held")
+        ui.command("ReloadPython")     # Reload pressed meanwhile: nothing could start in the host's place, so it stays
+        time.sleep(3)
+        self.assertEqual(children(p.pid), host, "Reload ended a project that couldn't be started again")
+        self.assertEqual(cells(), [started, 1.0])
+        self.assertLess(self.silence, 3.0)
         self.drive.alive(self.folder)
         time.sleep(3)
         self.assertEqual(cells(), [started, 1.0])
