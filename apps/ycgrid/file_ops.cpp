@@ -374,6 +374,19 @@ bool SameFile(const std::wstring& a, const std::wstring& b) {
   return same.wait_for(std::chrono::milliseconds(300)) == std::future_status::ready && same.get();
 }
 
+// Is the file there? 1: yes. 0: no, its folder says so. -1: can't tell now (its drive doesn't answer, or not within `ms`).
+// Asked on a file thread: a network drive that isn't there takes twenty seconds to say so.
+int FileThereSoon(const std::wstring& path, int ms) {
+  auto answer = std::make_shared<std::promise<int>>();
+  std::future<int> there = answer->get_future();
+  AskFiles([path, answer] {
+    const DWORD attrs = ::GetFileAttributesW(path.c_str());
+    const DWORD why = attrs == INVALID_FILE_ATTRIBUTES ? ::GetLastError() : 0;
+    answer->set_value(attrs != INVALID_FILE_ATTRIBUTES ? 1 : why == ERROR_FILE_NOT_FOUND || why == ERROR_PATH_NOT_FOUND ? 0 : -1);
+  });
+  return there.wait_for(std::chrono::milliseconds(ms)) == std::future_status::ready ? there.get() : -1;
+}
+
 bool OpenWorkbook(AppState& s, const std::wstring& path, const std::string& password, bool prompt, std::string* error_out) {
   FinishBackgroundSave(s, true);  // its path and "saved" state belong to the workbook it saved
   model::Workbook wb;
@@ -1074,14 +1087,17 @@ void DrawRecentList(AppState& s) {
   if (!to_pin.empty()) SetPinned(to_pin, pin_value);
   if (!to_remove.empty()) RemoveRecent(to_remove);
   if (!to_open.empty()) {
-    std::error_code ec;
-    if (SameFile(s.file_path, to_open)) {
+    const bool here = SameFile(s.file_path, to_open);
+    // (asked for half a second: a workbook on a network drive that isn't connected held this window, and the work in
+    // it, for twenty seconds, and then offered to take the workbook out of the list)
+    const int there = here ? 1 : FileThereSoon(to_open, 500);
+    if (here) {
       ui::ribbon::St().backstage = false;  // already open here: back to it
-    } else if (!std::filesystem::exists(to_open, ec)) {  // the Backstage stays: the list is seen without the entry
+    } else if (there == 0) {  // the Backstage stays: the list is seen without the entry
       const std::wstring gone = to_open;
       AskYesNo(s, "YCGrid", TR("Sorry, we couldn't find ") + ToUtf8(gone) + TR(". Is it possible it was moved, renamed or deleted?\n\nRemove it from the Recent list?"),
                [gone] { RemoveRecent(gone); });
-    } else if (WorkbookInUse(s)) {
+    } else if (WorkbookInUse(s) || there < 0) {  // (a drive that doesn't answer: the window that opens it waits, not this one)
       ui::ribbon::St().backstage = false;
       OpenInNewWindow(to_open);
     } else {
