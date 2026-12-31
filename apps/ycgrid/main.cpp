@@ -505,10 +505,13 @@ double NowMs() {
   return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
 
-std::wstring g_pending_open;  // WM_COPYDATA / drag and drop: open at the start of the next frame (never switch workbooks in the middle of message handling)
+// WM_COPYDATA / drag and drop: opened at the start of the next frame (never switch workbooks in the middle of message
+// handling). Every one of them: several workbooks opened together in Explorer, or dropped together, arrive before that
+// frame, and one name kept here was the last one's
+std::vector<std::wstring> g_pending_open;
 
 void OpenFileRequest(const std::wstring& file) {
-  if (!file.empty()) g_pending_open = file;
+  if (!file.empty()) g_pending_open.push_back(file);
   if (::IsIconic(g_app.hwnd)) ::ShowWindow(g_app.hwnd, SW_RESTORE);
   ::SetForegroundWindow(g_app.hwnd);
 }
@@ -1681,9 +1684,7 @@ void BuildFrame(double last_frame_ms) {
     g_app.new_workbook_later = false;
     app::NewWorkbook(g_app);
   }
-  if (!g_pending_open.empty()) {
-    const std::wstring f = g_pending_open;
-    g_pending_open.clear();
+  for (const std::wstring& f : std::exchange(g_pending_open, {})) {
     // a file sent by Explorer or dropped: its own window when this one holds a workbook (like Excel). The workbook this
     // window holds is here already and the window has come to the front: a double-click on it opened a second window on
     // the same file, and the one saved last silently took the other's work
@@ -2997,7 +2998,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_DROPFILES: {
       HDROP drop = reinterpret_cast<HDROP>(wparam);
       wchar_t path[MAX_PATH * 4];
-      if (::DragQueryFileW(drop, 0, path, static_cast<UINT>(std::size(path)))) OpenFileRequest(path);
+      const UINT count = ::DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+      for (UINT i = 0; i < count; ++i) {
+        if (::DragQueryFileW(drop, i, path, static_cast<UINT>(std::size(path)))) OpenFileRequest(path);
+      }
       ::DragFinish(drop);
       return 0;
     }
