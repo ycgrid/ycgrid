@@ -21,6 +21,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   that code had been saved; Python found none of its files and restarted, into a project it couldn't read: a hiccup of
   the network ended the project's feeds and what it held in memory, and it didn't come back when the drive did. The
   code that runs now stays, and code saved after the drive is back is loaded as before.
+- A workbook whose formulas read other workbooks opens without waiting for them, and a large source saved again no
+  longer holds the window while it is read: the sources are read on a thread of their own, the first time too (it
+  was done in the window's first frame). A recent workbook on a drive that doesn't answer is left to the window that
+  opens it: the click held the window, and the work in it, for twenty seconds, and then offered to take the workbook
+  out of the Recent list.
 - Save pressed again while a large workbook is still being written, and the window closed meanwhile, no longer hold
   the window until the first save is done: the second save follows the first, and the window closes once the file is
   written (it stays, with the reason, when the save fails). "Save changes?" answered with Save at closing writes the

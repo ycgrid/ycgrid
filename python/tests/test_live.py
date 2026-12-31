@@ -1439,7 +1439,9 @@ def Started():
 def Version():
     return 1
 '''
-    ADDRESS = 200   # (an address of its own for every time a drive goes away: Windows remembers one that didn't answer)
+    # an address of its own for every time a drive goes away, also in the test run before this one: Windows remembers
+    # for half a minute that an address didn't answer, and says so at once
+    ADDRESS = os.getpid() // 4 * 13 % 250
 
     def setUp(self):
         from tests.private_drive import PrivateDrive
@@ -1509,7 +1511,7 @@ def Version():
         threading.Thread(target=run, daemon=True).start()
 
     def gone(self):
-        DriveStopsAnsweringTest.ADDRESS += 1
+        DriveStopsAnsweringTest.ADDRESS = DriveStopsAnsweringTest.ADDRESS % 250 + 1
         self.drive.dead(f"192.0.2.{DriveStopsAnsweringTest.ADDRESS}")
         time.sleep(0.3)
         self.silence = 0.0
@@ -1599,6 +1601,32 @@ def Version():
         self.assertTrue(self.wait(lambda: os.path.getmtime(book) != before, 20), "the drive is back, and the save didn't write")
         self.assertTrue(self.wait(lambda: excel.ActiveWorkbook.Saved, 10))
 
+    def test_a_recent_workbook_there_is_left_to_a_window_of_its_own(self):
+        from tests.private_drive import children
+        from yc import excel, ui
+
+        self.make(os.path.join(self.folder, "OnTheDrive.ycg"), lambda x: x.Worksheets(1).Range("A1").__setattr__("Value", "there"))
+        p = self.open("Y:\\OnTheDrive.ycg")                           # so it is in this window's Recent list
+        excel.ActiveWorkbook.SaveAs(os.path.join(self.tmp, "Local.ycg"))
+        excel.Worksheets(1).Range("A5").Value = "work that isn't saved"
+        conn = yc._conn.current()
+
+        def click(x, y):
+            conn.request("ui.input", {"script": f"m:{int(x)},{int(y)}|w:2|c:{int(x)},{int(y)}|w:6", "timeout_ms": 60000}, timeout=70)
+
+        click(*ui.state()["ribbon"]["tabs"]["File"])
+        row = next(i["rect"] for i in ui.items() if i["label"].startswith("OnTheDrive.ycg"))
+        had = set(children(p.pid))
+        self.gone()
+        click(row[0] + 40, (row[1] + row[3]) / 2)                     # the drive isn't there (the VPN not connected yet)
+        time.sleep(25)
+        self.assertLess(self.silence, 3.0, "the window, and the work in it, waited for the drive")
+        state = ui.state()
+        self.assertFalse(state["dialog"], "it offered to take a workbook it couldn't reach out of the list")
+        self.assertFalse(state["ribbon"]["backstage"])
+        self.assertTrue(set(children(p.pid)) - had, "no window was started to open it")
+        self.assertEqual(excel.Worksheets(1).Range("A5").Value, "work that isn't saved")
+
     def test_a_linked_workbook_there_doesnt_hold_the_window(self):
         from yc import excel
 
@@ -1617,6 +1645,15 @@ def Version():
         self.make(src, lambda x: x.Worksheets(1).Range("A1").__setattr__("Value", 7))   # the source saved again
         yc.connect(target=self.procs[0].pid)
         self.assertTrue(self.wait(lambda: ws.Range("B2").Value == 14.0, 20), "the source saved again wasn't read")
+        # the workbook opened while its source's drive doesn't answer: it shows what it was saved with, and doesn't wait
+        self.gone()
+        self.open(os.path.join(self.tmp, "Reads.ycg"))
+        ws = excel.Worksheets(1)
+        time.sleep(25)
+        self.assertLess(self.silence, 3.0, "the window stood still when it opened: it read the source at once")
+        self.assertEqual(ws.Range("B2").Value, 10.0)
+        self.drive.alive(self.folder)
+        self.assertTrue(self.wait(lambda: ws.Range("B2").Value == 14.0, 20), "the source wasn't read once its drive was back")
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
