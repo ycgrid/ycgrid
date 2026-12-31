@@ -5,8 +5,9 @@ r"""Where a running YCGrid spends its time while the screen stutters: one thread
         [--symbols <folder with ycgrid.pdb>]
 
 Suspends the thread (the UI thread by default, the process's first; --thread takes the name YCGrid gives one of its
-threads: yc-engine, yc-engine-release, yc-snapshot-release, yc-python-host, yc-controller, yc-feed), walks its stack
-with dbghelp and ycgrid.pdb (from the exe's folder unless --symbols says otherwise), and prints the functions by the
+threads: yc-engine, yc-engine-release, yc-snapshot-release, yc-python-host, yc-python-send, yc-controller, yc-request,
+yc-feed, yc-files, yc-download), walks its stack with dbghelp and ycgrid.pdb (from the exe's folder unless --symbols says otherwise), and
+prints the functions by the
 share of samples they are on (inclusive), the ones on top (exclusive) and the most common stacks. A frame that waits
 for the engine shows std::future<...>::get under Engine::Call; an idle UI thread waits in
 NtUserMsgWaitForMultipleObjectsEx. Sample the engine thread next to see what it was busy with.

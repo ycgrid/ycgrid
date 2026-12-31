@@ -36,6 +36,7 @@
 #include "screenshot.h"
 #include "error_log.h"
 #include "watchdog.h"
+#include "workers.h"
 #include "implot.h"
 #include "net.h"
 #include "yc_ui_items.h"
@@ -49,6 +50,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <unordered_map>
 #include <cctype>
 #include <chrono>
@@ -77,6 +79,7 @@ using core::Rect;
 
 constexpr int kIconFontResource = 101;
 constexpr UINT WM_YC_SNAPSHOT = WM_APP + 1;
+std::atomic<HWND> g_wake_hwnd{nullptr};  // the window WakeWindow() wakes, while it has a loop that listens
 
 // ---- Command line -------------------------------------------------------------------
 struct Args {
@@ -502,10 +505,13 @@ double NowMs() {
   return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
 
-std::wstring g_pending_open;  // WM_COPYDATA / drag and drop: open at the start of the next frame (never switch workbooks in the middle of message handling)
+// WM_COPYDATA / drag and drop: opened at the start of the next frame (never switch workbooks in the middle of message
+// handling). Every one of them: several workbooks opened together in Explorer, or dropped together, arrive before that
+// frame, and one name kept here was the last one's
+std::vector<std::wstring> g_pending_open;
 
 void OpenFileRequest(const std::wstring& file) {
-  if (!file.empty()) g_pending_open = file;
+  if (!file.empty()) g_pending_open.push_back(file);
   if (::IsIconic(g_app.hwnd)) ::ShowWindow(g_app.hwnd, SW_RESTORE);
   ::SetForegroundWindow(g_app.hwnd);
 }
@@ -1678,14 +1684,11 @@ void BuildFrame(double last_frame_ms) {
     g_app.new_workbook_later = false;
     app::NewWorkbook(g_app);
   }
-  if (!g_pending_open.empty()) {
-    const std::wstring f = g_pending_open;
-    g_pending_open.clear();
+  for (const std::wstring& f : std::exchange(g_pending_open, {})) {
     // a file sent by Explorer or dropped: its own window when this one holds a workbook (like Excel). The workbook this
     // window holds is here already and the window has come to the front: a double-click on it opened a second window on
     // the same file, and the one saved last silently took the other's work
-    std::error_code ec;
-    if (!g_app.file_path.empty() && std::filesystem::equivalent(g_app.file_path, f, ec)) {
+    if (app::SameFile(g_app.file_path, f)) {
     } else if (app::WorkbookInUse(g_app)) {
       app::OpenInNewWindow(f);
     } else if (app::ConfirmDiscard(g_app)) {
@@ -2220,13 +2223,14 @@ struct ScriptStep {
   std::string text;
   ImGuiKey key = ImGuiKey_None;
   bool ctrl = false, shift = false, alt = false;
-  int n = 1;
+  int n = 1;  // Wait, Sleep: how long. Key: the frames it stays down
   float x = 0, y = 0, x2 = 0, y2 = 0;
 };
 std::deque<ScriptStep> g_script;  // deque: appending steps does not invalidate pointers to existing steps
 size_t g_script_pos = 0;
 int g_script_wait = 0;
 ScriptStep* g_key_release = nullptr;
+int g_key_hold = 0;  // the frames the key stays down before it is let go
 int g_click_phase = 0;
 // a scripted double-click: ImGui takes the two presses frames apart, and on a slow frame (a debug build under load)
 // they were further apart than its double-click time, two single clicks (chaos 7138: the Error Log's tab stayed docked).
@@ -2319,6 +2323,10 @@ std::string ParseScript(const std::string& src) {
       }
       default: {
         st.kind = ScriptStep::Key;
+        // K: the key stays down for six frames, as under a person's finger (a tenth of a second); k: lets it go in the
+        // next frame, which no hand does: what a key still down does to the frames after it was never seen (the dialog
+        // that Enter opened lost the keyboard of its first field)
+        st.n = tok[0] == 'K' ? 6 : 1;
         std::string k = arg;
         while (k.size() > 2 && k[1] == '-') {
           if (k[0] == 'c') st.ctrl = true;
@@ -2491,6 +2499,10 @@ void FeedScript(bool step) {
     io.MouseSingleClickDelay = g_single_delay;
   }
   if (g_key_release) {
+    if (g_key_hold > 0) {
+      --g_key_hold;
+      return;
+    }
     io.AddKeyEvent(g_key_release->key, false);
     if (g_key_release->ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, false), io.AddKeyEvent(ImGuiKey_LeftCtrl, false);
     if (g_key_release->shift) io.AddKeyEvent(ImGuiMod_Shift, false), io.AddKeyEvent(ImGuiKey_LeftShift, false);
@@ -2636,6 +2648,7 @@ void FeedScript(bool step) {
       // Windows sends Shift+Space as a typed space as well (WM_CHAR): the grid must not type it into the cell
       if (st.key == ImGuiKey_Space && st.shift && !st.ctrl && !st.alt) io.AddInputCharacter(' ');
       g_key_release = &st;
+      g_key_hold = st.n - 1;
       break;
   }
 }
@@ -2779,9 +2792,14 @@ void RenderFrame() {
     }
   }
   if (g_app.dialog != app::Dialog::None && ImGui::IsKeyDown(ImGuiKey_Enter)) {
-    // Enter is the dialog's default button (DlgOkButton): it doesn't also tick the check box the keyboard is on
+    // Enter is the dialog's default button (DlgOkButton): it doesn't also tick the check box the keyboard is on.
+    // What is given the keyboard (a dialog's first field as it opens, the next box at Tab) is left alone: Enter is still
+    // down, under a person's finger, in the frames after it opened a dialog, and NavIdItemFlags are then those of the
+    // item the keyboard was on before. The first field of a dialog that Enter opened never took the keyboard, and what
+    // was typed next went nowhere.
     ImGuiContext& g = *GImGui;
-    if (g.NavActivateId && !(g.NavIdItemFlags & ImGuiItemFlags_Inputable) && !ImGui::IsKeyDown(ImGuiKey_Space))
+    const bool given = (g.NavActivateFlags & (ImGuiActivateFlags_FromFocusApi | ImGuiActivateFlags_FromTabbing)) != 0;
+    if (g.NavActivateId && !given && !(g.NavIdItemFlags & ImGuiItemFlags_Inputable) && !ImGui::IsKeyDown(ImGuiKey_Space))
       g.NavActivateId = g.NavActivateDownId = g.NavActivatePressedId = 0;
   }
   BuildFrame(last_ms);
@@ -2995,7 +3013,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_DROPFILES: {
       HDROP drop = reinterpret_cast<HDROP>(wparam);
       wchar_t path[MAX_PATH * 4];
-      if (::DragQueryFileW(drop, 0, path, static_cast<UINT>(std::size(path)))) OpenFileRequest(path);
+      const UINT count = ::DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+      for (UINT i = 0; i < count; ++i) {
+        if (::DragQueryFileW(drop, i, path, static_cast<UINT>(std::size(path)))) OpenFileRequest(path);
+      }
       ::DragFinish(drop);
       return 0;
     }
@@ -3010,9 +3031,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_CLOSE:
       // Workbook_BeforeClose first, as in Excel (before the save prompt): its answer sends WM_CLOSE again unless cancelled
       if (g_args.frames == 0 && !g_app.close_without_asking && app::AskBeforeClose(g_app)) return 0;
-      if (g_args.frames == 0 && !g_app.close_without_asking && !app::ConfirmDiscard(g_app)) {
-        app::BeforeCloseUndone(g_app);
-        return 0;
+      if (g_args.frames == 0 && !g_app.close_without_asking) {
+        const int go = app::ConfirmClose(g_app);  // 2: once the save being written is there (FinishBackgroundSave)
+        if (go == 0) app::BeforeCloseUndone(g_app);
+        if (go != 1) return 0;
       }
       ::DestroyWindow(hwnd);
       return 0;
@@ -3361,6 +3383,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   if (g_args.demo) g_app.engine->Post(FillDemo);
   if (g_args.big_data) g_app.engine->Post(FillBigData);
   g_app.engine->on_publish = [hwnd] { ::PostMessageW(hwnd, WM_YC_SNAPSHOT, 0, 0); };
+  g_wake_hwnd = hwnd;
   g_app.python = std::make_unique<app::PythonBridge>(g_app);
   engine::Document::on_python_needed = [] { g_app.python->StartHostForFormulas(); };
   g_app.engine->on_changes = [](const std::vector<engine::CellChange>& ch, const engine::Snapshot& snap) {
@@ -3584,6 +3607,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (g_args.frames > 0 && g_frame_count >= g_args.frames) break;
   }
 
+  g_wake_hwnd = nullptr;
   app::FinishBackgroundSave(g_app, true);  // a save still writing completes before YCGrid ends
   app::FinishPrints(g_app, true);          // and so does a print
   if (g_app.python) g_app.python->CloseUi();  // Python requests waiting for the UI thread fail now (no 30 s waits)
@@ -3615,6 +3639,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
 // declared in an anonymous namespace above; defined at file scope so other files can link to them
 namespace yc::app {
+void WakeWindow() {
+  if (const HWND h = g_wake_hwnd.load()) ::PostMessageW(h, WM_YC_SNAPSHOT, 0, 0);
+}
+
+void NameThisThread(const wchar_t* name) { ::SetThreadDescription(::GetCurrentThread(), name); }
+
 ImRect CellsScreenRect(const model::Sheet& sh, const render::GridView& v, const Rect& r) { return RangeScreenRect(sh, v, r); }
 
 bool ImageSize(const std::string& bytes, int* w, int* h) {

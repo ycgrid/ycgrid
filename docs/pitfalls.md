@@ -37,6 +37,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - What is kept to save work (`RangeCache`, `SharedPivotSource`) is made only after the work it saves was done a few times,
   and is bounded by the cells it holds: a form for each window of `=AVERAGE(B2:B201)` filled 8 GB.
 - A calculation over many formulas goes through `EvaluatePendingTogether`, in manual calculation and for one sheet too.
+- What a stream is added to is bounded in bytes, not only in entries: one Error Log entry took every line a project
+  logged, all day.
 - Try a new command on 300,000 rows with formulas, on a filtered list with every other row hidden, on whole columns, and
   with a value in XFD1048576 (`scripts/scale_sweep.py`).
 
@@ -51,6 +53,11 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - A `std::thread` member is assigned and joined by one thread only; a thread's id is set before it starts working.
 - A thread that reads its owner is ended before the owner goes: cancel the wait it sits in (`CancelIoEx` on its pipe)
   and join it. Detached, it reads the freed owner when the wait returns (a script still connected as YCGrid closes).
+- The threads that calculate and draw never write into another process's pipe: the other side can stop reading (a
+  hung or paused Python), and the window stands still with it. A writer thread takes it (`WriteFrame` to the host).
+- The thread that draws asks the file system nothing by itself (a check every second, what a save needs): a network
+  drive that stopped answering holds each question for 20 s. A file thread asks (`Looked<T>`, `AskFiles`, `workers.h`).
+- A folder that can't be read now isn't a folder whose files are gone: nothing is restarted, reloaded or removed for it.
 - A click action or an `on_click` handler in Python runs beside live loops: one lock around what both change.
 - `formula::NeedCell` isn't a `std::exception`: code that evaluates outside the calculation loop catches it by name.
 - An evaluation ends by `NeedCell` as a matter of course: what is raised around one (a depth, a flag) is put back by a
@@ -139,6 +146,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   contents change. `ui.state()` names `shrinking_windows` and `clipped_windows`.
 - `SetKeyboardFocusHere` works a frame later; the cell editor activates its box on the frame it opens. Test keys one
   frame apart, as a fast typist sends them.
+- A finger holds a key six frames or more, a script's `k:` one: test what a key opens or starts with `K:`. In the frame
+  after a focus request, `NavIdItemFlags` are still the last item's.
 - Key global state by `ImHashStr`, not by `GetID` of the current window; use `GetCurrentWindowRead` outside a Begin.
 - Combo boxes go through `ui::Combo` / `ui::BeginCombo`. Model colors are ARGB, the draw list's ABGR (`Col32`).
 - `AddRect` / `AddPolyline` take thickness before flags here. ImGui's pixel size is a line height, not an em.

@@ -43,7 +43,14 @@ std::string g_stream_source;  // and from whom
 bool g_file = true;
 bool g_show = false;
 bool g_errors_only = false;
-int64_t g_text_for = -1;  // the text below was built up to this entry
+// What the window and Python keep of the log; the file has all of it. A project that logs every tick to stderr, as
+// Python's logging does, writes for hours: its pieces come less than 0.3 s apart, so one entry took them all and
+// grew for as long as YCGrid ran, and the window copied and drew it every frame.
+constexpr size_t kEntryText = size_t{16} << 10;  // of one entry: what a burst writes past it goes on in a new entry
+constexpr size_t kAllText = size_t{1} << 20;     // of all entries: the oldest go
+size_t g_bytes = 0;                              // the entries' texts together
+uint64_t g_version = 0;                          // counts every change of the entries
+uint64_t g_text_version = ~uint64_t{0};          // the text below was built from this version
 bool g_text_errors_only = false;
 std::string g_text;
 
@@ -106,8 +113,20 @@ void AppendToFile(const ErrorEntry& e) {
 void Add(ErrorEntry e) {
   e.id = g_next++;
   AppendToFile(e);  // nothing when ErrorLogFolder() is ""
+  if (e.text.size() > kEntryText) {
+    size_t cut = kEntryText;
+    while (cut > 0 && (static_cast<unsigned char>(e.text[cut]) & 0xC0) == 0x80) --cut;  // between two characters
+    const size_t more = e.text.size() - cut;
+    e.text.resize(cut);
+    e.text += "\n... (" + std::to_string(more) + TR(" more bytes)");
+  }
+  g_bytes += e.text.size();
   g_entries.push_back(std::move(e));
-  while (g_entries.size() > 2000) g_entries.pop_front();
+  while (g_entries.size() > 2000 || (g_bytes > kAllText && g_entries.size() > 1)) {
+    g_bytes -= g_entries.front().text.size();
+    g_entries.pop_front();
+  }
+  ++g_version;
 }
 
 }  // namespace
@@ -132,10 +151,14 @@ void ReportErrorStream(const std::string& source, const std::string& text) {
   const double t = Now();
   // a piece that starts a new error (a traceback, "[where] Error: ...", "Exception in thread ...") is its own entry
   const bool starts_new = text.rfind("Traceback", 0) == 0 || text.rfind("[", 0) == 0 || text.rfind("Exception", 0) == 0;
-  if (!starts_new && !g_entries.empty() && g_stream_source == source && g_stream_at >= 0 && t - g_stream_at < 0.3) {
+  if (!starts_new && !g_entries.empty() && g_stream_source == source && g_stream_at >= 0 && t - g_stream_at < 0.3 &&
+      g_entries.back().text.size() + text.size() < kEntryText) {
     // the same burst (a traceback written line by line): one entry; the file gets the piece as a continuation
     ErrorEntry& last = g_entries.back();
+    const size_t before = last.text.size();
     last.text += (last.text.empty() || last.text.back() == '\n' ? "" : "\n") + text;
+    g_bytes += last.text.size() - before;
+    ++g_version;
     if (!ErrorLogFolder().empty()) {
       const std::string day = Stamp(last.time, true).substr(0, 10);
       std::ofstream f(fs::path(ErrorLogFolder()) / ("errors-" + day + ".log"), std::ios::binary | std::ios::app);
@@ -179,18 +202,21 @@ int ResolveErrors(const std::vector<int64_t>& ids, const std::string& note) {
   for (auto& e : g_entries) {
     if (!e.error || std::find(ids.begin(), ids.end(), e.id) == ids.end()) continue;
     e.error = false;
+    const size_t before = e.text.size();
     if (!note.empty()) e.text += std::string(e.text.empty() || e.text.back() == '\n' ? "" : "\n") + note;
+    g_bytes += e.text.size() - before;
     ++n;
   }
-  if (n) g_text_for = -1;  // the window's text is built again
+  if (n) ++g_version;
   return n;
 }
 
 void ClearErrors() {
   std::lock_guard<std::mutex> lk(g_mu);
   g_entries.clear();
+  g_bytes = 0;
   g_seen = g_next - 1;
-  g_text_for = -1;
+  ++g_version;
 }
 
 // YCGRID_ERROR_LOG=<folder> writes the log there, hidden instances included (tests, CI)
@@ -275,21 +301,20 @@ void DrawErrorWindow(AppState& s) {
   ImGui::SetNextWindowSize(ImVec2(S(780), S(440)), ImGuiCond_FirstUseEver);
   PlaceNewWindow(WindowPlace::Center);
   if (ImGui::Begin(TR("Error Log###yc_errors"), &g_show)) {
-    std::vector<ErrorEntry> all = ErrorEntries();
-    {
-      std::lock_guard<std::mutex> lk(g_mu);
-      g_seen = g_next - 1;  // shown: the status bar count goes away
-    }
     ImGui::Checkbox(TR("Errors only"), &g_errors_only);
     ImGui::SameLine();
-    const int64_t last = all.empty() ? 0 : all.back().id;
-    if (last != g_text_for || g_errors_only != g_text_errors_only) {
-      g_text.clear();
-      for (auto it = all.rbegin(); it != all.rend(); ++it) {  // newest first
-        if (!g_errors_only || it->error) g_text += EntryText(*it, true) + "\n";
+    {
+      // (built again only when an entry came, grew or went: not a copy of them all in every frame)
+      std::lock_guard<std::mutex> lk(g_mu);
+      g_seen = g_next - 1;  // shown: the status bar count goes away
+      if (g_version != g_text_version || g_errors_only != g_text_errors_only) {
+        g_text.clear();
+        for (auto it = g_entries.rbegin(); it != g_entries.rend(); ++it) {  // newest first
+          if (!g_errors_only || it->error) g_text += EntryText(*it, true) + "\n";
+        }
+        g_text_version = g_version;
+        g_text_errors_only = g_errors_only;
       }
-      g_text_for = last;
-      g_text_errors_only = g_errors_only;
     }
     if (ImGui::Button(TR("Copy All"))) {
       ImGui::SetClipboardText(g_text.c_str());

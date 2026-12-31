@@ -11,6 +11,7 @@
 #include "app_state.h"
 #include "core/i18n.h"
 #include "python_bridge.h"
+#include "workers.h"
 
 #include "commands/command_registry.h"
 #include "fonts/fonts.h"
@@ -90,9 +91,9 @@ struct Rx {
     bool tried = false;
   };
   std::map<std::wstring, Tex> textures;
+  std::map<std::string, std::wstring> image_files;  // a picture's name -> the file found for it ("": none)
   std::wstring path;
   std::filesystem::file_time_type mtime{};
-  double last_check = -10;
   std::string on_load;
   std::vector<RxTab> tabs;
   std::map<std::string, RxState> state;  // by control id
@@ -204,10 +205,10 @@ void CollectControls(const pugi::xml_node& parent, std::vector<RxControl>* out) 
   }
 }
 
-bool LoadFile(const std::wstring& path, std::string* err) {
+bool LoadXml(const std::string& xml, std::string* err) {
   Rx& x = X();
   pugi::xml_document doc;
-  const pugi::xml_parse_result res = doc.load_file(path.c_str());
+  const pugi::xml_parse_result res = doc.load_buffer(xml.data(), xml.size());
   x.tabs.clear();
   x.on_load.clear();
   if (!res) {
@@ -336,28 +337,37 @@ ImTextureID ImageFor(AppState& s, const RxControl& c) {
   std::string name = c.image;
   if (const std::string* v = Cached(c.id, "image"); v && !v->empty()) name = *v;
   if (name.empty()) return ImTextureID{};
-  const std::filesystem::path base = std::filesystem::path(x.path).parent_path();
-  const std::filesystem::path want = std::filesystem::path(FromUtf8(name));
-  std::vector<std::filesystem::path> tries;
-  if (want.is_absolute()) tries.push_back(want);
-  for (const auto& dir : {base, base / L"images", base / L"customUI" / L"images"}) {
-    tries.push_back(dir / want);
-    for (const wchar_t* ext : {L".png", L".jpg", L".bmp", L".gif", L".ico"}) tries.push_back(dir / (want.wstring() + ext));
-  }
-  for (const auto& p : tries) {
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(p, ec)) continue;
-    auto& t = x.textures[p.wstring()];
-    if (!t.tried) {
-      t.tried = true;
-      std::ifstream f(p, std::ios::binary);
-      const std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-      t.tex = TextureFromImage(bytes);
-      if (!t.tex) s.SetStatus(std::string(TR("This picture can't be read.")) + " " + ToUtf8(p.wstring()));
+  // the name's file is looked for once: its tries are some twenty questions to the folder, asked with every frame for
+  // every control with a picture (on a network drive, a round trip each)
+  auto found = x.image_files.find(name);
+  if (found == x.image_files.end()) {
+    const std::filesystem::path base = std::filesystem::path(x.path).parent_path();
+    const std::filesystem::path want = std::filesystem::path(FromUtf8(name));
+    std::vector<std::filesystem::path> tries;
+    if (want.is_absolute()) tries.push_back(want);
+    for (const auto& dir : {base, base / L"images", base / L"customUI" / L"images"}) {
+      tries.push_back(dir / want);
+      for (const wchar_t* ext : {L".png", L".jpg", L".bmp", L".gif", L".ico"}) tries.push_back(dir / (want.wstring() + ext));
     }
-    return t.tex;
+    std::wstring file;
+    for (const auto& p : tries) {
+      std::error_code ec;
+      if (!std::filesystem::is_regular_file(p, ec)) continue;
+      file = p.wstring();
+      break;
+    }
+    found = x.image_files.emplace(name, std::move(file)).first;
   }
-  return ImTextureID{};
+  if (found->second.empty()) return ImTextureID{};
+  auto& t = x.textures[found->second];
+  if (!t.tried) {
+    t.tried = true;
+    std::ifstream f(std::filesystem::path(found->second), std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    t.tex = TextureFromImage(bytes);
+    if (!t.tex) s.SetStatus(std::string(TR("This picture can't be read.")) + " " + ToUtf8(found->second));
+  }
+  return t.tex;
 }
 
 void ReleaseImages() {
@@ -365,6 +375,7 @@ void ReleaseImages() {
     if (t.tex) ReleaseTexture(t.tex);
   }
   X().textures.clear();
+  X().image_files.clear();
 }
 
 // ---- building the ribbon ----
@@ -712,38 +723,79 @@ void BuildRibbon(AppState& s) {
 
 }  // namespace
 
+namespace {
+// customUI14.xml (Excel 2010+) or customUI.xml in the project folder, as a look once a second finds it
+struct RibbonFile {
+  std::wstring path;
+  std::filesystem::file_time_type mtime{};
+  bool same = false;     // the file the ribbon was built from when the look began: not read again
+  bool unknown = false;  // the folder can't be read now: the ribbon stays as it is
+  std::string xml;
+};
+
+RibbonFile LookForRibbonFile(const std::wstring& dir, const std::wstring& have, std::filesystem::file_time_type have_mtime) {
+  RibbonFile r;
+  if (dir.empty()) return r;
+  // A folder that can't be read now (its drive doesn't answer, a memory stick pulled out) says nothing about its files,
+  // and only a folder that is there can say that the file is gone. (Not std::filesystem::exists, which takes both for
+  // a file that doesn't exist: the project's ribbon went with the drive, and its onLoad ran again when it came back.)
+  const DWORD folder = ::GetFileAttributesW(dir.c_str());
+  r.unknown = folder == INVALID_FILE_ATTRIBUTES || !(folder & FILE_ATTRIBUTE_DIRECTORY);
+  if (r.unknown) return r;
+  for (const wchar_t* name : {L"customUI14.xml", L"customUI.xml"}) {
+    const std::filesystem::path p = std::filesystem::path(dir) / name;
+    if (::GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      r.path = p.wstring();
+      break;
+    }
+    if (::GetLastError() != ERROR_FILE_NOT_FOUND) {
+      r.unknown = true;
+      return r;
+    }
+  }
+  if (r.path.empty()) return r;
+  std::error_code ec;
+  r.mtime = std::filesystem::last_write_time(r.path, ec);
+  if (ec) {
+    r.unknown = true;
+    return r;
+  }
+  r.same = r.path == have && r.mtime == have_mtime;
+  if (r.same) return r;
+  std::ifstream f(std::filesystem::path(r.path), std::ios::binary);
+  if (!f) {
+    r.unknown = true;
+    return r;
+  }
+  r.xml.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+  return r;
+}
+
+Looked<RibbonFile> g_ribbon_file;
+}  // namespace
+
 void UpdateCustomRibbon(AppState& s) {
   Rx& x = X();
-  const double now = ImGui::GetTime();
-  if (now - x.last_check > 1.0) {
-    x.last_check = now;
-    // customUI14.xml (Excel 2010+) or customUI.xml in the project folder
-    std::wstring path;
-    for (const wchar_t* name : {L"customUI14.xml", L"customUI.xml"}) {
-      const std::filesystem::path p = std::filesystem::path(s.app_dir) / name;
-      std::error_code ec;
-      if (!s.app_dir.empty() && std::filesystem::exists(p, ec)) {
-        path = p.wstring();
-        break;
-      }
+  // looked for on a file thread (workers.h): on this one, a network drive that had stopped answering held the window for
+  // twenty seconds, again and again, for as long as a workbook opened from it stayed open. The first look of a folder
+  // is waited for a second at most, so the ribbon shows with the workbook
+  const std::shared_ptr<RibbonFile> f = g_ribbon_file.Get(
+      s.app_dir, 1.0, [dir = s.app_dir, have = x.path, have_mtime = x.mtime] { return LookForRibbonFile(dir, have, have_mtime); }, nullptr,
+      /*first_wait=*/1.0);
+  if (f && !f->unknown && !f->same && (f->path != x.path || f->mtime != x.mtime)) {
+    const bool had = !x.tabs.empty() || !x.path.empty();
+    x.path = f->path;
+    x.mtime = f->mtime;
+    x.cache.clear();
+    x.state.clear();
+    x.error.clear();
+    ReleaseImages();
+    if (!x.path.empty() && !LoadXml(f->xml, &x.error)) {
+      s.SetStatus(x.error, 10);
+      if (s.python) s.python->LogSystem(x.error);
     }
-    std::error_code ec;
-    const auto mtime = path.empty() ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(path, ec);
-    if (path != x.path || mtime != x.mtime) {
-      const bool had = !x.tabs.empty() || !x.path.empty();
-      x.path = path;
-      x.mtime = mtime;
-      x.cache.clear();
-      x.state.clear();
-      x.error.clear();
-      ReleaseImages();
-      if (!path.empty() && !LoadFile(path, &x.error)) {
-        s.SetStatus(x.error, 10);
-        if (s.python) s.python->LogSystem(x.error);
-      }
-      if (!path.empty() || had) BuildRibbon(s);
-      x.host_synced = false;
-    }
+    if (!x.path.empty() || had) BuildRibbon(s);
+    x.host_synced = false;
   }
   const bool ready = s.python && s.python->HostReady();
   if (!ready) {
@@ -778,8 +830,9 @@ void SetRibbonValue(AppState& s, const std::string& key, const std::string& valu
   // visibility and item lists change the ribbon's structure
   if (what == "visible") x.dirty = true;
   if (what == "image") {
-    // a new picture name: load it on the next draw
+    // a new picture name: load it on the next draw (and look again for the files that weren't there)
     for (auto& [p, t] : x.textures) t.tried = t.tex != ImTextureID{} ? t.tried : false;
+    std::erase_if(x.image_files, [](const auto& f) { return f.second.empty(); });
   }
   if (what == "count") {
     const std::string id = key.substr(0, bar);

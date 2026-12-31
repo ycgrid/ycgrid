@@ -3,6 +3,7 @@
 // Data > Edit Links (Update Values, Change Source, Open Source, Break Link)
 #include "app_state.h"
 #include "core/i18n.h"
+#include "workers.h"
 
 #include "commands/command_registry.h"
 #include "engine/external.h"
@@ -30,27 +31,106 @@ namespace fs = std::filesystem;
 
 namespace {
 
-std::map<std::string, fs::file_time_type> g_seen;  // source path -> the write time last read
-std::string g_seen_book;                            // the workbook the times belong to
-double g_next_poll = 0;
+// What each source's file was when it was last read (the link's path and its number of sheets -> the file's time), for
+// the window and for the file thread that looks at the files. A source that wasn't found is kept as the earliest time
+// there is: said once, and read when it is there.
+struct Seen {
+  std::mutex mu;
+  std::map<std::string, fs::file_time_type> times;
+};
+const std::shared_ptr<Seen> g_seen = std::make_shared<Seen>();
+std::string g_seen_book;  // the workbook the times belong to
 int g_sel = 0;
+
+std::string SeenKey(const std::string& path, size_t sheets) { return path + "\n" + std::to_string(sheets); }
 
 std::string Lower(std::string s) {
   for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return s;
 }
 
-// where a source is: its path, else the same name next to this workbook
-std::wstring ResolveSource(const AppState& s, const std::string& path) {
+// where a source is: its path, else the same name next to the workbook (`book`: its file). Any thread.
+std::wstring ResolveSource(const std::wstring& book, const std::string& path) {
   std::error_code ec;
   const std::wstring w = FromUtf8(path);
   if (!w.empty() && fs::exists(w, ec)) return fs::absolute(w, ec).wstring();
   const std::wstring name = fs::path(w).filename().wstring();
-  if (!s.file_path.empty()) {
-    const fs::path here = fs::path(s.file_path).parent_path() / name;
+  if (!book.empty()) {
+    const fs::path here = fs::path(book).parent_path() / name;
     if (fs::exists(here, ec)) return here.wstring();
   }
   return {};
+}
+
+// a link's source as it was read
+struct LinkRead {
+  std::string from;  // the link's path, and the sheets asked for
+  size_t sheets = 0;
+  std::wstring src;  // the file found for it ("": none)
+  fs::file_time_type time = fs::file_time_type::min();  // the file's, before it was read
+  std::string error;
+  std::vector<std::map<uint64_t, core::Value>> values;
+};
+
+// Reads a link's source: the values of the sheets the workbook's formulas name. Any thread (nothing of the window).
+LinkRead ReadLink(const std::wstring& book, const std::string& path, const std::vector<std::string>& sheets) {
+  LinkRead out;
+  out.from = path;
+  out.sheets = sheets.size();
+  out.src = ResolveSource(book, path);
+  out.values.resize(sheets.size());
+  if (out.src.empty()) {
+    out.error = TR("The source wasn't found: ") + path;
+    return out;
+  }
+  const std::wstring& src = out.src;
+  std::error_code ec;
+  out.time = fs::last_write_time(src, ec);
+  model::Workbook wb;
+  bool ok = false;
+  try {
+    if (io::IsXlsxPath(src)) {
+      ok = io::ImportXlsx(src, &wb, &out.error, nullptr);
+    } else if (Lower(ToUtf8(fs::path(src).extension().wstring())) == ".csv") {
+      ok = io::ImportCsv(src, &wb, &out.error);
+      if (ok && !wb.sheets.empty()) wb.sheets[0].mut().name = ToUtf8(fs::path(src).stem().wstring());  // a CSV's one sheet has the file's name
+    } else {
+      io::LoadResult r = io::LoadYcg(src);
+      ok = r.ok;
+      if (r.needs_password) out.error = TR("The source is encrypted: open it in YCGrid to read it");
+      else if (!r.ok) out.error = r.error;
+      wb = std::move(r.wb);
+    }
+  } catch (const std::exception& e) {  // a crafted source (sizes that don't fit in memory): an error, not a crash
+    ok = false;
+    out.error = TR("The file can't be read: ") + std::string(e.what());
+  }
+  if (!ok) return out;
+  for (size_t si = 0; si < sheets.size(); ++si) {
+    const int32_t idx = wb.FindSheet(sheets[si]);
+    if (idx < 0) continue;
+    const model::Sheet& sh = *wb.sheets[static_cast<size_t>(idx)];
+    if (!sh.has_used) continue;
+    size_t n = 0;
+    engine::ForEachValueRowMajor(sh, sh.used, [&](uint32_t r, uint32_t c, const core::Value& v) {
+      if (c < 0x10000) out.values[si][(uint64_t{r} << 16) | c] = v;
+      return ++n < 4000000;
+    });
+  }
+  return out;
+}
+
+// what was read goes to the engine, and its file's time is the one seen
+void ApplyLink(AppState& s, size_t link, LinkRead&& r) {
+  {
+    std::lock_guard<std::mutex> lk(g_seen->mu);
+    g_seen->times[SeenKey(r.from, r.sheets)] = r.time;
+  }
+  const std::string resolved = r.src.empty() ? std::string() : ToUtf8(r.src);
+  const double now = static_cast<double>(std::time(nullptr));
+  s.engine->Post([link, values = std::move(r.values), now, error = std::move(r.error), resolved, from = std::move(r.from)](Document& d) mutable {
+    d.SetExternalValues(link, std::move(values), now, error, resolved, &from);
+  });
 }
 
 }  // namespace
@@ -58,54 +138,11 @@ std::wstring ResolveSource(const AppState& s, const std::string& path) {
 // read a link's source and hand its values to the engine; false with *err
 bool UpdateLink(AppState& s, size_t link, std::string* err) {
   if (!s.snap || link >= s.snap->wb.external_links->size()) return false;
-  const model::ExternalLink l = (*s.snap->wb.external_links)[link];
+  const model::ExternalLink& l = (*s.snap->wb.external_links)[link];
   if (l.path.empty()) return false;  // a broken link
-  const std::wstring src = ResolveSource(s, l.path);
-  std::string error;
-  std::vector<std::map<uint64_t, core::Value>> values(l.sheets.size());
-  model::Workbook wb;
-  if (src.empty()) {
-    error = TR("The source wasn't found: ") + l.path;
-  } else {
-    bool ok = false;
-    try {
-      if (io::IsXlsxPath(src)) {
-        ok = io::ImportXlsx(src, &wb, &error, nullptr);
-      } else if (Lower(ToUtf8(fs::path(src).extension().wstring())) == ".csv") {
-        ok = io::ImportCsv(src, &wb, &error);
-        if (ok && !wb.sheets.empty()) wb.sheets[0].mut().name = ToUtf8(fs::path(src).stem().wstring());  // a CSV's one sheet has the file's name
-      } else {
-        io::LoadResult r = io::LoadYcg(src);
-        ok = r.ok;
-        if (r.needs_password) error = TR("The source is encrypted: open it in YCGrid to read it");
-        else if (!r.ok) error = r.error;
-        wb = std::move(r.wb);
-      }
-    } catch (const std::exception& e) {  // a crafted source (sizes that don't fit in memory): an error, not a crash
-      ok = false;
-      error = TR("The file can't be read: ") + std::string(e.what());
-    }
-    if (ok) {
-      for (size_t si = 0; si < l.sheets.size(); ++si) {
-        const int32_t idx = wb.FindSheet(l.sheets[si]);
-        if (idx < 0) continue;
-        const model::Sheet& sh = *wb.sheets[static_cast<size_t>(idx)];
-        if (!sh.has_used) continue;
-        size_t n = 0;
-        engine::ForEachValueRowMajor(sh, sh.used, [&](uint32_t r, uint32_t c, const core::Value& v) {
-          if (c < 0x10000) values[si][(uint64_t{r} << 16) | c] = v;
-          return ++n < 4000000;
-        });
-      }
-    }
-  }
-  std::error_code ec;
-  if (!src.empty()) g_seen[l.path] = fs::last_write_time(src, ec);
-  const std::string resolved = src.empty() ? std::string() : ToUtf8(src);
-  const double now = static_cast<double>(std::time(nullptr));
-  s.engine->Post([link, values = std::move(values), now, error, resolved, from = l.path](Document& d) mutable {
-    d.SetExternalValues(link, std::move(values), now, error, resolved, &from);
-  });
+  LinkRead r = ReadLink(s.file_path, l.path, l.sheets);
+  const std::string error = r.error;
+  ApplyLink(s, link, std::move(r));
   if (err) *err = error;
   return error.empty();
 }
@@ -127,31 +164,63 @@ bool UpdateAllLinks(AppState& s, std::string* first_err) {
 void UpdateLinksUi(AppState& s) {
   if (!s.snap) return;
   const auto& links = *s.snap->wb.external_links;
-  // another workbook (opened, or new): read its links' sources once
+  // Another workbook (opened, or new): none of its sources has been read. The look below reads each once, as it reads
+  // one that was saved again; until then the cells show what the workbook was saved with.
   const std::string book = ToUtf8(s.file_path);
   if (book != g_seen_book) {
     g_seen_book = book;
-    g_seen.clear();
-    if (!links.empty()) UpdateAllLinks(s, nullptr);
-    return;
+    std::lock_guard<std::mutex> lk(g_seen->mu);
+    g_seen->times.clear();
   }
-  // a source saved again (also from another YCGrid window): read it again, like Excel's live links
+  // A source saved again (also from another YCGrid window) is read again, like Excel's live links. A file thread looks
+  // at the sources every two seconds and reads those that aren't as they were read (workers.h). Looked at and read on
+  // this thread, a source on a network drive that had stopped answering held the window for twenty seconds, again and
+  // again and when the workbook opened, and a large source held it for as long as it took to read.
   if (links.empty()) return;
-  if (ImGui::GetTime() < g_next_poll) {
-    ui::RequestRedrawIn(g_next_poll - ImGui::GetTime());  // an idle window still looks again
-    return;
+  ui::RequestRedrawIn(2.0);  // an idle window still looks again
+  struct Ask {
+    std::string path;
+    std::vector<std::string> sheets;
+  };
+  std::vector<Ask> asks;
+  std::wstring key = s.file_path;
+  for (const auto& l : links) {
+    if (l.path.empty()) continue;
+    asks.push_back({l.path, l.sheets});
+    key += L"\n" + FromUtf8(l.path) + L"\n" + std::to_wstring(l.sheets.size());
   }
-  g_next_poll = ImGui::GetTime() + 2.0;
-  for (size_t i = 0; i < links.size(); ++i) {
-    if (links[i].path.empty()) continue;
-    const std::wstring src = ResolveSource(s, links[i].path);
-    if (src.empty()) continue;
-    std::error_code ec;
-    const auto t = fs::last_write_time(src, ec);
-    auto it = g_seen.find(links[i].path);
-    if (it == g_seen.end() || it->second != t) UpdateLink(s, i, nullptr);
+  static Looked<std::vector<LinkRead>> looked;
+  static uint64_t acted_on = 0;
+  uint64_t seq = 0;
+  const auto found = looked.Get(
+      key, 2.0,
+      [asks = std::move(asks), book = s.file_path, seen = g_seen] {
+        std::vector<LinkRead> out;
+        for (const Ask& a : asks) {
+          const std::wstring src = ResolveSource(book, a.path);
+          std::error_code ec;
+          const auto t = src.empty() ? fs::file_time_type::min() : fs::last_write_time(src, ec);
+          if (ec) continue;  // can't tell now
+          {
+            std::lock_guard<std::mutex> lk(seen->mu);
+            const auto it = seen->times.find(SeenKey(a.path, a.sheets.size()));
+            if (it != seen->times.end() && it->second == t) continue;
+          }
+          out.push_back(ReadLink(book, a.path, a.sheets));
+        }
+        return out;
+      },
+      &seq);
+  if (!found || seq == acted_on) return;
+  acted_on = seq;
+  for (LinkRead& r : *found) {
+    for (size_t i = 0; i < links.size(); ++i) {
+      if (links[i].path != r.from || links[i].sheets.size() != r.sheets) continue;
+      ApplyLink(s, i, std::move(r));
+      break;
+    }
   }
-  ui::RequestRedrawIn(2.0);
+  found->clear();
 }
 
 void RegisterLinkCommands(AppState& s) {
@@ -252,7 +321,7 @@ void DrawLinksDialog(AppState& s) {
     }
   }
   if (ImGui::Button(TR("Open Source"), bw)) {
-    const std::wstring src = ResolveSource(s, links[cur].path);
+    const std::wstring src = ResolveSource(s.file_path, links[cur].path);
     if (src.empty()) s.ShowError("YCGrid", TR("The source wasn't found: ") + links[cur].path);
     else OpenInNewWindow(src);
   }

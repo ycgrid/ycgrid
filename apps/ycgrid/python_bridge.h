@@ -99,10 +99,30 @@ class PythonBridge final : public engine::ExternalProvider {
   void SetBeforeCloseDone(bool v) { before_close_done_ = v; }
   void RunMacro(const std::string& name);
   // liveness of the host (safety): a ping it answers from its event loop; a busy or hung host doesn't answer
-  void PingHost() { Notify("ping", io::MV::Map()); }
+  void PingHost() {
+    double none = 0;
+    unanswered_since_.compare_exchange_strong(none, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    Notify("ping", io::MV::Map());
+  }
   void NotifyHost(const std::string& method, const io::MV& params) { Notify(method, params); }
   double LastPong() const { return last_pong_.load(); }  // steady-clock seconds; 0 = never
   bool HostCrashed() const { return host_crashed_.load(); }  // it exited without being asked to (until the next start)
+  // A thread of its own that works with the bridge (code completion asking the host, the debugger's start) holds one
+  // of these for as long as it does, made before the thread starts: the bridge waits for them before it goes.
+  class Use {
+   public:
+    explicit Use(PythonBridge* b) : b_(b) { ++b_->uses_; }
+    Use(Use&& o) noexcept : b_(o.b_) { o.b_ = nullptr; }
+    Use(const Use&) = delete;
+    Use& operator=(const Use&) = delete;
+    ~Use() {
+      if (b_) --b_->uses_;
+    }
+
+   private:
+    PythonBridge* b_;
+  };
+  bool Closing() const { return closing_.load(); }  // YCGrid is ending: nothing new is asked of the bridge
   void InstallPackages(bool always);
   // shown=false: code run for a dialog or a script (host.eval with shown=false): its errors go to the Error Log, not only the Immediate window
   void ConsoleEval(const std::string& code, bool shown = true);
@@ -207,29 +227,47 @@ class PythonBridge final : public engine::ExternalProvider {
     std::mutex chan_mu;
     std::vector<std::shared_ptr<DataChannel>> channels;  // closed with the connection
     std::shared_ptr<DataChannel> out;  // table.read: the last table read, for the client to copy (grows as needed)
+    // The host's connection: what YCGrid tells the host waits here, and a thread of its own writes it. A host can stop
+    // reading (hung in a library that keeps Python's lock, stopped on a debugger's breakpoint), and the threads that
+    // calculate and draw must never wait for it.
+    struct Frame {
+      std::string bytes;  // with its length in front
+      bool skip_at_end;   // a function's call, a tick: nobody reads its answer once the host is told to end
+    };
+    std::mutex send_mu;
+    std::condition_variable send_work, send_room;  // the writer: something to write; a sender that waits: room
+    std::deque<Frame> send;
+    size_t send_bytes = 0;
+    uint64_t send_dropped = 0;  // messages that found more waiting than kHostSendLimit
+    bool send_stop = false, send_done = false;
   };
 
   void HostReaderLoop(std::shared_ptr<Conn> c, HANDLE process);
+  void HostWriterLoop(std::shared_ptr<Conn> c);
+  void StopHostWriter(Conn& c);
   void ConnClosed(const Conn& c);  // its figures close (or show "(stopped)")
   std::atomic<int64_t> next_conn_{1};
   void ControllerLoop();
   // A controller's connection and the thread that serves it. The bridge ends these threads before it goes: a thread
   // left in its read (a script stays connected while its YCGrid closes) would go on with a bridge that was freed.
   struct CtlWorker {
-    struct End {
-      std::mutex mu;
-      bool done = false;  // the thread has closed its pipe and reads nothing of the bridge any more
-      bool left = false;  // the bridge stopped waiting for the thread: it touches nothing of the bridge from here on
-    };
     std::thread th;
     std::shared_ptr<Conn> c;
-    std::shared_ptr<End> end = std::make_shared<End>();
+    std::shared_ptr<std::atomic<bool>> done = std::make_shared<std::atomic<bool>>(false);  // the thread is out of the bridge
   };
-  void ServeController(std::shared_ptr<Conn> c, CtlWorker::End& end);
+  void ServeController(std::shared_ptr<Conn> c);
+  void FailJobs(const char* why);  // what waits for the host's answer to a job gets this instead
+  bool FeedRunnersLeft();          // a feed's thread that StopFeeds couldn't end is still at work (python_feeds.cpp)
+  [[noreturn]] void LeaveNow();
+  std::atomic<int> uses_{0};
+  std::atomic<bool> closing_{false};
   bool ReadFrame(Conn& c, std::string* out);
-  bool WriteFrame(Conn& c, const std::string& data);
+  // To a controller: written here. To the host: handed to its writer thread, and this returns at once; wait: until
+  // little enough waits for the host (for a thread that may wait: the one that answers the host's own requests, the one
+  // that sends a subscription's ticks), instead of being dropped when too much does. False: the connection is gone.
+  bool WriteFrame(Conn& c, const std::string& data, bool wait = false, bool skip_at_end = false);
   void Reply(Conn& c, int64_t id, const io::MV* err_code, const std::string& err_msg, const io::MV& result);
-  void Notify(const std::string& method, const io::MV& params);
+  void Notify(const std::string& method, const io::MV& params, bool wait = false);
   // request dispatch: returns the result; sets err_code / err_msg on failure
   io::MV Dispatch(Conn& c, const std::string& method, const io::MV& p, std::string* err_code, std::string* err_msg);
   // controls, charts, panels, containers, layout (python_bridge_objects.cpp)
@@ -251,6 +289,7 @@ class PythonBridge final : public engine::ExternalProvider {
   };
   BindInbox bind_inbox_;
   std::atomic<double> last_pong_{0};
+  std::atomic<double> unanswered_since_{0};  // when the oldest ping the host hasn't answered was sent (0: none waits)
   std::atomic<bool> host_crashed_{false};
   // queues a decoded frame for the engine (bind.frame and replays); wait = backpressure while the engine is behind
   void EnqueueFrame(std::shared_ptr<engine::ColumnFrame> frame, bool wait);
@@ -318,6 +357,7 @@ class PythonBridge final : public engine::ExternalProvider {
   void StopFeeds();
   void RunFeed(Feed* f, const std::wstring& ycdir, const std::wstring& app_dir);
   std::vector<std::unique_ptr<Feed>> feeds_;
+  std::vector<std::unique_ptr<Feed>> feeds_left_;  // their threads didn't end when StopFeeds asked, and still use them
 
   AppState& s_;
   std::wstring app_dir_;
@@ -331,6 +371,7 @@ class PythonBridge final : public engine::ExternalProvider {
   HANDLE host_process_ = nullptr;
   HANDLE job_ = nullptr;
   std::thread host_thread_;
+  std::thread host_writer_;  // started and joined with host_thread_
   std::atomic<bool> host_running_{false}, host_ready_{false}, stopping_{false};
   std::atomic<bool> host_opened_{false};  // Workbook_Open has finished
   std::atomic<bool> no_project_{false};   // SetNoProject
@@ -410,7 +451,7 @@ class PythonBridge final : public engine::ExternalProvider {
   bool startup_open_ = false;
   TopicSubs topic_subs_{[this](const io::MV& b) {
                           if (!host_ready_) return false;
-                          Notify("topic.ticks", b);
+                          Notify("topic.ticks", b, true);  // (its thread waits for a slow host: the lists it keeps are bounded)
                           return true;
                         },
                         [this] { return host_ready_.load(); }};

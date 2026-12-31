@@ -7,6 +7,123 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.18.6 (2027-01-01)
+
+YCGrid goes on when what is around it doesn't. A network drive that stops answering no longer holds the window or
+ends a project's Python, and a Python that stops reading no longer holds the sheet. A save that fails keeps the
+AutoRecover copy, and a save over a file that another window or program has written since asks first. Windows open
+side by side keep each other's settings and recent workbooks, several workbooks opened together all open, and a
+dialog opened with the Enter key takes what is typed next.
+
+### Fixed
+- A network drive that stops answering (a VPN that dropped, a server that restarts, a laptop taken off the dock) no
+  longer holds the window, and no longer ends a project's Python. Windows takes about twenty seconds to say that such a
+  drive is gone, each time it is asked, and YCGrid asked on the thread that draws: every second for a workbook opened
+  from the drive (is there a customUI.xml? has the project's code changed?), every two seconds for a workbook whose
+  formulas read another workbook there, and at every save. The window stood still for twenty seconds at a time for as
+  long as the drive was away, without anybody touching it, and Windows offered to end the program with what wasn't
+  saved. These questions are now asked on threads of their own, and so is everything a save asks: the window goes on,
+  a save says "The network drive or folder doesn't answer, so the file is not saved", and the workbook stays to be
+  saved.
+- A project's folder that can't be read for a moment is no longer taken for code that was deleted. YCGrid told Python
+  that code had been saved; Python found none of its files and restarted, into a project it couldn't read: a hiccup of
+  the network ended the project's feeds and what it held in memory, and it didn't come back when the drive did. The
+  code that runs now stays, and code saved after the drive is back is loaded as before.
+- A project's ribbon (customUI.xml) stays as it is while its drive is away. A drive gone for a moment (a memory stick
+  pulled out, a share unmounted) was a ribbon file that isn't there: the ribbon was loaded again when the drive came
+  back, its `onLoad` with it. And the first look for that file, as a workbook opens, no longer holds the window when
+  the drive stops answering just then.
+- A save that fails no longer takes the AutoRecover copy with it. A save cleared "unsaved" before its file was written,
+  and the copy of the unsaved work was deleted at that moment: when the save then failed (a network drive that
+  didn't answer, a read-only file), or YCGrid ended while the file was being written, what had been typed since the
+  last save that worked was neither in the file nor in a copy. The copy stays until a save is known to be written,
+  and a new one is made at once when a save fails.
+- A workbook whose formulas read other workbooks opens without waiting for them, and a large source saved again no
+  longer holds the window while it is read: the sources are read on a thread of their own, the first time too (it
+  was done in the window's first frame). A recent workbook on a drive that doesn't answer is left to the window that
+  opens it: the click held the window, and the work in it, for twenty seconds, and then offered to take the workbook
+  out of the Recent list.
+- Save pressed again while a large workbook is still being written, and the window closed meanwhile, no longer hold
+  the window until the first save is done: the second save follows the first, and the window closes once the file is
+  written (it stays, with the reason, when the save fails). "Save changes?" answered with Save at closing writes the
+  file the same way.
+- A script's `SaveAs` to `.xlsx` or `.csv` writes the copy off the thread that draws, as its `Save` does: a million
+  rows held the window for seconds.
+- What one window saved in the settings stays when another window saves. Every workbook is a YCGrid of its own, and
+  each wrote all the settings, and the list of recent workbooks, as it had read them when it started: an option
+  changed in one window (the Quick Access Toolbar, AutoRecover, a trusted location) was put back by the next window
+  that saved anything, such as a function inserted there, and the workbooks one window had opened went out of Recent
+  when another saved one. A window now writes what it changed itself, and File > Open shows what the other windows
+  have opened and pinned meanwhile.
+- A save waits a second for a file that another program holds for a moment (a sync client that uploads the last save,
+  a virus scanner, the search index) before it says "is it open in another program?".
+- A dialog that the Enter key opens takes what is typed next. A finger holds Enter for a tenth of a second, and the
+  dialog it had opened (a tool chosen in Data Analysis' list, for one) was drawn with the key still down: its first
+  box didn't take the keyboard, what was typed first went nowhere, and what was typed after Tab landed a box early:
+  Regression, given its two ranges, said that the X range wasn't valid.
+- Several workbooks opened together (selected in Explorer and opened with Enter, or dropped on the window) all open.
+  A window that already showed a workbook of that folder kept one name to open, and of three workbooks one or two
+  opened; of several dropped on the window, the first.
+- A double-clicked workbook that the running window didn't take within two seconds opens in the YCGrid started for
+  it. It ended as if the file had been handed over, and nothing opened.
+- No row is taller than 409.5 points, as in Excel, also one that fits its text: a note of 5,000 characters with Wrap
+  Text made a row of 15,000 points (twenty screens), and a file pasted into one cell a row of a million pixels, whose
+  copy border took hundreds of megabytes. A dashed border draws only the dashes that are on screen, and a very long
+  wrapped text without line breaks no longer costs each frame more the longer it is (600,000 characters: half a
+  second a frame).
+- Reload pressed while the project's folder can't be read (its drive doesn't answer) leaves the Python that runs as it
+  is, and says so in the Immediate window. It stopped Python first, and nothing could be started in its place.
+- Reload Python, and closing, no longer wait three seconds for a Python that already hasn't answered for three.
+- File > Info and Insert > Link's Current Folder no longer ask the file system with every frame, and a custom ribbon's
+  pictures are looked for once instead of with every frame.
+- A save over a file that another program has written since this window read it asks first: the same workbook open
+  in a second window (a script's `yc.launch(file)`, another person on a shared folder), or a script that rewrote the
+  file. The last to save replaced what the other had saved, without a word. Where nobody can answer (a hidden
+  window, a script's `Save`) the save goes on and the Error Log has the notice.
+- YCGrid stays usable when its project's Python stops reading what YCGrid tells it: hung in a library that keeps
+  Python's lock, busy in one long call, stopped on a debugger's breakpoint. The threads that calculate and draw wrote
+  straight into the pipe to Python. Once more waited for Python than the pipe holds (a megabyte: 12,000 function
+  calls, a few seconds of a quote board whose formulas call Python functions while another script feeds it), the
+  calculation waited for Python, the window stood still a second later, and no save, Reload or Close got through:
+  only ending YCGrid did, with what wasn't saved. What YCGrid tells Python now waits in memory and a thread of its
+  own writes it. The sheet goes on, the work can be saved, the banner says that Python isn't responding, and Reload
+  starts it again. A Python that reads again gets what waited; past 256 MB the newest messages are dropped, and the
+  cells that wait for its functions ask again.
+- A script that waits for Python (a macro it ran, code it sent) is told at once when Python stops or starts again,
+  instead of waiting for its own time limit. YCGrid closed meanwhile waited five seconds for that script's thread
+  and then freed what the thread still used: a time limit that ended in that moment wrote into freed memory. So it
+  was for the thread that asks Python for the names the Immediate window completes, and the one that starts the
+  debugger. Every thread that works with the window's objects is now out of them before they go, and closing with
+  a script waiting takes three seconds, not eight. One that still can't be ended in five seconds (a request at work
+  that long) ends with the program, which has saved everything by then, instead of going on with freed memory.
+- The Error Log keeps a bounded part of what a project logs. Python's `logging` writes to stderr, and lines less
+  than 0.3 s apart count as one error: a project that logs every tick wrote into one entry for as long as YCGrid
+  ran, 50 MB an hour at 200 lines a second, copied and laid out again in every frame while the Error Log was open
+  and sent whole by `yc.ui.errors()`. An entry now takes 16 KB and the log a megabyte, the oldest entries going
+  first; the daily log file still has every line.
+- A Python function's cell no longer waits for good for a result that couldn't be shown. A pandas `Timestamp` with a
+  time zone (the last tick's time, `df.index[-1]`) raised inside its conversion and a text with half a surrogate
+  pair couldn't be sent: the cell stayed on `#GETTING_DATA` with the function long returned. Such a time now arrives
+  as this machine's clock shows it, as a `datetime` with a zone does, and what can't be shown or sent gives
+  `#PYTHON!` with the reason in the Error Log.
+- A numpy time with nanoseconds that a Python function returns (a value of a pandas time column) shows its time. It
+  arrived as its count of nanoseconds, 1.8E+18.
+- A DataFrame a `@udf` function returns spills with its header, as `=PY` shows one. It arrived as its printed text,
+  in one cell.
+- A bound table shows a time zone's column by that zone's own clock, as the Data View does (`yc.data.bind`, `update`,
+  `sync`). It showed UTC: 09:30 in Taipei as 01:30. A DataFrame that `=PY` or a function returns does the same.
+- `Range.Value` takes a `Fraction` as its number (its text, 1/3, was read as a date) and pandas' `NA` as nothing.
+- A `=WEBSERVICE` formula filled down a long list no longer takes a thread, and its memory, for every cell that
+  waits its turn: 20,000 rows were 20,000 threads and 2.8 GB while four downloads at a time worked through them.
+  The downloads wait in one list now, the pictures of `=IMAGE` with them; and YCGrid closed while a slow picture
+  still loads no longer leaves a thread with the freed picture cache.
+- Scripts that connect to one YCGrid at the same instant all get through (`Workbooks("Other.ycg")` from a host and
+  its feed at once, extra connections a script opens): the pipe is busy for a moment while YCGrid takes one of them,
+  and the others failed with "Invalid argument" instead of trying again.
+- A change log that holds its 100,000 entries takes a new one as fast as an empty one. Each new entry moved the
+  whole log down, 1.4 ms of the calculation's time: a script that logged 20,000 orders at once held every cell for
+  half a minute.
+
 ## 0.18.5 (2026-12-30)
 
 A screen that follows a feed all day stays right and keeps its memory. Memory no longer grows with every tick where

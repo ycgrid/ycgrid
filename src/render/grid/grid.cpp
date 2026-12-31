@@ -551,6 +551,17 @@ float ColX(const Ctx& c, const Pane& p, int64_t col) {
   return p.col_x + static_cast<float>(static_cast<double>(c.sheet.cols->Offset(col) - c.sheet.cols->Offset(p.first_col)) * c.sc);
 }
 
+// The dashes of a dashed line that starts at `a` are drawn from DashesStart to DashesEnd along it: those on screen. A
+// line a million pixels long (the border of a row that a long text made that tall) was drawn dash by dash with every
+// frame, the ones nobody sees too: hundreds of megabytes of rectangles.
+float DashesStart(const ImDrawList* dl, bool horizontal, ImVec2 a, float first, float period) {
+  const float before = (horizontal ? dl->GetClipRectMin().x - a.x : dl->GetClipRectMin().y - a.y) - first;
+  return before > period ? first + std::floor(before / period) * period : first;
+}
+float DashesEnd(const ImDrawList* dl, bool horizontal, ImVec2 a, float len) {
+  return std::min(len, horizontal ? dl->GetClipRectMax().x - a.x : dl->GetClipRectMax().y - a.y);
+}
+
 void DrawBorderLine(ImDrawList* dl, model::LineStyle ls, ImU32 col, ImVec2 a, ImVec2 b, bool horizontal, float s) {
   using model::LineStyle;
   auto rect = [&](float off0, float off1) {
@@ -559,7 +570,8 @@ void DrawBorderLine(ImDrawList* dl, model::LineStyle ls, ImU32 col, ImVec2 a, Im
   };
   auto dashed = [&](float dash, float gap, float w0, float w1) {
     const float len = horizontal ? b.x - a.x : b.y - a.y;
-    for (float t = 0; t < len; t += dash + gap) {
+    const float end = DashesEnd(dl, horizontal, a, len);
+    for (float t = DashesStart(dl, horizontal, a, 0.0f, dash + gap); t < end; t += dash + gap) {
       const float e = std::min(len, t + dash);
       if (horizontal) dl->AddRectFilled(ImVec2(a.x + t, a.y + w0), ImVec2(a.x + e, a.y + w1), col);
       else dl->AddRectFilled(ImVec2(a.x + w0, a.y + t), ImVec2(a.x + w1, a.y + e), col);
@@ -575,7 +587,8 @@ void DrawBorderLine(ImDrawList* dl, model::LineStyle ls, ImU32 col, ImVec2 a, Im
       if (horizontal) dl->AddRectFilled(ImVec2(a.x + t, a.y + w0), ImVec2(a.x + e, a.y + w1), col);
       else dl->AddRectFilled(ImVec2(a.x + w0, a.y + t), ImVec2(a.x + w1, a.y + e), col);
     };
-    for (float t = 0; t < len; t += (12.0f + 6.0f * static_cast<float>(dots)) * one) {
+    const float period = (12.0f + 6.0f * static_cast<float>(dots)) * one, end = DashesEnd(dl, horizontal, a, len);
+    for (float t = DashesStart(dl, horizontal, a, 0.0f, period); t < end; t += period) {
       seg(t, 9 * one);
       for (int k = 0; k < dots; ++k) seg(t + (12.0f + 6.0f * static_cast<float>(k)) * one, 3 * one);
     }
@@ -1247,8 +1260,27 @@ void DrawText(const Ctx& c, const model::Style& st, const CellText& ct, ImFont* 
     case model::VAlign::Distributed: y = (cell.Min.y + cell.Max.y - 1 - ts.y) * 0.5f; break;
     default: y = cell.Max.y - 1 - ts.y - std::max(0.0f, S(1) * c.zoom); break;
   }
-  const ImVec2 pos(IM_ROUND(x), IM_ROUND(y));
-  c.dl->AddText(font, px, pos, col, ct.text.c_str(), nullptr, wrap_w, &clip);
+  ImVec2 pos(IM_ROUND(x), IM_ROUND(y));
+  const char* from = ct.text.c_str();
+  const char* const text_end = from + ct.text.size();
+  const float top = std::max(clip.y, c.dl->GetClipRectMin().y);
+  const ImDrawFlags snap = c.dl->Flags;
+  if (wrap && ct.text.size() > 4096 && pos.y + px < top) {
+    // A long text taller than its row, aligned to the bottom or the middle: the lines above the cell are stepped over
+    // here. ImGui steps over them as well, but looks for the text's next line break from the start of every wrapped
+    // line: in a text without one that is the rest of the text each time, seconds a frame for a megabyte.
+    const char* nl = static_cast<const char*>(std::memchr(from, '\n', static_cast<size_t>(text_end - from)));
+    while (pos.y + px < top && from < text_end) {
+      if (nl && nl < from) nl = static_cast<const char*>(std::memchr(from, '\n', static_cast<size_t>(text_end - from)));
+      from = font->CalcWordWrapPosition(px, from, nl ? nl : text_end, wrap_w);
+      from = ImTextCalcWordWrapNextLineStart(from, text_end);
+      pos.y += px;  // (a line's height, as ImFont::RenderText counts it)
+    }
+    // (pos is where ImGui itself would be after these lines, between two pixels for most sizes: not moved to a pixel again)
+    c.dl->Flags |= ImDrawFlags_TextNoPixelSnap;
+  }
+  c.dl->AddText(font, px, pos, col, from, text_end, wrap_w, &clip);
+  c.dl->Flags = snap;
   ++c.stats.texts_drawn;
   if ((st.underline != model::Underline::None || st.strike) && !wrap) {
     const float th = std::max(1.0f, std::floor(px / 14.0f));
@@ -2715,7 +2747,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         const float len = hz ? b.x - a.x : b.y - a.y;
         dl->AddRectFilled(hz ? ImVec2(a.x, a.y - th * 0.5f) : ImVec2(a.x - th * 0.5f, a.y), hz ? ImVec2(b.x, a.y + th * 0.5f) : ImVec2(a.x + th * 0.5f, b.y),
                           IM_COL32_WHITE);
-        for (float d = -off; d < len; d += dash * 2) {
+        const float end = DashesEnd(dl, hz, a, len);
+        for (float d = DashesStart(dl, hz, a, -off, dash * 2); d < end; d += dash * 2) {
           const float d0 = std::max(0.0f, d), d1 = std::min(len, d + dash);
           if (d1 <= d0) continue;
           if (hz) dl->AddRectFilled(ImVec2(a.x + d0, a.y - th * 0.5f), ImVec2(a.x + d1, a.y + th * 0.5f), rb.color);
@@ -2737,7 +2770,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       auto ants = [&](ImVec2 a, ImVec2 b) {
         const bool hz = a.y == b.y;
         const float len = hz ? b.x - a.x : b.y - a.y;
-        for (float s = -off; s < len; s += dash * 2) {
+        const float end = DashesEnd(dl, hz, a, len);
+        for (float s = DashesStart(dl, hz, a, -off, dash * 2); s < end; s += dash * 2) {
           const float s0 = std::max(0.0f, s), s1 = std::min(len, s + dash);
           if (s1 <= s0) continue;
           if (hz) {
@@ -2767,7 +2801,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       auto dashes = [&](ImVec2 a, ImVec2 b) {
         const bool hz = a.y == b.y;
         const float len = hz ? b.x - a.x : b.y - a.y;
-        for (float d = 0; d < len; d += dash * 2) {
+        const float end = DashesEnd(dl, hz, a, len);
+        for (float d = DashesStart(dl, hz, a, 0.0f, dash * 2); d < end; d += dash * 2) {
           const float d1 = std::min(len, d + dash);
           if (hz) dl->AddRectFilled(ImVec2(a.x + d, a.y - th * 0.5f), ImVec2(a.x + d1, a.y + th * 0.5f), t.spill_border);
           else dl->AddRectFilled(ImVec2(a.x - th * 0.5f, a.y + d), ImVec2(a.x + th * 0.5f, a.y + d1), t.spill_border);

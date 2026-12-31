@@ -110,10 +110,22 @@ def serial_to_datetime(serial: float) -> _dt.datetime:
     return d
 
 
+def local_clock(value):
+    """A time that has a time zone, as this machine's clock shows it. (pandas' Timestamp is a datetime whose astimezone
+    wants the zone named: one with a zone raised here.)"""
+    plain = getattr(value, "to_pydatetime", None)
+    if plain is not None:
+        try:
+            value = plain(warn=False)  # (past the microsecond: dropped without a word, as a cell does)
+        except TypeError:
+            value = plain()
+    return value.astimezone().replace(tzinfo=None)
+
+
 def datetime_to_serial(value) -> float:
     if isinstance(value, _dt.datetime):
         if value.tzinfo is not None:
-            value = value.astimezone().replace(tzinfo=None)
+            value = local_clock(value)
         delta = value - _EPOCH
     elif isinstance(value, _dt.date):
         delta = _dt.datetime(value.year, value.month, value.day) - _EPOCH

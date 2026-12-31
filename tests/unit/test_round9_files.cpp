@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <windows.h>
@@ -169,6 +170,37 @@ TEST_CASE("A save that fails says why: a read-only file, a folder that isn't the
   const std::filesystem::path deep = dir / std::wstring(60, L'a') / std::wstring(60, L'b') / std::wstring(60, L'c') / std::wstring(60, L'd') / L"x.ycg";
   CHECK_FALSE(io::WriteFileAtomic(deep.wstring(), "x", &err));
   CHECK(err == "The path is too long for Windows (260 characters at most).");
+  yc::i18n::SetCurrent(lang);
+}
+
+TEST_CASE("A save waits a moment for a file that another program holds, and says so when it stays held") {
+  // a sync client that uploads the last save, a virus scanner, the search index: they open the file that was just
+  // written, for a moment, in a way that doesn't let it be replaced
+  const yc::i18n::Lang lang = yc::i18n::Current();
+  yc::i18n::SetCurrent(yc::i18n::Lang::En);
+  const std::wstring file = TempFile(L"held.ycg", "old");
+  auto hold = [&] { return ::CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr); };
+  auto content = [&] {
+    std::ifstream back(std::filesystem::path(file), std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(back)), std::istreambuf_iterator<char>());
+  };
+  std::string err;
+  HANDLE h = hold();
+  REQUIRE(h != INVALID_HANDLE_VALUE);
+  std::thread release([h] {
+    ::Sleep(300);
+    ::CloseHandle(h);
+  });
+  CHECK(io::WriteFileAtomic(file, "new", &err));
+  release.join();
+  CHECK(content() == "new");
+  h = hold();  // held for good: the save gives up, the file is as it was and no temporary file is left
+  REQUIRE(h != INVALID_HANDLE_VALUE);
+  CHECK_FALSE(io::WriteFileAtomic(file, "newer", &err));
+  CHECK(err == "Couldn't replace the original file (is it open in another program?)");
+  ::CloseHandle(h);
+  CHECK(content() == "new");
+  CHECK_FALSE(std::filesystem::exists(file + L".tmp~"));
   yc::i18n::SetCurrent(lang);
 }
 

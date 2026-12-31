@@ -171,6 +171,9 @@ class PythonBridge;
 struct AppState {
   HWND hwnd = nullptr;
   std::wstring file_path;
+  // the file's time of last write and its size when this window last read or wrote it (0: no file, or not known): a
+  // save over a file that another program has written since asks first (NoteFileStamp, SaveWorkbookTo)
+  uint64_t file_time = 0, file_size = 0;
   std::wstring opened_from;  // the file the workbook was opened from (also an Excel or CSV file, which opens untitled)
   bool headless = false;      // --hidden: no window on screen, no AutoRecover copies or recovery pane (CI, agents)
   int alert_sounds = 0;       // the alert sounds a hidden instance would have made (ui.state's "alert_sounds"): it makes none
@@ -458,7 +461,6 @@ struct AppState {
   std::string python_status;      // Application.StatusBar
   bool show_console = false;      // Immediate window
   int64_t project_stamp = 0;      // last modification time of the .py files (reload on save)
-  double project_poll_at = 0.0;
   std::string inputbox_title, inputbox_prompt, inputbox_text;
   std::function<void(bool, const std::string&)> inputbox_done;
 
@@ -961,6 +963,8 @@ void AutoRecoverOnExit();             // a clean exit removes this session's Aut
 // its AutoRecover copy at once, on this thread. Windows ends the program seconds after asking, and what was typed since
 // the last copy (up to its interval, ten minutes) went with it
 void AutoRecoverNow(AppState& s);
+void AutoRecoverSaveBegan();              // a save has cleared "unsaved": the copy stays until its file is known to be written
+void AutoRecoverSaveEnded(bool written);  // ... it is, or it couldn't be (a new copy is made at once)
 void DrawRecoveryPane(AppState& s);
 bool HandleImeMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRESULT* result);
 void UpdateIme(AppState& s);
@@ -976,18 +980,50 @@ void StyleFormatDone(AppState& s, bool ok);
 std::string StyleFormatCode();  // the number style's own code (Comma: #,##0.00...) while its Format... is open
 std::vector<std::string> ThemeMenuIds(int which);  // 0 themes, 1 colors, 2 fonts
 bool SaveWorkbookTo(AppState& s, std::wstring path, int filter = 1, bool background = false);  // no dialog (filter 2 = CSV)
+void NoteFileStamp(AppState& s);  // the workbook's file as it is now is the one this window knows
+bool SameFile(const std::wstring& a, const std::wstring& b);  // one file? (never holds the window for a drive that doesn't answer)
+int FileThereSoon(const std::wstring& path, int ms);  // 1 there, 0 not there, -1 can't tell now (asked for `ms` at most)
 bool IsYcgSavePath(const std::wstring& path);  // not .xlsx / .csv / .txt / .tsv: saved as a .ycg
 void FinishBackgroundSave(AppState& s, bool wait);  // every frame (wait=false); before exiting or replacing the workbook (true)
-// a .ycg save in three steps: prepare and finish on the UI thread, the write (the slow part) on any thread, so a
-// save asked for by Python doesn't stop the screen
+bool SaveUnderWay();  // a save a person asked for is still being written
+int ConfirmClose(AppState& s);  // WM_CLOSE: 0 = not closed, 1 = close now, 2 = once the save being written is there
+void ResumeClose(AppState& s, bool asked);  // ... it is: the close goes on (asked: unsaved changes were answered with Save)
+// A save in three steps: prepare and finish on the UI thread; the write on any thread, with everything a save asks the
+// file system (the folder, the file as another program may have left it, the Python project that goes along). The
+// screen goes on meanwhile: for a large workbook, and for a network drive that takes twenty seconds to say it is gone.
 struct YcgSave {
   std::wstring path;
   std::string layout_json;
   std::shared_ptr<const engine::Snapshot> snap;
+  std::wstring known_path;                 // the workbook's file as this window knows it (NoteFileStamp)
+  uint64_t known_time = 0, known_size = 0;
+  bool ask = false;         // a person saves: a file that another program has changed isn't replaced before they say so
+  bool replace = false;     // ... and they said so
+  bool background = false;  // written on a thread of its own (FinishBackgroundSave finishes it)
+  bool was_dirty = false;
+  int old_format = 0;       // the file's older format: a backup is kept before its first save in this one
+  std::wstring code_from;   // Save As to another folder: the folder whose Python project goes along
+};
+struct YcgSaved {
+  bool ok = false;
+  std::string err;
+  bool changed_elsewhere = false;  // another program has written the file since (with ok false and no err: not written, ask)
+  uint64_t time = 0, size = 0;     // the file as the write left it
+  bool code_copied = false;
 };
 YcgSave PrepareYcgSave(AppState& s, std::wstring path);
-bool WriteYcgSave(const YcgSave& plan, std::string* err);
-bool FinishYcgSave(AppState& s, const YcgSave& plan, bool ok, const std::string& err);
+YcgSaved WriteYcgSave(const YcgSave& plan);
+bool FinishYcgSave(AppState& s, const YcgSave& plan, const YcgSaved& done);
+// a copy as .xlsx or .csv, in the same three steps
+struct CopySave {
+  std::wstring path;
+  bool csv = false;
+  uint32_t sheet = 0;
+  std::shared_ptr<const engine::Snapshot> snap;
+};
+CopySave PrepareCopySave(AppState& s, std::wstring path, int filter);
+bool WriteCopySave(const CopySave& c, std::string* err);
+bool FinishCopySave(AppState& s, const CopySave& c, bool ok, const std::string& err);
 std::wstring NewProjectWorkbookPath();  // <projects folder>\BookN\BookN.ycg in a folder that doesn't exist yet
 bool ExportCsvDialog(AppState& s);
 bool ConfirmDiscard(AppState& s);  // asks when there are unsaved changes; returns false = cancel

@@ -339,8 +339,9 @@ flowchart LR
 | UI (main thread) | Win32 message loop, ImGui + ImPlot, D3D11 (every swap chain of the main and floating windows), input state machine, IME, clipboard, running Python's view requests (`PythonBridge::OnUi`) at the start of a frame |
 | Engine (`yc-engine`) | runs the command queue in order (`Engine::Loop`), schedules recalculation, publishes snapshots |
 | Calc workers × N | parallel evaluation in waves (ADR 0002); N = logical cores − 2 (`core::ParallelFor`) |
-| YCP (`yc-python-host`, `yc-controller` and one thread per controller connection) | reads the host's pipe; listens on the controller pipe; decodes requests, answers reads from the snapshot, turns writes into engine commands, sends events and UDF batches to the host |
+| YCP (`yc-python-host`, `yc-python-send`, `yc-controller` and one thread per controller connection, `yc-request`) | reads the host's pipe; writes what the other threads queue for the host (events, function calls: none of them waits for a host that stopped reading); listens on the controller pipe; decodes requests, answers reads from the snapshot, turns writes into engine commands |
 | Data feeds (`yc-feed`, one per feed) | starts a data feed process, logs its output and restarts it (§13.13) |
+| Files and downloads (`yc-files`, `yc-download`, at most four each, `workers.h`) | ask the file system what the window wants to know by itself (the project's code changed, a linked workbook saved, `customUI.xml`), so that a network drive that stopped answering holds one of them and not the window; fetch `WEBSERVICE` and `IMAGE`. A save a person asks for is written on a thread of its own |
 | Releasers (`yc-engine-release`, `yc-snapshot-release`) | free dropped undo entries and the snapshots the UI stopped using, off the engine and UI threads |
 | Watchdog (`yc-watchdog`, `yc-dump-writer`) | notices a UI thread that stopped pumping messages and writes crash and hang dumps |
 | (external) Python host and other clients | separate processes, see §13 |
@@ -2100,7 +2101,7 @@ As with traditional Excel, one workbook is one file that can be copied, mailed a
 
 - **Saves come from a published snapshot** (background thread): the UI doesn't freeze, and the contents are one consistent point in time; layout and view state come from the UI thread (the `LAYT` chunk).
 - **Atomic writes**: write to a temporary file in the same folder first, flush, then replace the original with `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` (`src/io/ycg.cpp`); a crash or power loss midway leaves the original untouched. Optionally keep a `.bak`.
-- **File locking**: an open file is held with "deny write to others"; another YCGrid opening the same file is told "file in use" and opens it read-only instead (same as Excel).
+- **No lock on an open file**: other programs can read and rewrite it (a pipeline that regenerates a `.csv`, a script, a second window). A save over a file that was written since this window read or wrote it asks first (`NoteFileStamp`, `SaveWorkbookTo`); where nobody can answer it goes on and the Error Log has the notice. A person's second open of a workbook brings its window to the front (`ActivateWindowWithFile`).
 - **Loading**: tile chunks are decoded in parallel; the dependency graph is rebuilt with a parallel Kahn pass. When a chunk's crc is wrong, repair mode kicks in: skip the damaged chunk, open the rest and notify the user.
 - Ways to open and save: the UI (File → Open / Save / Save As, Ctrl+O / Ctrl+S, dropping onto the window), double-clicking a `.ycg`, the command line `ycgrid.exe <file>`, Python `Workbook.Save()` / `SaveAs()`, MCP `yc_workbook_file`.
 

@@ -44,6 +44,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <cwctype>
 #include <filesystem>
@@ -481,6 +482,7 @@ void FlattenUnion(const formula::Node& n, std::vector<const formula::Node*>* out
 PythonBridge::PythonBridge(AppState& s) : s_(s) {}
 
 PythonBridge::~PythonBridge() {
+  closing_ = true;
   EndReplay(false);
   StopRecording();
   StopHost();
@@ -491,10 +493,10 @@ PythonBridge::~PythonBridge() {
     if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h);
   }
   if (ctl_thread_.joinable()) ctl_thread_.join();
-  // The threads that serve the controllers end before the bridge does. One waits in its read for as long as its
-  // script stays connected, so the read is cancelled, again until the thread has ended (a thread between two reads
-  // takes no cancel); one at work on a request gets the time to answer. A request that takes longer is left behind,
-  // and its thread reads nothing of the bridge once the request returns.
+  // Every thread that works with the bridge is out of it before the bridge goes. One that serves a controller waits
+  // in its read for as long as its script stays connected, so the read is cancelled, again until the thread has
+  // ended (a thread between two reads takes no cancel); one at work on a request gets the time to answer. One that
+  // doesn't end in that time can't be ended from outside: the process ends there (LeaveNow).
   CloseUi();  // (a request that waits for this thread fails now)
   std::vector<CtlWorker> workers;
   {
@@ -503,27 +505,16 @@ PythonBridge::~PythonBridge() {
   }
   const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   for (bool waiting = true; waiting;) {
-    waiting = false;
-    const bool late = std::chrono::steady_clock::now() > give_up;
+    waiting = uses_.load() > 0 || FeedRunnersLeft();
     for (CtlWorker& w : workers) {
-      std::lock_guard<std::mutex> lk(w.end->mu);
-      if (w.end->done) continue;
-      if (late) {
-        w.end->left = true;
-      } else {
-        ::CancelIoEx(w.c->read, nullptr);
-        waiting = true;
-      }
+      if (w.done->load()) continue;
+      ::CancelIoEx(w.c->read, nullptr);
+      waiting = true;
     }
+    if (waiting && std::chrono::steady_clock::now() > give_up) LeaveNow();
     if (waiting) ::Sleep(1);
   }
-  for (CtlWorker& w : workers) {
-    if (w.end->left) {
-      w.th.detach();
-    } else {
-      w.th.join();
-    }
-  }
+  for (CtlWorker& w : workers) w.th.join();
   // Nobody sends any more. What the feeds sent and the engine hasn't applied yet is dropped, and the engine thread
   // ends what it is at: a table's drain reads the bridge, and so does what the engine tells it of changed cells. (A
   // drain that stopped for a publish posts itself once more, after this wait's place in the queue: asked again.)
@@ -629,12 +620,34 @@ bool PythonBridge::ReadFrame(Conn& c, std::string* out) {
   return len == 0 || read_exact(out->data(), len);
 }
 
-bool PythonBridge::WriteFrame(Conn& c, const std::string& data) {
-  std::lock_guard<std::mutex> lk(c.wmu);
+namespace {
+// What may wait for a host that reads slowly or not at all. A message that finds more than the limit waiting is dropped,
+// and the host's functions are asked again once it reads; a sender that can wait does, until what waits is down to the
+// room.
+constexpr size_t kHostSendLimit = size_t{256} << 20;
+constexpr size_t kHostSendRoom = size_t{4} << 20;
+}  // namespace
+
+bool PythonBridge::WriteFrame(Conn& c, const std::string& data, bool wait, bool skip_at_end) {
   const uint32_t len = static_cast<uint32_t>(data.size());
   std::string buf(4 + data.size(), '\0');
   std::memcpy(buf.data(), &len, 4);
   std::memcpy(buf.data() + 4, data.data(), data.size());
+  if (c.host) {
+    std::unique_lock<std::mutex> lk(c.send_mu);
+    if (wait) c.send_room.wait(lk, [&c] { return c.send_stop || c.send_bytes <= kHostSendRoom; });
+    if (c.send_stop) return false;
+    if (!wait && c.send_bytes && c.send_bytes + buf.size() > kHostSendLimit) {
+      ++c.send_dropped;
+      return true;
+    }
+    c.send_bytes += buf.size();
+    c.send.push_back({std::move(buf), skip_at_end});
+    lk.unlock();
+    c.send_work.notify_one();
+    return true;
+  }
+  std::lock_guard<std::mutex> lk(c.wmu);
   DWORD put = 0;
   while (put < buf.size()) {
     DWORD k = 0;
@@ -658,10 +671,10 @@ void PythonBridge::Reply(Conn& c, int64_t id, const MV* err_code, const std::str
     w.Nil();
   }
   io::Encode(w, result);
-  WriteFrame(c, w.buf());
+  WriteFrame(c, w.buf(), true);
 }
 
-void PythonBridge::Notify(const std::string& method, const MV& params) {
+void PythonBridge::Notify(const std::string& method, const MV& params, bool wait) {
   io::MsgWriter w;
   w.Array(3);
   w.Int(2);
@@ -669,7 +682,8 @@ void PythonBridge::Notify(const std::string& method, const MV& params) {
   io::Encode(w, params);
   std::shared_ptr<Conn> h = Host();
   if (h && host_ready_) {
-    if (!WriteFrame(*h, w.buf())) host_ready_ = false;
+    const bool skip_at_end = method == "udf.call" || method == "topic.ticks" || method == "ping";
+    if (!WriteFrame(*h, w.buf(), wait, skip_at_end)) host_ready_ = false;
   } else {
     std::lock_guard<std::mutex> lk(state_mu_);
     if (pending_notes_.size() < 10000) pending_notes_.push_back(w.buf());
@@ -796,6 +810,7 @@ bool PythonBridge::StartHost(const std::wstring& app_dir, std::string* error) {
   host_crashed_ = false;
   last_pong_ = 0;
   StopHost(app_dir == app_dir_ ? "restart" : "close");  // the same project again: a restart; another one: this one closes
+  unanswered_since_ = 0;
   app_dir_ = app_dir;
   python_exe_ = FindPython(app_dir);
   const std::wstring ycdir = FindYcPackage();
@@ -922,9 +937,74 @@ bool PythonBridge::StartHost(const std::wstring& app_dir, std::string* error) {
     ::SetThreadDescription(::GetCurrentThread(), L"yc-python-host");
     HostReaderLoop(c, proc);
   });
+  host_writer_ = std::thread([this, c] {
+    ::SetThreadDescription(::GetCurrentThread(), L"yc-python-send");
+    HostWriterLoop(c);
+  });
   s_.engine->SetProvider(this);
   StartFeeds();
   return true;
+}
+
+void PythonBridge::HostWriterLoop(std::shared_ptr<Conn> c) {
+  std::string batch;
+  for (;;) {
+    uint64_t dropped = 0;
+    {
+      std::unique_lock<std::mutex> lk(c->send_mu);
+      c->send_work.wait(lk, [&c] { return c->send_stop || !c->send.empty(); });
+      if (c->send_stop) break;
+      // small messages go out together: a list of functions asked at once is thousands of them
+      batch = std::move(c->send.front().bytes);
+      c->send.pop_front();
+      while (!c->send.empty() && batch.size() + c->send.front().bytes.size() <= (size_t{1} << 18)) {
+        batch += c->send.front().bytes;
+        c->send.pop_front();
+      }
+      c->send_bytes -= batch.size();
+      if (c->send.empty()) dropped = std::exchange(c->send_dropped, 0);
+    }
+    c->send_room.notify_all();
+    bool ok = true;
+    for (size_t put = 0; ok && put < batch.size();) {
+      DWORD k = 0;
+      ok = ::WriteFile(c->write, batch.data() + put, static_cast<DWORD>(std::min<size_t>(batch.size() - put, size_t{1} << 26)), &k, nullptr) != 0 && k > 0;
+      put += k;
+    }
+    if (!ok) break;  // the host is gone, or StopHost took the write back
+    if (dropped) {
+      // the host reads again, and what it was never sent is lost to it: the cells that wait for its functions ask again
+      Log("[YCGrid] " + std::to_string(dropped) + TR(" messages to Python were dropped while it wasn't reading; its functions are asked again"), 1);
+      s_.engine->Post([names = UdfNames()](Document& d) { d.RecalcUdfCells(&names); });
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lk(c->send_mu);
+    c->send_stop = c->send_done = true;
+    c->send.clear();
+    c->send_bytes = 0;
+  }
+  c->send_room.notify_all();
+}
+
+void PythonBridge::StopHostWriter(Conn& c) {
+  {
+    std::lock_guard<std::mutex> lk(c.send_mu);
+    c.send_stop = true;
+  }
+  c.send_work.notify_all();
+  c.send_room.notify_all();
+  // A write the host never read still waits in WriteFile: taken back (asked for until the thread is out: it may have
+  // been on its way into the write)
+  while (host_writer_.joinable()) {
+    {
+      std::lock_guard<std::mutex> lk(c.send_mu);
+      if (c.send_done) break;
+    }
+    ::CancelIoEx(c.write, nullptr);
+    ::Sleep(1);
+  }
+  if (host_writer_.joinable()) host_writer_.join();
 }
 
 void PythonBridge::StopHost(const char* reason) {
@@ -936,7 +1016,7 @@ void PythonBridge::StopHost(const char* reason) {
     std::lock_guard<std::mutex> lk(host_mu_);
     c = host_;
   }
-  const bool was_ready = host_ready_.exchange(false);  // from here on Notify queues instead of writing to a closing pipe
+  const bool was_ready = host_ready_.exchange(false);  // from here on Notify keeps what it is given for the next host
   if (c && was_ready) {
     // the host runs Workbook_BeforeClose (reason "close" only) and Workbook_HostShutdown (2-second limit), then exits
     io::MsgWriter w;
@@ -948,12 +1028,31 @@ void PythonBridge::StopHost(const char* reason) {
     w.Str(reason);
     w.Str("before_close_done");  // the window already ran Workbook_BeforeClose (it could cancel there)
     w.Bool(before_close_done_.exchange(false));
+    {
+      // the calls and ticks that still wait are for nobody now: the host is told to end before it would read them (a
+      // long list of functions just asked would take longer than the host is given to end)
+      std::lock_guard<std::mutex> lk(c->send_mu);
+      for (auto it = c->send.begin(); it != c->send.end();) {
+        if (it->skip_at_end) {
+          c->send_bytes -= it->bytes.size();
+          it = c->send.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
     WriteFrame(*c, w.buf());
   }
   if (host_process_) {
-    // Workbook_HostShutdown has 2 s; a margin for the rest of the exit
-    if (::WaitForSingleObject(host_process_, 3000) != WAIT_OBJECT_0) ::TerminateProcess(host_process_, 0);
+    // Workbook_HostShutdown has 2 s; a margin for the rest of the exit. A host that has left the window's pings
+    // unanswered for three seconds isn't reading and won't read "shutdown" either: the person who pressed Reload because
+    // Python hangs waited three more seconds, with a window that stood still.
+    const double since = unanswered_since_.load();
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const bool silent = since > 0 && now - since > 3.0;
+    if (::WaitForSingleObject(host_process_, silent ? 250 : 3000) != WAIT_OBJECT_0) ::TerminateProcess(host_process_, 0);
   }
+  if (c) StopHostWriter(*c);
   {
     std::lock_guard<std::mutex> lk(host_mu_);
     host_.reset();  // nobody writes to the handles once they are closed (Windows reuses handle values at once)
@@ -972,6 +1071,13 @@ void PythonBridge::StopHost(const char* reason) {
 
 void PythonBridge::RestartHost() {
   const std::wstring dir = app_dir_;
+  // The project's folder can't be read now (its drive doesn't answer, a memory stick was pulled out): the host that
+  // runs has its code and what it holds, and nothing could start in its place. It stays. Stopped first, a Reload pressed
+  // while the network was away ended the project.
+  if (host_running_ && !dir.empty() && FileThereSoon(dir, 1000) != 1) {
+    Log(std::string("[YCGrid] ") + TR("The project's folder can't be read now, so Python goes on with the code it has. Reload again when the folder is back."), 1);
+    return;
+  }
   StopHost("restart");
   std::string err;
   if (!StartHost(dir, &err)) Log("[YCGrid]" + err, 1);
@@ -993,6 +1099,32 @@ void PythonBridge::FeedTopicSubs(const std::vector<std::pair<std::string, core::
   }
   if (subs) topic_subs_.Feed(ups);
   if (!live.empty()) PlotLiveFeed(live);
+}
+
+void PythonBridge::FailJobs(const char* why) {
+  std::map<int64_t, std::shared_ptr<std::promise<MV>>> jobs;
+  {
+    std::lock_guard<std::mutex> lk(job_mu_);
+    jobs.swap(jobs_);
+  }
+  for (auto& [id, prom] : jobs) {
+    MV r = MV::Map();
+    r.Set("ok", MV::Bool(false));
+    r.Set("error", MV::Str(why));
+    prom->set_value(std::move(r));
+  }
+}
+
+// A thread that can't be ended from outside still works with the bridge (a request a script sent a moment before
+// YCGrid closed, still at work). What the person had is saved or given up by now, so the process ends here, with
+// nothing freed under that thread: it would go on with freed memory through the rest of the way out.
+void PythonBridge::LeaveNow() {
+  if (!instance_file_.empty()) {
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(Wide(instance_file_)), ec);
+  }
+  ::TerminateProcess(::GetCurrentProcess(), 0);
+  std::abort();  // (not reached)
 }
 
 void PythonBridge::ConnClosed(const Conn& c) {
@@ -1047,6 +1179,7 @@ void PythonBridge::HostReaderLoop(std::shared_ptr<Conn> c, HANDLE process) {
   const bool expected = stopping_.load();
   host_ready_ = false;
   host_running_ = false;
+  FailJobs("The Python host stopped before it answered");
   if (!expected) {
     host_crashed_ = true;
     DWORD exit_code = 0;
@@ -1135,12 +1268,7 @@ void PythonBridge::ControllerLoop() {
     // (the threads of the connections that have closed end here: a script that connects all day leaves none behind)
     std::vector<CtlWorker> open;
     for (CtlWorker& w : ctl_workers_) {
-      bool done = false;
-      {
-        std::lock_guard<std::mutex> e(w.end->mu);
-        done = w.end->done;
-      }
-      if (done) {
+      if (w.done->load()) {
         w.th.join();
       } else {
         open.push_back(std::move(w));
@@ -1149,27 +1277,21 @@ void PythonBridge::ControllerLoop() {
     ctl_workers_ = std::move(open);
     CtlWorker w;
     w.c = c;
-    w.th = std::thread([this, c, end = w.end] {
+    w.th = std::thread([this, c, done = w.done] {
       // named, so that scripts/ui_sampler.py --thread yc-request samples a request working long on this thread
       ::SetThreadDescription(::GetCurrentThread(), L"yc-request");
-      ServeController(c, *end);
-      std::lock_guard<std::mutex> e(end->mu);
-      if (!end->left) ConnClosed(*c);
+      ServeController(c);
+      ConnClosed(*c);
       ::CloseHandle(c->read);
-      end->done = true;
+      done->store(true);
     });
     ctl_workers_.push_back(std::move(w));
   }
 }
 
-void PythonBridge::ServeController(std::shared_ptr<Conn> c, CtlWorker::End& end) {
-  // (under the lock the bridge takes to leave this thread behind: while it is held, the bridge is still there)
-  auto serving = [&] {
-    std::lock_guard<std::mutex> lk(end.mu);
-    return !end.left && !ctl_stop_;
-  };
+void PythonBridge::ServeController(std::shared_ptr<Conn> c) {
   std::string frame;
-  while (serving() && ReadFrame(*c, &frame)) {
+  while (!ctl_stop_ && ReadFrame(*c, &frame)) {
     io::MsgReader r(frame);
     MV msg;
     if (!io::Decode(r, &msg) || msg.t != MV::T::Array) break;  // out of step: closing it beats a client waiting for ever
@@ -1187,8 +1309,6 @@ void PythonBridge::ServeController(std::shared_ptr<Conn> c, CtlWorker::End& end)
       auto blocks = std::make_shared<std::atomic<uint32_t>>(0);
       engine::Engine::BlockScope scope(blocks);
       result = Dispatch(*c, msg.a[2].s, msg.a[3], &code, &err);
-      std::lock_guard<std::mutex> lk(end.mu);
-      if (end.left) return;  // YCGrid ended while the request worked: nobody waits for its answer
       // a value written to part of an array formula is ignored without an error, as Excel's Range.Value does (a
       // clear, an insert or a delete there still raises, as in Excel)
       const bool array_write = s_.engine->block_reason() == static_cast<int>(engine::BlockReason::Array) && std::string_view(msg.a[2].s) == "range.set";
@@ -1602,6 +1722,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   }
   if (m == "host.pong") {
     last_pong_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    unanswered_since_ = 0;
     return {};
   }
   if (m == "host.opened") {
@@ -1658,7 +1779,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       std::lock_guard<std::mutex> lk(state_mu_);
       notes.swap(pending_notes_);
     }
-    for (const auto& n : notes) WriteFrame(c, n);
+    for (const auto& n : notes) WriteFrame(c, n, true);
     Log(std::string(TR("[YCGrid] Python ready: ")) + python_version_ + " (" + TR("macros: ") + std::to_string(Macros().size()) + ")", 2);
     // UDF formulas may have returned #NAME? before the host was ready: calculate them again (only those calling a
     // function the host has)
@@ -2077,9 +2198,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         return MV::Int(1);
       }).i;
       if (ready == 1) {
-        auto err = std::make_shared<std::string>();
-        const bool ok = WriteYcgSave(*plan, err.get());
-        return on_ui_save([plan, ok, err](AppState& s) { return FinishYcgSave(s, *plan, ok, *err); }, ok ? std::string() : *err);
+        // (a file that another program has changed since: a script's save goes on, with the notice in the Error Log)
+        auto done = std::make_shared<YcgSaved>(WriteYcgSave(*plan));
+        return on_ui_save([plan, done](AppState& s) { return FinishYcgSave(s, *plan, *done); }, done->ok ? std::string() : done->err);
       }
     }
     if (copy) {  // SaveCopyAs: only the layout comes from the UI thread
@@ -2109,6 +2230,23 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       std::filesystem::create_directories(std::filesystem::path(wpath).parent_path(), dir_ec);
       if (!io::SaveYcg(eng.Current()->wb, wpath, opt, &err)) throw refused(err);
       return MV::Bool(true);
+    }
+    if (!wpath.empty() && !IsYcgSavePath(wpath)) {
+      // SaveAs to .xlsx or .csv: the copy is written here too, off the UI thread (a million rows held the screen for
+      // seconds, and a network drive that didn't answer for twenty)
+      auto plan = std::make_shared<CopySave>();
+      const bool ready = OnUi([plan, wpath](AppState& s) {
+        if (!s.engine || !s.snap) return MV::Bool(false);
+        FinishBackgroundSave(s, true);  // after a Save the user started
+        if (s.edit.active) CommitEdit(s, false, 0);
+        *plan = PrepareCopySave(s, wpath, 1);
+        return MV::Bool(true);
+      }).b;
+      if (ready) {
+        auto err = std::make_shared<std::string>();
+        const bool ok = WriteCopySave(*plan, err.get());
+        return on_ui_save([plan, ok, err](AppState& s) { return FinishCopySave(s, *plan, ok, *err); }, ok ? std::string() : *err);
+      }
     }
     return on_ui_save([path](AppState& s) {
       // SaveAs: SaveWorkbookTo notices the new folder and switches to that folder's Python project
@@ -3854,8 +3992,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       // a workbook open in another YCGrid: its styles as they are there now
       std::string pipe;
       for (const auto& b : OtherWorkbooks(true)) {
-        std::error_code ec;
-        if (!b.file.empty() && std::filesystem::equivalent(b.file, path, ec)) pipe = b.pipe;
+        if (SameFile(b.file, path)) pipe = b.pipe;
       }
       MergeStylesFrom(s, path, false, pipe);
       s.engine->Sync();
@@ -4502,8 +4639,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     MV r = OnUi([&err, path, password, open = m == "wb.open_window"](AppState& s) {
       trust::AutomationScope automation;  // a script opens it: Application.AutomationSecurity decides whether its code runs
       MV x = MV::Map();
-      std::error_code ec;
-      if (open && !s.file_path.empty() && std::filesystem::equivalent(s.file_path, path, ec)) {
+      if (open && SameFile(s.file_path, path)) {
         x.Set("here", MV::Bool(true));
       } else if (!WorkbookInUse(s)) {
         // an empty Book1 is replaced, like Excel

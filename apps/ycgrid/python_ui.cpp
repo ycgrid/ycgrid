@@ -9,6 +9,7 @@
 #include "proc_util.h"
 #include "settings.h"
 #include "trust.h"
+#include "workers.h"
 
 #include "app/shell_integration.h"
 #include "core/paths.h"
@@ -37,6 +38,7 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -63,33 +65,57 @@ bool HasProjectCode(const std::wstring& dir) {
   for (const wchar_t* sub : {L"sheets", L"modules"}) {
     const fs::path d = fs::path(dir) / sub;
     if (!fs::is_directory(d, ec)) continue;
-    for (const auto& e : fs::directory_iterator(d, fs::directory_options::skip_permission_denied, ec)) {
-      if (e.path().extension() == L".py") return true;
+    // (increment(ec): a folder on a network drive that goes away while it is listed is an error here, not an exception)
+    for (fs::directory_iterator it(d, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+      if (it->path().extension() == L".py") return true;
     }
   }
   return false;
 }
 
-int64_t ProjectStamp(const std::wstring& dir) {
+// Is the folder there, as far as Windows can tell now? (Not std::filesystem: it takes a network path nobody answers for
+// as a file that doesn't exist)
+bool FolderThere(const std::wstring& dir) {
+  const DWORD attr = ::GetFileAttributesW(dir.c_str());
+  return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// The time of the last change to the project's code. Nothing when the folder can't be read now (a network drive that
+// doesn't answer, a memory stick pulled out): that is no change. Taken for one, it had the host told that code was saved;
+// the host found none of its files, restarted, and couldn't read the project: a hiccup of the network ended everything
+// the project ran, its feeds and what it held in memory. Any thread.
+std::optional<int64_t> ProjectStamp(const std::wstring& dir) {
+  if (dir.empty() || !FolderThere(dir)) return std::nullopt;
   int64_t latest = 0;
-  std::error_code ec;
-  auto scan = [&](const fs::path& p, bool recursive) {
-    if (!fs::exists(p, ec)) return;
-    auto visit = [&](const fs::directory_entry& e) {
-      if (e.path().extension() == L".py" || e.path().filename() == L"requirements.txt") {
-        const auto t = fs::last_write_time(e.path(), ec).time_since_epoch().count();
-        latest = std::max<int64_t>(latest, t);
-      }
-    };
-    if (recursive) {
-      for (const auto& e : fs::recursive_directory_iterator(p, fs::directory_options::skip_permission_denied, ec)) visit(e);
-    } else {
-      for (const auto& e : fs::directory_iterator(p, ec)) visit(e);
-    }
+  bool failed = false;
+  auto visit = [&](const fs::path& f) {
+    if (f.extension() != L".py" && f.filename() != L"requirements.txt") return;
+    std::error_code ec;
+    const auto t = fs::last_write_time(f, ec).time_since_epoch().count();
+    if (ec) failed = true;
+    else latest = std::max<int64_t>(latest, t);
   };
-  scan(dir, false);
-  for (const wchar_t* sub : {L"sheets", L"modules", L"lib"}) scan(fs::path(dir) / sub, true);
+  std::error_code ec;
+  for (fs::directory_iterator it(fs::path(dir), ec), end; !ec && it != end; it.increment(ec)) visit(it->path());
+  failed = failed || ec;
+  for (const wchar_t* sub : {L"sheets", L"modules", L"lib"}) {
+    const fs::path p = fs::path(dir) / sub;
+    if (!fs::is_directory(p, ec)) continue;
+    for (fs::recursive_directory_iterator it(p, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+      visit(it->path());
+    }
+    failed = failed || ec;
+  }
+  // (a drive that went away while its folders were listed left some of them out without an error)
+  if (failed || !FolderThere(dir)) return std::nullopt;
   return latest;
+}
+
+// what the next look at the project's folder is compared with: its code as it is when its host starts
+int g_project_start = 0;
+void NoteProjectStamp(AppState& s, const std::wstring& dir) {
+  s.project_stamp = ProjectStamp(dir).value_or(0);
+  ++g_project_start;  // (a look under way was at the folder before this start: its answer isn't asked for any more)
 }
 
 // run yc.cli with this Python and yc package (any thread)
@@ -271,7 +297,7 @@ void StartPythonForWorkbook(AppState& s) {
     s.SetStatus(TR("Python couldn't start: ") + err, 10.0);
     ReportError("Python", TR("Python couldn't start"), err);
   }
-  s.project_stamp = ProjectStamp(dir);
+  NoteProjectStamp(s, dir);
 }
 
 // Alt+F11 and the other VS Code commands. The workbook and its Python code live in one folder, so a workbook that was
@@ -290,9 +316,9 @@ std::vector<std::wstring> OtherFiles(const std::wstring& dir, const std::wstring
   std::vector<std::wstring> names;
   std::error_code ec;
   const std::wstring stem = fs::path(workbook).stem().wstring();
-  for (const auto& e : fs::directory_iterator(dir, fs::directory_options::skip_permission_denied, ec)) {
-    const std::wstring name = e.path().filename().wstring();
-    if (name == L".ycgrid" || e.path().stem().wstring() == stem) continue;
+  for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+    const std::wstring name = it->path().filename().wstring();
+    if (name == L".ycgrid" || it->path().stem().wstring() == stem) continue;
     names.push_back(name);
     if (names.size() >= 6) break;
   }
@@ -526,8 +552,9 @@ void StartDebugger(AppState& s, const std::wstring& dir) {
   const HWND owner = s.hwnd;
   const bool headless = s.headless;
   s.SetStatus(TR("Starting the debugger..."), 30.0);
-  std::thread([py, dir, owner, headless] {
-    for (int k = 0; k < 300 && !py->HostReady(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  std::thread([py, dir, owner, headless, use = PythonBridge::Use(py)] {
+    for (int k = 0; k < 300 && !py->HostReady() && !py->Closing(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    if (py->Closing()) return;
     io::MV job = io::MV::Map();
     job.Set("kind", io::MV::Str("exec"));
     job.Set("code", io::MV::Str("import yc.debug\nyc.debug.start()[\"port\"]"));
@@ -553,11 +580,14 @@ void PollProjectChanges(AppState& s) {
     }
   }
   if (!s.python || !s.python->HostRunning()) return;
-  const double now = ImGui::GetTime();
   ui::RequestRedrawIn(1.0);
-  if (now < s.project_poll_at) return;
-  s.project_poll_at = now + 1.0;
-  const int64_t stamp = ProjectStamp(s.python->HostAppDir());
+  // The folder is read once a second on a file thread (workers.h). On this one, a project on a network drive cost the
+  // window a round trip for every file each second, and twenty seconds standing still whenever the drive didn't answer.
+  static Looked<std::optional<int64_t>> looked;
+  const std::wstring dir = s.python->HostAppDir();
+  const auto found = looked.Get(dir + L"\n" + std::to_wstring(g_project_start), 1.0, [dir] { return ProjectStamp(dir); });
+  if (!found || !found->has_value()) return;  // not looked yet, or the folder can't be read now
+  const int64_t stamp = **found;
   if (s.project_stamp && stamp != s.project_stamp) {
     s.project_stamp = stamp;
     if (Config().restart_on_save) {
@@ -672,7 +702,7 @@ void RunImmediate(AppState& s, const std::string& code, bool shown = true) {
       s.python->LogError(std::string(TR("[YCGrid] Python couldn't start: ")) + err);
       return;
     }
-    s.project_stamp = ProjectStamp(dir);
+    NoteProjectStamp(s, dir);
   }
   s.python->ConsoleEval(code, shown);
 }

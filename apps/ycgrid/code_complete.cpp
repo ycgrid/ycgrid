@@ -34,7 +34,7 @@ bool IsWordChar(char c) { return c == '_' || (static_cast<unsigned char>(c) >= '
 std::shared_ptr<std::future<MV>> Ask(PythonBridge* py, const std::string& code) {
   auto prom = std::make_shared<std::promise<MV>>();
   auto fut = std::make_shared<std::future<MV>>(prom->get_future());
-  std::thread([prom, py, code] {
+  std::thread([prom, py, code, use = PythonBridge::Use(py)] {
     MV p = MV::Map();
     p.Set("kind", MV::Str("complete"));
     p.Set("code", MV::Str(code));

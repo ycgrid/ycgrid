@@ -100,6 +100,22 @@ class AddressTest(unittest.TestCase):
             w([[1, 2], 3], 2, 2)                                              # a mix of rows and scalars
         with self.assertRaises(excel.ApplicationDefinedError):
             w([1, [2, 3]], 1, 2)
+        import fractions
+
+        self.assertEqual(excel._to_wire(fractions.Fraction(1, 4)), 0.25)      # a number: its text, "1/4", was a date
+        zone = dt.timezone(dt.timedelta(hours=-5))
+        there = dt.datetime(2026, 12, 30, 9, 30, tzinfo=zone)
+        here = datetime_to_serial(there.astimezone().replace(tzinfo=None))    # a time with a zone: this machine's clock
+        self.assertAlmostEqual(datetime_to_serial(there), here, places=9)
+        try:
+            import numpy as np
+            import pandas as pd
+        except ImportError:
+            return
+        self.assertAlmostEqual(datetime_to_serial(pd.Timestamp("2026-12-30 09:30", tz=zone)), here, places=9)   # (it raised)
+        self.assertIsNone(excel._to_wire(pd.NA))
+        nanos = np.array(["2026-12-30T09:30:00.000000001"], dtype="datetime64[ns]")
+        self.assertEqual(w(nanos, 1, 1), [[dt.datetime(2026, 12, 30, 9, 30)]])
 
     def test_excel_helpers(self):
         self.assertEqual(excel.Mid("YCGrid", 2, 3), "CGr")

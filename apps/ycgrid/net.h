@@ -47,7 +47,7 @@ class ImageCache {
  private:
   struct Entry;
   HWND hwnd_;
-  std::mutex mu_;
+  std::shared_ptr<std::mutex> mu_ = std::make_shared<std::mutex>();
   std::map<std::string, std::shared_ptr<Entry>> items_;
 };
 

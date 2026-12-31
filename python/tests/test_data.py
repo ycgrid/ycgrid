@@ -76,6 +76,22 @@ class FrameTest(unittest.TestCase):
         self.assertEqual(data._columns({"a": np.arange(3)})[0], ["a"])
         self.assertEqual(data._columns([{"a": 1}, {"a": 2, "b": 3}]), (["a", "b"], [[1, 2], [None, 3]]))
 
+    def test_a_time_zones_column_keeps_its_own_clock(self):
+        """Times with a time zone reach a bound table as that zone's wall-clock time, as they reach a Data View. They
+        arrived as UTC: 09:30 in Taipei showed 01:30."""
+        try:
+            import pandas as pd
+        except ImportError:
+            self.skipTest("numpy / pandas not installed")
+        times = pd.to_datetime(["2026-01-02 09:30", "2026-01-02 13:30"]).tz_localize("Asia/Taipei")
+        for df in (pd.DataFrame({"t": times, "px": [1.5, 2.5]}), pd.DataFrame({"px": [1.5, 2.5]}, index=pd.Index(times, name="t"))):
+            names, cols = data._columns(df)
+            frame, dates = data.encode_frame("T", data.REPLACE, names, cols)
+            out = decode(frame)[4]
+            self.assertAlmostEqual(out["t"][1][0], 46024 + 9.5 / 24, places=9)
+            self.assertAlmostEqual(out["t"][1][1], 46024 + 13.5 / 24, places=9)
+            self.assertTrue(dates[names.index("t")])
+
     def test_lengths_must_match(self):
         with self.assertRaises(data.YcError):
             data.encode_frame("T", data.UPSERT, ["a", "b"], [[1, 2], [1]])

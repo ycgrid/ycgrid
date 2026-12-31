@@ -3,6 +3,7 @@
 // Copy as Picture, Clipboard task pane
 #include "app_state.h"
 #include "settings.h"
+#include "workers.h"
 #include "core/i18n.h"
 #include "core/utf8.h"
 
@@ -1427,12 +1428,21 @@ void DrawMiscDialogs(AppState& s) {
       if (look_in == 1) {
         files = RecentFiles();
       } else if (!s.file_path.empty()) {
-        std::error_code ec;
-        const std::filesystem::path dir = std::filesystem::path(s.file_path).parent_path();
-        for (auto it = std::filesystem::directory_iterator(dir, ec); !ec && it != std::filesystem::directory_iterator() && files.size() < 200; it.increment(ec)) {
-          if (it->is_regular_file(ec)) files.push_back(it->path().wstring());
-        }
-        std::sort(files.begin(), files.end());
+        // listed on a file thread, every two seconds while the dialog shows (workers.h): listed here with every frame,
+        // a folder on a network drive made the dialog drag, and one that didn't answer held the window
+        static Looked<std::vector<std::wstring>> listed;
+        const std::wstring dir = std::filesystem::path(s.file_path).parent_path().wstring();
+        const auto found = listed.Get(dir, 2.0, [dir] {
+          std::vector<std::wstring> out;
+          std::error_code ec;
+          for (auto it = std::filesystem::directory_iterator(dir, ec); !ec && it != std::filesystem::directory_iterator() && out.size() < 200; it.increment(ec)) {
+            std::error_code kind;
+            if (it->is_regular_file(kind)) out.push_back(it->path().wstring());
+          }
+          std::sort(out.begin(), out.end());
+          return out;
+        });
+        if (found) files = *found;
       }
       for (size_t k = 0; k < files.size(); ++k) {
         const std::string u8 = ToUtf8(files[k]);

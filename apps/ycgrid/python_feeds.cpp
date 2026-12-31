@@ -201,6 +201,12 @@ void PythonBridge::RunFeed(Feed* f, const std::wstring& ycdir, const std::wstrin
         const bool err = line.rfind("Traceback", 0) == 0 || line.rfind("  File ", 0) == 0 || line.find("Error:") != std::string::npos;
         Log("[" + f->name + "] " + line, err ? 1 : 0);
       }
+      // a line that never ends (a progress bar rewrites its line with \r, and writes no \n) is said in pieces: it was
+      // kept, and grew, for as long as the feed ran
+      if (pending.size() > 65536) {
+        Log("[" + f->name + "] " + pending, 0);
+        pending.clear();
+      }
     }
     ::CloseHandle(rd);
     ::WaitForSingleObject(pi.hProcess, INFINITE);
@@ -227,7 +233,6 @@ void PythonBridge::StopFeeds() {
   }
   // never wait forever (the UI thread calls this): a runner still reading after the wait is woken up, and one that
   // doesn't end is left behind (its Feed stays allocated) rather than freezing YCGrid
-  static std::vector<std::unique_ptr<Feed>> left_behind;
   for (auto& f : feeds_) {
     for (int i = 0; i < 100 && !f->done; ++i) {
       if (i == 50) {
@@ -243,10 +248,14 @@ void PythonBridge::StopFeeds() {
     } else {
       Log("[YCGrid] Data feed \"" + f->name + "\" didn't stop in 5 seconds; it is left to end on its own", 1);
       if (f->runner.joinable()) f->runner.detach();
-      left_behind.push_back(std::move(f));
+      feeds_left_.push_back(std::move(f));
     }
   }
   feeds_.clear();
+}
+
+bool PythonBridge::FeedRunnersLeft() {
+  return std::any_of(feeds_left_.begin(), feeds_left_.end(), [](const std::unique_ptr<Feed>& f) { return !f->done; });
 }
 
 std::vector<std::string> PythonBridge::FeedNames() const {

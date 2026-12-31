@@ -137,6 +137,24 @@ TEST_CASE("Rows: hiding to the end marker or past the sheet stops at its last ro
   CHECK(Seconds(t0) < Limit(5.0));
 }
 
+TEST_CASE("Rows: none is taller than Excel's tallest, also one that fits a long text") {
+  // 409.5 points. A row that fitted its wrapped text had no limit: a note of 5,000 characters made one of 15,000 points
+  // (twenty screens), and a pasted file one of a million pixels, whose copy border was half a million dashes a frame
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.FitRowHeight(sh, 3, 20000);
+  CHECK(t.d.S(sh)->rows->Size(3) == yc::core::kMaxRowHeightPx);
+  std::vector<std::pair<uint32_t, int32_t>> many;
+  for (uint32_t r = 10; r < 40; ++r) many.emplace_back(r, 3000000);
+  t.d.FitRowHeights(sh, many);
+  CHECK(t.d.S(sh)->rows->Size(10) == 546);
+  CHECK(t.d.S(sh)->rows->Size(39) == 546);
+  t.d.SetRowHeight(sh, 50, 60, 547);
+  CHECK(t.d.S(sh)->rows->Size(55) == 546);
+  t.d.SetRowHeight(sh, 50, 60, 545);
+  CHECK(t.d.S(sh)->rows->Size(55) == 545);
+}
+
 TEST_CASE("Rows: the next shown row past a million hidden ones is found without a step for each") {
   // the rows under a report hidden to the sheet's end (Ctrl+Shift+Down, Ctrl+9): the grid asked for the next shown row
   // one hidden row at a time, a search each, in every frame (50 ms a frame)

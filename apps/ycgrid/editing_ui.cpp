@@ -454,6 +454,11 @@ bool g_adopted = false;        // ... is a recovered one just opened, whose work
 double g_last_autosave = 0;
 uint64_t g_saved_version = 0;
 std::atomic<bool> g_saving{false};
+// A save clears "unsaved" before its file is written (PrepareYcgSave), and the copy went with that: when the save then
+// failed (a network drive that didn't answer, a read-only file), or YCGrid ended while the file was being written, the
+// work was neither in the file nor in a copy. The copy stays until a save is known to be written.
+int g_saves_begun = 0;
+bool g_save_failed = false;  // ... and when one wasn't, a new copy is made as soon as the workbook shows as unsaved again
 
 // when a process started, as Windows counts time (0: unknown)
 uint64_t StartedAt(HANDLE process) {
@@ -519,6 +524,8 @@ void RemoveAutosave() {
 // the workbook into its copy, and the copy's description beside it
 void WriteCopy(const engine::Snapshot& snap, const io::SaveOptions& opt, const std::wstring& file, const std::string& info) {
   std::string err;
+  std::error_code ec;
+  fs::create_directories(fs::path(file).parent_path(), ec);
   const std::wstring tmp = file + L".tmp";
   if (!io::SaveYcg(snap.wb, tmp, opt, &err)) return;
   ::MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
@@ -551,12 +558,17 @@ void UpdateAutoRecover(AppState& s) {
   const bool dirty = s.snap->wb.dirty;
   // saved or discarded: the copy is no longer needed
   if (!dirty) {
+    if (g_saves_begun > 0 || g_save_failed) return;  // (not known to be written yet, or known not to be)
     // (a recovered workbook is marked unsaved a moment after it opens: its copy waits for that)
     if (!g_autosave_file.empty() && !g_saving && !g_adopted) RemoveAutosave();
     g_last_autosave = ImGui::GetTime();
     return;
   }
   g_adopted = false;
+  if (g_save_failed) {
+    g_save_failed = false;
+    g_last_autosave = -1e9;  // the copy of the work as it is now, at once
+  }
   if (!cfg.autorecover || g_saving) return;
   const double due = g_last_autosave + cfg.autorecover_minutes * 60.0;
   if (ImGui::GetTime() < due) {
@@ -566,8 +578,6 @@ void UpdateAutoRecover(AppState& s) {
   if (s.snap->version == g_saved_version) return;
   g_last_autosave = ImGui::GetTime();
   g_saved_version = s.snap->version;
-  std::error_code ec;
-  fs::create_directories(AutoRecoverDir(), ec);
   const std::wstring stem = s.file_path.empty() ? L"Book1" : fs::path(s.file_path).stem().wstring();
   if (g_autosave_file.empty()) g_autosave_file = (fs::path(AutoRecoverDir()) / (stem + L"_" + std::to_wstring(::GetCurrentProcessId()) + L".ycg")).wstring();
   nlohmann::json info = {{"pid", ::GetCurrentProcessId()}, {"started", StartedAt(::GetCurrentProcess())}, {"original", ToUtf8(s.file_path)},
@@ -588,11 +598,10 @@ void AutoRecoverNow(AppState& s) {
   // calculation (Windows gives a few seconds; the copy then holds what was there before it)
   s.engine->SyncFor(std::chrono::milliseconds(2000));
   const auto snap = s.engine->Current();
-  if (!snap || !snap->wb.dirty) return;
+  // (a save being written has cleared "unsaved", and may not be done before Windows ends YCGrid)
+  if (!snap || !(snap->wb.dirty || g_saves_begun > 0 || g_save_failed)) return;
   for (int i = 0; i < 300 && g_saving; ++i) ::Sleep(10);  // a copy on its way is finished first
   if (snap->version == g_saved_version && !g_autosave_file.empty()) return;  // (it is this very version)
-  std::error_code ec;
-  fs::create_directories(AutoRecoverDir(), ec);
   const std::wstring stem = s.file_path.empty() ? L"Book1" : fs::path(s.file_path).stem().wstring();
   if (g_autosave_file.empty()) g_autosave_file = (fs::path(AutoRecoverDir()) / (stem + L"_" + std::to_wstring(::GetCurrentProcessId()) + L".ycg")).wstring();
   nlohmann::json info = {{"pid", ::GetCurrentProcessId()}, {"started", StartedAt(::GetCurrentProcess())}, {"original", ToUtf8(s.file_path)},
@@ -603,6 +612,13 @@ void AutoRecoverNow(AppState& s) {
   g_saved_version = snap->version;
   g_last_autosave = ImGui::GetTime();
   g_adopted = false;
+}
+
+void AutoRecoverSaveBegan() { ++g_saves_begun; }
+
+void AutoRecoverSaveEnded(bool written) {
+  if (g_saves_begun > 0) --g_saves_begun;
+  if (!written) g_save_failed = true;
 }
 
 void AutoRecoverOnExit() {
@@ -630,6 +646,7 @@ void DrawRecoveryPane(AppState& s) {
         if (ConfirmDiscard(s) && OpenWorkbook(s, r.file)) {
           // it continues as the original file (or untitled), with unsaved changes
           s.file_path = FromUtf8(r.original);
+          NoteFileStamp(s);  // (the original as it is now: saving the recovered work over it is what was asked for)
           const std::string orig = r.original;
           s.engine->Post([orig](Document& d) {
             d.wb_mut().path = orig;

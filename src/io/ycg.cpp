@@ -5208,6 +5208,32 @@ bool ReadFileBytes(const std::wstring& path, std::string* out) {
   return static_cast<bool>(f);
 }
 
+namespace {
+// Windows' answer when the network drive or server a file is on can't be reached (not the one for a folder that isn't there)
+bool DriveDoesntAnswer(DWORD why) {
+  switch (why) {
+    case ERROR_BAD_NETPATH:
+    case ERROR_NETNAME_DELETED:
+    case ERROR_BAD_NET_NAME:
+    case ERROR_UNEXP_NET_ERR:
+    case ERROR_REM_NOT_LIST:
+    case ERROR_DEV_NOT_EXIST:
+    case ERROR_NETWORK_BUSY:
+    case ERROR_SEM_TIMEOUT:
+    case ERROR_NETWORK_UNREACHABLE:
+    case ERROR_HOST_UNREACHABLE:
+    case ERROR_CONNECTION_UNAVAIL:
+    case ERROR_NOT_CONNECTED:
+      return true;
+    default:
+      return false;
+  }
+}
+const char* DriveDoesntAnswerText() {
+  return TR("The network drive or folder doesn't answer, so the file is not saved. Save again when it is back, or use Save As for another place.");
+}
+}  // namespace
+
 bool WriteFileAtomic(const std::wstring& path, std::string_view data, std::string* error) {
   const std::wstring tmp = path + L".tmp~";
   const std::filesystem::path target(path);
@@ -5218,9 +5244,12 @@ bool WriteFileAtomic(const std::wstring& path, std::string_view data, std::strin
     const HANDLE f = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) {
       // why, as Excel says it (one message for every cause sent people looking for a read-only folder)
+      const DWORD why = ::GetLastError();
       const std::wstring name = target.filename().wstring();
       std::error_code ec;
-      if (name.find_first_of(L"<>:\"/|?*") != std::wstring::npos || std::any_of(name.begin(), name.end(), [](wchar_t ch) { return ch < 32; })) {
+      if (DriveDoesntAnswer(why)) {
+        if (error) *error = DriveDoesntAnswerText();
+      } else if (name.find_first_of(L"<>:\"/|?*") != std::wstring::npos || std::any_of(name.begin(), name.end(), [](wchar_t ch) { return ch < 32; })) {
         if (error) *error = TR("Windows doesn't allow this file name: it has a character such as ? * : or |.");
       } else if (tmp.size() >= MAX_PATH) {  // Windows' long paths are off (Excel takes 218 characters at most)
         if (error) *error = TR("The path is too long for Windows (260 characters at most).");
@@ -5232,25 +5261,45 @@ bool WriteFileAtomic(const std::wstring& path, std::string_view data, std::strin
       return false;
     }
     bool ok = true;
+    DWORD why = 0;
     for (size_t at = 0; ok && at < data.size();) {
       const DWORD part = static_cast<DWORD>(std::min<size_t>(data.size() - at, size_t{1} << 26));
       DWORD put = 0;
       ok = ::WriteFile(f, data.data() + at, part, &put, nullptr) != 0 && put > 0;
+      if (!ok) why = ::GetLastError();
       at += put;
     }
-    ok = ok && ::FlushFileBuffers(f) != 0;
+    if (ok && !::FlushFileBuffers(f)) {
+      ok = false;
+      why = ::GetLastError();
+    }
     ::CloseHandle(f);
     if (!ok) {
       ::DeleteFileW(tmp.c_str());  // a half-written copy isn't left beside the file
-      if (error) *error = TR("Write failed (out of disk space?)");
+      if (error) *error = DriveDoesntAnswer(why) ? DriveDoesntAnswerText() : TR("Write failed (out of disk space?)");
       return false;
     }
   }
-  if (!::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+  // The file may be held for a moment by a program that looks at what was just saved (a sync client that uploads it, a
+  // virus scanner, the search index): a save right after another failed with "is it open in another program?". Tried
+  // again for a second; a read-only file is said at once.
+  bool moved = false;
+  DWORD why = 0;
+  for (int attempt = 0; attempt < 20 && !moved; ++attempt) {
+    if (attempt) ::Sleep(50);
+    moved = ::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    if (moved) break;
+    why = ::GetLastError();
+    const DWORD attrs = ::GetFileAttributesW(path.c_str());
+    const bool read_only = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY);
+    if (read_only || (why != ERROR_SHARING_VIOLATION && why != ERROR_ACCESS_DENIED && why != ERROR_LOCK_VIOLATION && why != ERROR_USER_MAPPED_FILE)) break;
+  }
+  if (!moved) {
     ::DeleteFileW(tmp.c_str());
     const DWORD attrs = ::GetFileAttributesW(path.c_str());
     if (error) {
-      *error = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY)
+      *error = DriveDoesntAnswer(why) ? DriveDoesntAnswerText()
+               : attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY)
                    ? TR("The file is read-only.")
                    : TR("Couldn't replace the original file (is it open in another program?)");
     }

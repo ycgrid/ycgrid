@@ -233,5 +233,25 @@ class CliParserTest(unittest.TestCase):
         self.assertFalse(any("dist/" in n for n in names), "the zip doesn't pack itself")
 
 
+class MeasuredYearTest(unittest.TestCase):
+    """scripts/measured_year.py: a replay of Excel's measurements takes a date typed without its year in this year."""
+
+    def test_a_measured_day_is_the_same_day_of_the_year_the_replay_runs_in(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "scripts"))
+        import measured_year as m
+
+        # 46024 is 2026-01-02, 46048.25 the 26th at 6:00, 46081 the 28th of February and 46082 the first of March
+        self.assertEqual([m.this_year(v, 2027) for v in (46024, 46048.25, "=46024", "46024.00", ["d-mmm", "46048"])], [46389, 46413.25, "=46389", "46389.00", ["d-mmm", "46413"]])
+        self.assertEqual([m.this_year(46081, 2028), m.this_year(46082, 2028)], [46811, 46813], "a leap year's days after February")
+        self.assertEqual(m.this_year(46389, 2028), 46754, "a day measured in a later year moves as well")
+        # what isn't a day of a year measured in stays: this year's own, an earlier year's, digits of another number
+        same = [46389, 45000, "0.46024", "146024", True, None, "abc"]
+        self.assertEqual([m.this_year(v, 2027) for v in same], same)
+        self.assertEqual(m.this_year(46812, 2029), 46812, "February 29 has no day in a year that isn't a leap year")
+        self.assertTrue(m.agree([["d-mmm", "46048"], ["m/d/yyyy", "46027"]], [["d-mmm", "46413"], ["m/d/yyyy", "46027"]], year=2027), "each item: Excel's, or Excel's moved")
+        self.assertFalse(m.agree([["d-mmm", "46048"]], [["d-mmm", "46414"]], year=2027))
+        self.assertFalse(m.agree([1, 2], [1], year=2027))
+
+
 if __name__ == "__main__":
     unittest.main()

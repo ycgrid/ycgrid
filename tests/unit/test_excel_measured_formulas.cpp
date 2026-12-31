@@ -5,8 +5,12 @@
 // formula and breaks another fails here: the measured table decides, not the cases someone picked. Numbers are
 // compared to 12 digits (the last places depend on the runtime library), but a result Excel gives as 0 must be 0.
 // What still differs from Excel is entered and not compared (YC_SKIP); docs/excel-parity-backlog.md lists it.
+// A date written without its year ("1/2") is a day of the year the formula is calculated in: Excel's result is kept as
+// it was in the year of the measurement (kind y a number, Y a text that begins with it), and compared as the same day
+// of this year.
 #include <catch2/catch_test_macros.hpp>
 
+#include "formula/datetime.h"
 #include "test_helpers.h"
 
 #include <algorithm>
@@ -30,7 +34,7 @@ struct Case {
   int set;
   int row;  // the formula sits in AD<row>
   const char* formula;
-  char kind;  // n number, s text, b logical, e error, - not compared
+  char kind;  // n number, s text, b logical, e error, y / Y a day of the year it is calculated in, - not compared
   const char* excel;
 };
 
@@ -56,9 +60,24 @@ const Case kCases[] = {
 
 constexpr uint32_t kColAD = 29;
 
+// Excel's result with its day moved to the year the test runs in: "46024.00" (January 2 when it was measured) is
+// "46389.00" a year later
+std::string InThisYear(const char* measured) {
+  char* rest = nullptr;
+  const long serial = std::strtol(measured, &rest, 10);
+  int y = 0, m = 0, d = 0, cy = 0, cm = 0, cd = 0;
+  yc::formula::SerialToYmd(static_cast<double>(serial), &y, &m, &d);
+  yc::formula::SerialToYmd(std::floor(yc::formula::NowSerial()), &cy, &cm, &cd);
+  return std::to_string(static_cast<long>(yc::formula::DateSerial(cy, m, d))) + rest;
+}
+
 bool Agrees(const V& v, const Case& c) {
   const std::string_view excel = c.excel;
   switch (c.kind) {
+    case 'y':
+      return v.IsNumeric() && v.AsDouble() == std::strtod(InThisYear(c.excel).c_str(), nullptr);
+    case 'Y':
+      return v.IsString() && v.str() == InThisYear(c.excel);
     case 'n': {
       if (!v.IsNumeric()) return false;
       const double want = std::strtod(c.excel, nullptr);
