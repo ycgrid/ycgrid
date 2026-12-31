@@ -117,6 +117,41 @@ class RecoveryTest(unittest.TestCase):
         self.assertIs(ws.Range("A1").Font.Bold, True)
 
     # ---- tests ----
+    def test_a_save_that_fails_keeps_the_copy(self):
+        # A save clears "unsaved" before its file is written, and the copy went with that: when the save then failed, the
+        # work was neither in the file nor in a copy
+        import stat
+
+        from yc import excel, ui
+
+        path = os.path.join(self.tmp, "Kept.ycg")
+        p = self.start()
+        self.fill()
+        excel.ThisWorkbook.SaveAs(path)
+        excel.Worksheets(1).Range("C1").Value2 = "typed after the save"
+        self.wait_for_copy()
+        os.chmod(path, stat.S_IREAD)   # a save can't replace it now (as on a drive that went away)
+        try:
+            self.keys("k:c-S|w:3")
+
+            def refused():
+                return [e for e in ui.errors() if "save" in e["title"].lower()]
+
+            deadline = time.time() + 20
+            while time.time() < deadline and not refused():
+                time.sleep(0.2)
+            self.assertTrue(refused(), "the save didn't fail")
+            self.keys("w:5")
+            self.assertEqual(len(self.copies_kept()), 1, "the copy went when the save began, and the save failed")
+            self.end(p)
+        finally:
+            os.chmod(path, stat.S_IWRITE)
+        p = self.start()
+        pane = self.pane()
+        self.assertIn("Open", pane, "what was typed after the last save that worked isn't offered")
+        self.click(pane["Open"])
+        self.assertEqual(excel.Worksheets(1).Range("C1").Value2, "typed after the save")
+
     def test_unsaved_work_comes_back_and_stays_on_the_disk_until_it_is_saved(self):
         p = self.start()
         self.fill()

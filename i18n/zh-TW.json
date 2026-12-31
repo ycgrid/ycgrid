@@ -5112,6 +5112,7 @@
  "The period must be between 1 and the number of values.": "間隔必須介於 1 和數值個數之間。",
  "The picture couldn't be made": "無法產生圖片",
  "The probabilities must add up to 1.": "機率總和必須為 1。",
+ "The project's folder can't be read now, so Python goes on with the code it has. Reload again when the folder is back.": "現在讀不到專案的資料夾，Python 會繼續用目前的程式碼執行。等資料夾恢復後再重新載入。",
  "The range is unlocked; enter the change again.": "範圍已解除鎖定，請重新輸入變更。",
  "The ranges in the formula don't intersect.": "公式中的範圍沒有交集。",
  "The recording couldn't be opened": "無法開啟錄製檔",
