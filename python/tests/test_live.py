@@ -1620,6 +1620,61 @@ def Version():
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class TwoWindowsSettingsTest(unittest.TestCase):
+    """Every workbook is a YCGrid of its own, and each wrote all the settings, and the list of recent workbooks, as it had
+    read them when it started. An option changed in one window was put back by the next window that saved anything, and
+    the workbooks one window had opened went out of Recent when another saved one."""
+
+    def test_what_one_window_saved_stays_when_another_saves(self):
+        import json
+
+        from yc import excel
+
+        tmp = tempfile.mkdtemp(prefix="yctwoset_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        settings = os.path.join(tmp, "settings.json")
+        before = os.environ.get("YCGRID_SETTINGS")
+        os.environ["YCGRID_SETTINGS"] = settings   # the test's own: a hidden YCGrid leaves the person's files alone
+        procs = []
+
+        def done():
+            if before is None:
+                os.environ.pop("YCGRID_SETTINGS", None)
+            else:
+                os.environ["YCGRID_SETTINGS"] = before
+            for p in procs:
+                p.terminate()
+                p.wait(10)
+
+        self.addCleanup(done)
+
+        def read(name):
+            with open(os.path.join(tmp, name), encoding="utf-8") as f:
+                return json.load(f)
+
+        a = yc.launch(hidden=True, exe=EXE, lang="en")
+        procs.append(a)
+        b = yc.launch(hidden=True, exe=EXE, lang="en")   # both have read the settings by now
+        procs.append(b)
+        yc.connect(target=a.pid)
+        excel.Application.AutoRecover.Time = 7
+        excel.ActiveWorkbook.SaveAs(os.path.join(tmp, "First.ycg"))
+        self.assertEqual(read("settings.json")["save"]["autorecover_minutes"], 7)
+        yc.connect(target=b.pid)
+        excel.Application.AddCustomList(["low", "mid", "high"])   # the second window saves a setting of its own
+        excel.ActiveWorkbook.SaveAs(os.path.join(tmp, "Second.ycg"))
+        saved = read("settings.json")
+        self.assertIn(["low", "mid", "high"], saved["editing"]["custom_lists"])
+        self.assertEqual(saved["save"]["autorecover_minutes"], 7, "the second window put the first one's setting back")
+        self.assertEqual(sorted(os.path.basename(p) for p in read("recent.json")), ["First.ycg", "Second.ycg"])
+        yc.connect(target=a.pid)
+        excel.Application.AutoRecover.Time = 9                    # ... and the first one's next save keeps the second's
+        saved = read("settings.json")
+        self.assertEqual(saved["save"]["autorecover_minutes"], 9)
+        self.assertIn(["low", "mid", "high"], saved["editing"]["custom_lists"])
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
     ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with

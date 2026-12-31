@@ -96,46 +96,67 @@ struct BackgroundSave {
 };
 std::unique_ptr<BackgroundSave> g_bg_save;
 
-void SaveRecent() {
+// Recent and its pinned workbooks: recent.json and recent_pinned.json in the user's folder. A hidden YCGrid (a test's,
+// an agent's) keeps its lists in memory and leaves the user's files as they are; one whose settings file is its own
+// (YCGRID_SETTINGS) keeps them beside that file.
+std::wstring ListFile(const wchar_t* name) {
+  if (OwnSettingsFile()) return (std::filesystem::path(SettingsPath()).parent_path() / name).wstring();
+  return LocalAppDir() + L"\\" + name;
+}
+
+bool ListsSaved() { return UserStateSaved() || OwnSettingsFile(); }
+
+std::vector<std::wstring> ReadList(const wchar_t* name) {
+  std::vector<std::wstring> out;
+  std::ifstream f(std::filesystem::path(ListFile(name)), std::ios::binary);
+  if (!f) return out;
+  const auto j = nlohmann::json::parse(f, nullptr, false);
+  if (!j.is_array()) return out;
+  for (const auto& e : j) {
+    if (!e.is_string()) continue;
+    const std::wstring p = FromUtf8(e.get<std::string>());
+    const std::wstring key = RecentKey(p);
+    if (std::none_of(out.begin(), out.end(), [&](const std::wstring& x) { return RecentKey(x) == key; })) out.push_back(p);
+  }
+  return out;
+}
+
+void WriteList(const wchar_t* name, const std::vector<std::wstring>& list) {
+  if (!ListsSaved()) return;
   nlohmann::json j = nlohmann::json::array();
-  for (const auto& p : RecentFiles()) j.push_back(ToUtf8(p));
-  std::ofstream f(std::filesystem::path(LocalAppDir() + L"\\recent.json"), std::ios::binary | std::ios::trunc);
-  f << j.dump(2);
+  for (const auto& p : list) j.push_back(ToUtf8(p));
+  // written beside the file and swapped in: two windows may write at once, and half a file read back was an empty list
+  const std::wstring file = ListFile(name), tmp = file + L"." + std::to_wstring(::GetCurrentProcessId()) + L".tmp";
+  {
+    std::ofstream out(std::filesystem::path(tmp), std::ios::binary | std::ios::trunc);
+    out << j.dump(2);
+    if (!out) return;
+  }
+  ::MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+// File > Open / Home: the workbooks pinned to the top of Recent
+std::vector<std::wstring>& PinnedFiles() {
+  static std::vector<std::wstring> list = ReadList(L"recent_pinned.json");
+  return list;
+}
+
+// Every workbook is a YCGrid of its own, and each wrote the lists as it had read them when it started: the files other
+// windows had opened since went out of Recent with the next file this one opened or saved. Read again before a change.
+void ReadRecentAgain() {
+  if (!ListsSaved()) return;
+  RecentFiles() = ReadList(L"recent.json");
+  PinnedFiles() = ReadList(L"recent_pinned.json");
 }
 
 void AddRecent(const std::wstring& path) {
+  ReadRecentAgain();
   auto& r = RecentFiles();
   const std::wstring key = RecentKey(path);
   r.erase(std::remove_if(r.begin(), r.end(), [&](const std::wstring& x) { return RecentKey(x) == key; }), r.end());
   r.insert(r.begin(), path);
   if (r.size() > 20) r.resize(20);
-  if (UserStateSaved()) SaveRecent();  // a hidden instance's (test) files stay in its own list, not the user's file
-}
-
-// File > Open / Home: the workbooks pinned to the top of Recent (recent_pinned.json beside recent.json)
-std::vector<std::wstring>& PinnedFiles() {
-  static std::vector<std::wstring> list = [] {
-    std::vector<std::wstring> out;
-    std::ifstream f(std::filesystem::path(LocalAppDir() + L"\\recent_pinned.json"), std::ios::binary);
-    if (f) {
-      const auto j = nlohmann::json::parse(f, nullptr, false);
-      if (j.is_array()) {
-        for (const auto& e : j) {
-          if (e.is_string()) out.push_back(FromUtf8(e.get<std::string>()));
-        }
-      }
-    }
-    return out;
-  }();
-  return list;
-}
-
-void SavePinned() {
-  if (!UserStateSaved()) return;
-  nlohmann::json j = nlohmann::json::array();
-  for (const auto& p : PinnedFiles()) j.push_back(ToUtf8(p));
-  std::ofstream f(std::filesystem::path(LocalAppDir() + L"\\recent_pinned.json"), std::ios::binary | std::ios::trunc);
-  f << j.dump(2);
+  WriteList(L"recent.json", r);
 }
 
 bool IsPinned(const std::wstring& path) {
@@ -144,19 +165,20 @@ bool IsPinned(const std::wstring& path) {
 }
 
 void SetPinned(const std::wstring& path, bool pin) {
+  ReadRecentAgain();
   auto& p = PinnedFiles();
   const std::wstring key = RecentKey(path);
   p.erase(std::remove_if(p.begin(), p.end(), [&](const std::wstring& x) { return RecentKey(x) == key; }), p.end());
   if (pin) p.insert(p.begin(), path);
-  SavePinned();
+  WriteList(L"recent_pinned.json", p);
 }
 
 void RemoveRecent(const std::wstring& path) {
+  SetPinned(path, false);  // (reads both lists again)
   auto& r = RecentFiles();
   const std::wstring key = RecentKey(path);
   r.erase(std::remove_if(r.begin(), r.end(), [&](const std::wstring& x) { return RecentKey(x) == key; }), r.end());
-  SetPinned(path, false);
-  if (UserStateSaved()) SaveRecent();
+  WriteList(L"recent.json", r);
 }
 
 bool ContainsNoCaseW(const std::wstring& hay, const std::string& needle) {
@@ -238,22 +260,7 @@ void RestoreSavedGroup(AppState& s) {
 }  // namespace
 
 std::vector<std::wstring>& RecentFiles() {
-  static std::vector<std::wstring> list = [] {
-    std::vector<std::wstring> out;
-    std::ifstream f(std::filesystem::path(LocalAppDir() + L"\\recent.json"), std::ios::binary);
-    if (f) {
-      const auto j = nlohmann::json::parse(f, nullptr, false);
-      if (j.is_array()) {
-        for (const auto& e : j) {
-          if (!e.is_string()) continue;
-          const std::wstring p = FromUtf8(e.get<std::string>());
-          const std::wstring key = RecentKey(p);
-          if (std::none_of(out.begin(), out.end(), [&](const std::wstring& x) { return RecentKey(x) == key; })) out.push_back(p);
-        }
-      }
-    }
-    return out;
-  }();
+  static std::vector<std::wstring> list = ReadList(L"recent.json");
   return list;
 }
 
@@ -1004,6 +1011,12 @@ void DrawRecentList(AppState& s) {
   ImGui::InputTextWithHint("##recent_search", TR("Search"), filter, sizeof filter);
   ui::NoteUiItem("Search recent", ImGui::GetCurrentContext()->LastItemData.Rect);
   ImGui::Dummy(ImVec2(1, S(6)));
+  // (what the other windows have opened and pinned meanwhile shows too)
+  static double read_at = -10.0;
+  if (ImGui::GetTime() - read_at > 2.0) {
+    read_at = ImGui::GetTime();
+    ReadRecentAgain();
+  }
   std::vector<std::wstring> pinned, others;
   for (const auto& p : RecentFiles()) {
     if (!ContainsNoCaseW(p, filter)) continue;

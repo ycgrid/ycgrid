@@ -27,6 +27,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   file the same way.
 - A script's `SaveAs` to `.xlsx` or `.csv` writes the copy off the thread that draws, as its `Save` does: a million
   rows held the window for seconds.
+- What one window saved in the settings stays when another window saves. Every workbook is a YCGrid of its own, and
+  each wrote all the settings, and the list of recent workbooks, as it had read them when it started: an option
+  changed in one window (the Quick Access Toolbar, AutoRecover, a trusted location) was put back by the next window
+  that saved anything, such as a function inserted there, and the workbooks one window had opened went out of Recent
+  when another saved one. A window now writes what it changed itself, and File > Open shows what the other windows
+  have opened and pinned meanwhile.
 - File > Info and Insert > Link's Current Folder no longer ask the file system with every frame, and a custom ribbon's
   pictures are looked for once instead of with every frame.
 - A save over a file that another program has written since this window read it asks first: the same workbook open
