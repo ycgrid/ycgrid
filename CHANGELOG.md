@@ -45,6 +45,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   have opened and pinned meanwhile.
 - A save waits a second for a file that another program holds for a moment (a sync client that uploads the last save,
   a virus scanner, the search index) before it says "is it open in another program?".
+- A dialog that the Enter key opens takes what is typed next. A finger holds Enter for a tenth of a second, and the
+  dialog it had opened (a tool chosen in Data Analysis' list, for one) was drawn with the key still down: its first
+  box didn't take the keyboard, what was typed first went nowhere, and what was typed after Tab landed a box early:
+  Regression, given its two ranges, said that the X range wasn't valid.
 - Several workbooks opened together (selected in Explorer and opened with Enter, or dropped on the window) all open.
   A window that already showed a workbook of that folder kept one name to open, and of three workbooks one or two
   opened; of several dropped on the window, the first.

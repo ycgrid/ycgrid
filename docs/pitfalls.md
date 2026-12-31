@@ -146,6 +146,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   contents change. `ui.state()` names `shrinking_windows` and `clipped_windows`.
 - `SetKeyboardFocusHere` works a frame later; the cell editor activates its box on the frame it opens. Test keys one
   frame apart, as a fast typist sends them.
+- A finger holds a key six frames or more, a script's `k:` one: test what a key opens or starts with `K:`. In the frame
+  after a focus request, `NavIdItemFlags` are still the last item's.
 - Key global state by `ImHashStr`, not by `GetID` of the current window; use `GetCurrentWindowRead` outside a Begin.
 - Combo boxes go through `ui::Combo` / `ui::BeginCombo`. Model colors are ARGB, the draw list's ABGR (`Col32`).
 - `AddRect` / `AddPolyline` take thickness before flags here. ImGui's pixel size is a line height, not an em.

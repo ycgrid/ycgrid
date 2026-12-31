@@ -1814,6 +1814,36 @@ class LongTextCellTest(unittest.TestCase):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class EnterHeldTest(unittest.TestCase):
+    """A finger holds Enter for a tenth of a second, so the dialog that Enter opens is drawn with Enter still down. Its
+    first field didn't take the keyboard then: what was typed next went nowhere, and the text after the first Tab landed
+    a field early. A script's key is let go in the next frame, which is why nothing saw it; K: holds it as a finger does."""
+
+    def test_a_dialog_that_enter_opens_takes_what_is_typed_next(self):
+        from yc import excel, ui
+
+        p = yc.launch(hidden=True, exe=EXE, lang="en")
+        self.addCleanup(lambda: (p.terminate(), p.wait(10)))
+        conn = yc._conn.current()
+        ws = excel.Worksheets(1)
+        ws.Range("A1:B1").Value = [["Y", "X"]]
+        ws.Range("A2:B21").Value = [[i * 2.0 + i % 3, float(i)] for i in range(20)]
+        sheets = excel.Worksheets.Count
+
+        def inp(script):
+            conn.request("ui.input", {"script": script, "timeout_ms": 20000}, timeout=30)
+
+        ui.command("DataAnalysis")
+        inp("w:6|k:R|w:2|k:R|w:2|k:R|w:2|K:Enter|w:8")       # Regression, chosen in the list and opened with Enter
+        inp("t:$A$1:$A$21|k:Tab|t:$B$1:$B$21|k:Tab|k:Space|K:Enter|w:15")   # Y, X, Labels, OK
+        end = time.time() + 10
+        while time.time() < end and excel.Worksheets.Count == sheets:
+            time.sleep(0.2)
+        self.assertEqual((excel.Worksheets.Count, ui.state()["dialog"]), (sheets + 1, 0),
+                         [e["text"] for e in ui.errors()])
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
     ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with

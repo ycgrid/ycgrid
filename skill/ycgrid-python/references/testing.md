@@ -145,6 +145,7 @@ is none of those below is a key (`k:` by convention). `--keys "..."` on the comm
 |---|---|
 | `t:text` | type characters (into the cell editor, a text box...) |
 | `k:Enter`, `k:c-T`, `k:s-F2`, `k:c-a-K` | a key with modifiers `c-` Ctrl, `s-` Shift, `a-` Alt; ImGui key names in any case: `Enter`, `Escape`, `Tab`, `Delete`, `F2`, `DownArrow`, `PageDown`, `A`, `1`, `Semicolon`, `Equal`, `GraveAccent`, plus `Down` / `Up` / `Left` / `Right`, `Esc`, `Del`, `Ins`, `Return`, `PgUp` / `PgDn`, `Space`, `Ctrl`, `Shift`, `Alt` (`k:Alt` alone shows the KeyTips) and the characters `;` `=` `-` `,` `.` `/` `'` `[` `]` `\` (and the backtick, `GraveAccent`). An unknown key name makes `ui.input` raise before any step runs. `k:s-Space` also types the space Windows sends for it, as a keyboard does (the grid must not take it as typing) |
+| `K:Enter` | the same key held down for six frames, as a finger holds it (a tenth of a second), where `k:` lets it go in the next frame: use it for what the key opens or starts (the dialog Enter opens gets its frames with Enter still down) |
 | `g:B2:E21` | select an address (as the Name Box does) |
 | `A:C5` / `Q:C5` / `R:C5` | click / double-click / right-click the center of a cell (scrolled into view; a cell no scrolling shows, above frozen panes, is skipped and noted in `key_trace`) |
 | `m:x,y` | move the mouse (window pixels) |
