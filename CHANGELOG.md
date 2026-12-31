@@ -52,7 +52,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   it. It ended as if the file had been handed over, and nothing opened.
 - No row is taller than 409.5 points, as in Excel, also one that fits its text: a note of 5,000 characters with Wrap
   Text made a row of 15,000 points (twenty screens), and a file pasted into one cell a row of a million pixels, whose
-  copy border took hundreds of megabytes. A dashed border draws only the dashes that are on screen.
+  copy border took hundreds of megabytes. A dashed border draws only the dashes that are on screen, and a very long
+  wrapped text without line breaks no longer costs each frame more the longer it is (600,000 characters: half a
+  second a frame).
 - Reload pressed while the project's folder can't be read (its drive doesn't answer) leaves the Python that runs as it
   is, and says so in the Immediate window. It stopped Python first, and nothing could be started in its place.
 - Reload Python, and closing, no longer wait three seconds for a Python that already hasn't answered for three.

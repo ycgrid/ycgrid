@@ -1260,8 +1260,27 @@ void DrawText(const Ctx& c, const model::Style& st, const CellText& ct, ImFont* 
     case model::VAlign::Distributed: y = (cell.Min.y + cell.Max.y - 1 - ts.y) * 0.5f; break;
     default: y = cell.Max.y - 1 - ts.y - std::max(0.0f, S(1) * c.zoom); break;
   }
-  const ImVec2 pos(IM_ROUND(x), IM_ROUND(y));
-  c.dl->AddText(font, px, pos, col, ct.text.c_str(), nullptr, wrap_w, &clip);
+  ImVec2 pos(IM_ROUND(x), IM_ROUND(y));
+  const char* from = ct.text.c_str();
+  const char* const text_end = from + ct.text.size();
+  const float top = std::max(clip.y, c.dl->GetClipRectMin().y);
+  const ImDrawFlags snap = c.dl->Flags;
+  if (wrap && ct.text.size() > 4096 && pos.y + px < top) {
+    // A long text taller than its row, aligned to the bottom or the middle: the lines above the cell are stepped over
+    // here. ImGui steps over them as well, but looks for the text's next line break from the start of every wrapped
+    // line: in a text without one that is the rest of the text each time, seconds a frame for a megabyte.
+    const char* nl = static_cast<const char*>(std::memchr(from, '\n', static_cast<size_t>(text_end - from)));
+    while (pos.y + px < top && from < text_end) {
+      if (nl && nl < from) nl = static_cast<const char*>(std::memchr(from, '\n', static_cast<size_t>(text_end - from)));
+      from = font->CalcWordWrapPosition(px, from, nl ? nl : text_end, wrap_w);
+      from = ImTextCalcWordWrapNextLineStart(from, text_end);
+      pos.y += px;  // (a line's height, as ImFont::RenderText counts it)
+    }
+    // (pos is where ImGui itself would be after these lines, between two pixels for most sizes: not moved to a pixel again)
+    c.dl->Flags |= ImDrawFlags_TextNoPixelSnap;
+  }
+  c.dl->AddText(font, px, pos, col, from, text_end, wrap_w, &clip);
+  c.dl->Flags = snap;
   ++c.stats.texts_drawn;
   if ((st.underline != model::Underline::None || st.strike) && !wrap) {
     const float th = std::max(1.0f, std::floor(px / 14.0f));
