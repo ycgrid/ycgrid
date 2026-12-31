@@ -1789,6 +1789,31 @@ class FilesHandedOverTest(unittest.TestCase):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class LongTextCellTest(unittest.TestCase):
+    """A cell that holds a very long text with Wrap Text (a file pasted into one cell, an answer in JSON). Its row is no
+    taller than Excel's tallest, so most of the text is above the cell, and the lines up there were stepped over by
+    looking for the text's next line break from the start of every wrapped line: in a text without one, the rest of the
+    text each time. Six hundred thousand characters took most of a second with every frame."""
+
+    def test_a_long_wrapped_text_without_line_breaks_costs_a_frame_little(self):
+        from yc import excel
+
+        p = yc.launch(hidden=True, exe=EXE, lang="en")
+        self.addCleanup(lambda: (p.terminate(), p.wait(10)))
+        conn = yc._conn.current()
+        ws = excel.Worksheets(1)
+        ws.Range("B2").Value = "x" * 600_000
+        ws.Range("B2").WrapText = True
+        self.assertEqual(ws.Rows(2).RowHeight, 409.5)
+        conn.request("ui.input", {"script": "g:A1|w:6", "timeout_ms": 60000}, timeout=70)
+        first = conn.request("perf.stats", {})["frames"]
+        conn.request("ui.input", {"script": "w:8", "timeout_ms": 60000}, timeout=70)
+        frames = max(1, conn.request("perf.stats", {})["frames"] - first)
+        each = sorted(conn.request("perf.stats", {"last": frames, "each": True})["frame_cpu_each_ms"])
+        self.assertLess(each[len(each) // 2], 300, f"a frame with the cell on screen: {each}")
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
     ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with
