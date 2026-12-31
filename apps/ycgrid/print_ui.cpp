@@ -2363,10 +2363,11 @@ void DrawInfoProperties(AppState& s) {
     ImGui::TextDisabled("%s", label);
     ImGui::SameLine(S(150));
   };
-  std::error_code ec;
-  const auto size = s.file_path.empty() ? 0 : std::filesystem::file_size(s.file_path, ec);
+  // (the size noted when the file was opened or saved: asked of the file system with every frame, a workbook on a
+  // network drive that had stopped answering held the window for as long as File > Info showed)
+  const uint64_t size = s.file_path.empty() ? 0 : s.file_size;
   row(TR("Size"));
-  if (size && !ec) ImGui::Text("%.1f KB", static_cast<double>(size) / 1024.0);
+  if (size) ImGui::Text("%.1f KB", static_cast<double>(size) / 1024.0);
   else ImGui::TextDisabled("%s", TR("Not saved yet"));
   // Title / Tags / Categories: typed in place; a change goes in when the box is left (one undo step)
   struct Edit {

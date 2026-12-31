@@ -5,6 +5,7 @@
 #include "python_bridge.h"
 #include "trust.h"
 #include "settings.h"
+#include "workers.h"
 #include "app/shell_integration.h"
 #include "core/i18n.h"
 
@@ -34,10 +35,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
+#include <optional>
 #include <thread>
+#include <tuple>
+#include <utility>
 
 namespace yc::app {
 
@@ -81,6 +87,7 @@ bool IsCsv(const std::wstring& path) {
 // at a time; the frame loop finishes it, and anything that replaces the workbook or exits waits for it first.
 struct BackgroundSave {
   YcgSave plan;
+  YcgSaved saved;
   std::function<bool(bool ok, const std::string& err)> finish;  // a copy (.xlsx, .csv): what is said once it is written
   std::thread th;
   std::atomic<bool> done{false};
@@ -343,26 +350,21 @@ void NoteFileStamp(AppState& s) {
   s.file_size = size;
 }
 
-// Another window, a script or another person has written the file since this window read or wrote it: a save now replaces
-// what they saved, and did so without a word. A person is asked first. A script's save goes on (no message box opens
-// during a request) and so does a hidden window's, with the notice in the Error Log.
-bool OkToReplaceFile(AppState& s, const std::wstring& path) {
-  std::error_code same;
-  if (!s.file_time || s.file_path.empty() || !std::filesystem::equivalent(path, s.file_path, same)) return true;
-  const auto [time, size] = FileStamp(path);
-  // (a file server may give the time back a second or two off: the same size within two seconds is the same file)
-  const uint64_t apart = time > s.file_time ? time - s.file_time : s.file_time - time;
-  if (!time || (size == s.file_size && apart <= 20'000'000)) return true;
-  const std::string notice = TR("Another program has changed \"") + ToUtf8(std::filesystem::path(path).filename().wstring()) +
-                             TR("\" since this window opened or saved it. Saving now replaces those changes.");
-  if (s.in_request) {
-    ReportError("YCGrid", "YCGrid", notice + "\n(" + TR("a script saved: nobody was asked") + ")", false);
-  } else if (AppMessageBox(s, notice + "\n\n" + TR("Save anyway?"), "YCGrid", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2, IDYES) != IDYES) {
-    return false;
-  }
-  s.file_time = time;  // said once for this change
-  s.file_size = size;
-  return true;
+// Are the two paths one file? As text first, which asks the file system nothing. Paths that differ are one file only
+// with the same name (a mapped drive and its \\server\share, a folder reached two ways): asked on a file thread and not
+// waited for long. Asked here, about another window's file on a network drive that had stopped answering, the question
+// held this window for twenty seconds whenever a file was opened.
+bool SameFile(const std::wstring& a, const std::wstring& b) {
+  if (a.empty() || b.empty()) return false;
+  if (RecentKey(a) == RecentKey(b)) return true;
+  if (Lower(std::filesystem::path(a).filename().wstring()) != Lower(std::filesystem::path(b).filename().wstring())) return false;
+  auto answer = std::make_shared<std::promise<bool>>();
+  std::future<bool> same = answer->get_future();
+  AskFiles([a, b, answer] {
+    std::error_code ec;
+    answer->set_value(std::filesystem::equivalent(a, b, ec));
+  });
+  return same.wait_for(std::chrono::milliseconds(300)) == std::future_status::ready && same.get();
 }
 
 bool OpenWorkbook(AppState& s, const std::wstring& path, const std::string& password, bool prompt, std::string* error_out) {
@@ -492,8 +494,7 @@ bool OpenWorkbookDialog(AppState& s) {
   if (path.empty()) return false;
   // like Excel: another workbook opens in a window of its own; an empty Book1 is replaced
   if (WorkbookInUse(s)) {
-    std::error_code ec;
-    if (!s.file_path.empty() && std::filesystem::equivalent(s.file_path, path, ec)) return true;  // already open here
+    if (SameFile(s.file_path, path)) return true;  // already open here
     return OpenInNewWindow(path);
   }
   if (!ConfirmDiscard(s)) return false;
@@ -553,44 +554,142 @@ std::wstring NewProjectWorkbookPath() {
 
 bool IsYcgSavePath(const std::wstring& path) { return !io::IsXlsxPath(path) && !IsCsv(path); }
 
-void FinishBackgroundSave(AppState& s, bool wait) {
-  if (!g_bg_save) return;
-  if (!wait && !g_bg_save->done.load()) {
-    ui::RequestRedrawIn(0.05);  // look again soon, even when nothing else happens
-    return;
-  }
-  std::unique_ptr<BackgroundSave> b = std::move(g_bg_save);
-  b->th.join();
-  if (b->finish) b->finish(b->ok, b->err);
-  else FinishYcgSave(s, b->plan, b->ok, b->err);
-}
+namespace {
 
-// writes a copy, on a thread of its own when a person asked for it: a million rows as .xlsx took 4.5 s and as .csv 2.5 s,
-// the window and its live data standing still (feature walk f37-37)
-static bool WriteCopy(AppState& s, bool background, const std::wstring& path, std::function<bool(std::string*)> write,
-                      std::function<bool(bool, const std::string&)> finish) {
-  if (!background) {
-    std::string err;
-    const bool ok = write(&err);
-    return finish(ok, err);
-  }
-  auto b = std::make_unique<BackgroundSave>();
-  b->finish = std::move(finish);
+// Save or Save As asked for while a save is still being written: it follows that one (the latest asked for)
+struct NextSave {
+  std::wstring path;
+  int filter = 1;
+};
+std::optional<NextSave> g_save_next;
+// The window was asked to close while a save was being written: it closes once the file is there.
+// 1: the question about unsaved changes is still to come; 2: the person answered it with Save
+int g_close_when_saved = 0;
+
+void StartBackgroundSave(AppState& s, std::unique_ptr<BackgroundSave> b, const std::wstring& path, std::function<void(BackgroundSave*)> write) {
   BackgroundSave* job = b.get();
   b->th = std::thread([job, write = std::move(write)] {
-    job->ok = write(&job->err);
+    write(job);
     job->done.store(true);
+    WakeWindow();
   });
   g_bg_save = std::move(b);
   s.SetStatus(TR("Saving ") + ToUtf8(std::filesystem::path(path).filename().wstring()) + "...");
   ui::RequestRedrawIn(0.05);
+}
+
+// the write of a .ycg, and what is said when it is there: on a thread of its own when a person asked for the save
+bool RunYcgSave(AppState& s, YcgSave plan) {
+  if (!plan.background) {
+    const YcgSaved done = WriteYcgSave(plan);
+    return FinishYcgSave(s, plan, done);
+  }
+  auto b = std::make_unique<BackgroundSave>();
+  b->plan = std::move(plan);
+  const std::wstring path = b->plan.path;
+  StartBackgroundSave(s, std::move(b), path, [](BackgroundSave* job) { job->saved = WriteYcgSave(job->plan); });
+  return true;
+}
+
+}  // namespace
+
+bool SaveUnderWay() { return g_bg_save && !g_bg_save->done.load(); }
+
+void FinishBackgroundSave(AppState& s, bool wait) {
+  while (g_bg_save) {
+    if (!wait && !g_bg_save->done.load()) {
+      ui::RequestRedrawIn(0.05);  // look again soon, even when nothing else happens
+      return;
+    }
+    std::unique_ptr<BackgroundSave> b = std::move(g_bg_save);
+    b->th.join();
+    const bool ok = b->finish ? b->finish(b->ok, b->err) : FinishYcgSave(s, b->plan, b->saved);
+    if (g_bg_save) continue;  // asked first, the person said to replace a file changed elsewhere: that write is under way
+    if (const std::optional<NextSave> next = std::exchange(g_save_next, std::nullopt); next && ok) {
+      SaveWorkbookTo(s, next->path, next->filter, true);
+      if (g_bg_save) continue;
+    }
+    if (const int closing = std::exchange(g_close_when_saved, 0)) {
+      if (ok) ResumeClose(s, closing == 2);
+      else BeforeCloseUndone(s);  // not saved (the reason was shown): the window stays
+    }
+  }
+}
+
+int ConfirmClose(AppState& s) {
+  if (SaveUnderWay()) {
+    // Waited for here, a save to a slow drive, or to one that had stopped answering, held a window that looked crashed
+    // until the file was written.
+    if (!g_close_when_saved) g_close_when_saved = 1;
+    s.SetStatus(TR("Saving... YCGrid closes when the file is written"), 60.0);
+    return 2;
+  }
+  FinishBackgroundSave(s, true);  // a save that is written is said first (it may be the answer)
+  if (!s.snap || !s.snap->wb.dirty) return 1;
+  if (s.headless) return 1;  // a hidden instance (tests, agents) has nobody to ask
+  const std::string name = s.file_path.empty() ? TR("Book1") : ToUtf8(std::filesystem::path(s.file_path).filename().wstring());
+  const std::wstring msg = FromUtf8(TR("Do you want to save changes to \"") + name + TR("\"?"));
+  // topmost and in front: floating figure and sheet windows must not hide it (YCGrid would look frozen)
+  ::ShowWindow(s.hwnd, ::IsIconic(s.hwnd) ? SW_RESTORE : SW_SHOW);
+  ::SetForegroundWindow(s.hwnd);
+  const int r = ::MessageBoxW(s.hwnd, msg.c_str(), L"YCGrid", MB_YESNOCANCEL | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+  if (r == IDCANCEL) return 0;
+  if (r != IDYES) return 1;
+  if (!SaveWorkbook(s, false, /*background=*/true) || !g_bg_save) return 0;  // (no name given, or a question still open)
+  g_close_when_saved = 2;
+  s.SetStatus(TR("Saving... YCGrid closes when the file is written"), 60.0);
+  return 2;
+}
+
+// a copy in another format (.xlsx, .csv; ADR 0004): what is written is decided on the UI thread, written on any thread
+// and said on the UI thread, as a .ycg is
+CopySave PrepareCopySave(AppState& s, std::wstring path, int filter) {
+  CopySave c;
+  c.csv = !(io::IsXlsxPath(path) || filter == 3);
+  if (!c.csv && !io::IsXlsxPath(path)) path += L".xlsx";
+  c.path = std::move(path);
+  c.sheet = s.focus_sheet;
+  s.engine->Sync();  // include the edit just committed and Python's latest writes
+  s.snap = s.engine->Current();
+  c.snap = s.snap;
+  return c;
+}
+
+bool WriteCopySave(const CopySave& c, std::string* err) {
+  std::error_code ec;
+  std::filesystem::create_directories(std::filesystem::path(c.path).parent_path(), ec);
+  return c.csv ? io::ExportCsv(*c.snap, c.sheet, c.path, err) : io::ExportXlsx(c.snap->wb, c.path, err);
+}
+
+bool FinishCopySave(AppState& s, const CopySave& c, bool ok, const std::string& err) {
+  if (!ok) {
+    s.ShowError("YCGrid", (c.csv ? TR("Can't save CSV: ") : TR("Can't save the Excel workbook: ")) + err);
+    FireAfterSave(s, false);
+    return false;
+  }
+  FireAfterSave(s, true);
+  if (c.csv) {
+    s.SetStatus(TR("Saved the current sheet as CSV (values only, no formulas or formatting)"), 8.0);
+    return true;
+  }
+  // what the copy doesn't hold is said every time (ADR 0004); a person's Save As was asked first (SaveAsExcelChecked)
+  std::string left_out;
+  for (const std::string& l : io::XlsxExportSkipped(c.snap->wb).Lines()) left_out += (left_out.empty() ? "" : ", ") + l;
+  if (s.python && !s.python->NoProject()) left_out += (left_out.empty() ? "" : ", ") + std::string(TR("the Python project"));
+  if (left_out.empty()) s.SetStatus(TR("Saved a copy as an Excel workbook"), 8.0);
+  else s.SetStatus(TR("Saved a copy as an Excel workbook; not written (they stay in the .ycg): ") + left_out, 8.0);
   return true;
 }
 
 bool SaveWorkbookTo(AppState& s, std::wstring path, int filter, bool background) {
   if (!s.engine || !s.snap) return false;
+  if (background && SaveUnderWay()) {
+    // A save is still being written (a large workbook, a slow drive): this one follows it. Waited for here, the window
+    // stood still until the first was written.
+    g_save_next = NextSave{std::move(path), filter};
+    return true;
+  }
   FinishBackgroundSave(s, true);  // saves happen in order
-  if (!OkToReplaceFile(s, path)) return false;
   if (s.edit.active) CommitEdit(s, false, 0);
   // File > Options > Formulas > Recalculate workbook before saving (Application.CalculateBeforeSave): in manual
   // calculation the file gets calculated values, as Excel saves them
@@ -599,77 +698,45 @@ bool SaveWorkbookTo(AppState& s, std::wstring path, int filter, bool background)
       if (!d.auto_calc) d.CalculateNow();
     });
   }
-  std::error_code dir_ec;
-  std::filesystem::create_directories(std::filesystem::path(path).parent_path(), dir_ec);
-  if (io::IsXlsxPath(path) || filter == 3) {
-    if (!io::IsXlsxPath(path)) path += L".xlsx";
-    s.engine->Sync();
-    s.snap = s.engine->Current();
-    return WriteCopy(s, background, path, [snap = s.snap, path](std::string* err) { return io::ExportXlsx(snap->wb, path, err); },
-                     [&s, snap = s.snap, path](bool ok, const std::string& err) {
-      if (!ok) {
-        s.ShowError("YCGrid", TR("Can't save the Excel workbook: ") + err);
-        FireAfterSave(s, false);
-        return false;
-      }
-      if (path == s.file_path) NoteFileStamp(s);  // (a workbook opened from an Excel file saves back to it)
-      FireAfterSave(s, true);
-      // what the copy doesn't hold is said every time (ADR 0004); a person's Save As was asked first (SaveAsExcelChecked)
-      std::string left_out;
-      for (const std::string& l : io::XlsxExportSkipped(snap->wb).Lines()) left_out += (left_out.empty() ? "" : ", ") + l;
-      if (s.python && !s.python->NoProject()) left_out += (left_out.empty() ? "" : ", ") + std::string(TR("the Python project"));
-      if (left_out.empty()) s.SetStatus(TR("Saved a copy as an Excel workbook"), 8.0);
-      else s.SetStatus(TR("Saved a copy as an Excel workbook; not written (they stay in the .ycg): ") + left_out, 8.0);
-      return true;
-    });
-  }
-  if (IsCsv(path) || filter == 2) {
-    s.engine->Sync();  // include the edit just committed and Python's latest writes
-    s.snap = s.engine->Current();
-    return WriteCopy(s, background, path, [snap = s.snap, sheet = s.focus_sheet, path](std::string* err) { return io::ExportCsv(*snap, sheet, path, err); },
-                     [&s](bool ok, const std::string& err) {
-      if (!ok) {
-        s.ShowError("YCGrid", TR("Can't save CSV: ") + err);
-        FireAfterSave(s, false);
-        return false;
-      }
-      FireAfterSave(s, true);
-      s.SetStatus(TR("Saved the current sheet as CSV (values only, no formulas or formatting)"), 8.0);
-      return true;
-    });
-  }
-  if (background) {
+  // Nothing here asks the file system (the folder made, the file looked at): the thread that writes does. A network
+  // drive that had stopped answering held each question, and the window with it, for twenty seconds.
+  if (io::IsXlsxPath(path) || filter == 3 || IsCsv(path) || filter == 2) {
+    // writes a copy, on a thread of its own when a person asked for it: a million rows as .xlsx took 4.5 s and as .csv
+    // 2.5 s, the window and its live data standing still (feature walk f37-37)
+    auto copy = std::make_shared<CopySave>(PrepareCopySave(s, std::move(path), filter));
+    if (!background) {
+      std::string err;
+      const bool ok = WriteCopySave(*copy, &err);
+      return FinishCopySave(s, *copy, ok, err);
+    }
     auto b = std::make_unique<BackgroundSave>();
-    b->plan = PrepareYcgSave(s, path);
-    BackgroundSave* job = b.get();
-    b->th = std::thread([job] {
-      job->ok = WriteYcgSave(job->plan, &job->err);
-      job->done.store(true);
-    });
-    g_bg_save = std::move(b);
-    s.SetStatus(TR("Saving ") + ToUtf8(std::filesystem::path(g_bg_save->plan.path).filename().wstring()) + "...");
-    ui::RequestRedrawIn(0.05);
+    b->finish = [&s, copy](bool ok, const std::string& err) { return FinishCopySave(s, *copy, ok, err); };
+    StartBackgroundSave(s, std::move(b), copy->path, [copy](BackgroundSave* job) { job->ok = WriteCopySave(*copy, &job->err); });
     return true;
   }
-  std::string err;
-  const YcgSave plan = PrepareYcgSave(s, path);
-  const bool ok = WriteYcgSave(plan, &err);
-  return FinishYcgSave(s, plan, ok, err);
+  YcgSave plan = PrepareYcgSave(s, std::move(path));
+  plan.background = background;
+  return RunYcgSave(s, std::move(plan));
 }
 
 YcgSave PrepareYcgSave(AppState& s, std::wstring path) {
   if (s.edit.active) CommitEdit(s, false, 0);
-  std::error_code dir_ec;
-  std::filesystem::create_directories(std::filesystem::path(path).parent_path(), dir_ec);
   if (Lower(std::filesystem::path(path).extension().wstring()) != L".ycg") path += L".ycg";
-  // keep a backup before an old-format file is first saved in the new format (PLAN §15.5)
   const auto& wb = s.snap->wb;
-  if (!s.file_path.empty() && path == s.file_path && wb.file_format_major && wb.file_format_major < io::kFormatMajor) {
-    std::error_code ec;
-    std::filesystem::copy_file(path, path + L".v" + std::to_wstring(wb.file_format_major) + L".bak", std::filesystem::copy_options::overwrite_existing, ec);
-  }
   YcgSave plan;
   plan.path = path;
+  // the file as this window knows it: the write finds out whether another program has written it since
+  plan.known_path = s.file_path;
+  plan.known_time = s.file_time;
+  plan.known_size = s.file_size;
+  plan.ask = !s.in_request;  // (no message box opens during a request: a script's save goes on, with a notice)
+  plan.was_dirty = wb.dirty;
+  // keep a backup before an old-format file is first saved in the new format (PLAN §15.5)
+  if (!s.file_path.empty() && path == s.file_path && wb.file_format_major && wb.file_format_major < io::kFormatMajor) {
+    plan.old_format = static_cast<int>(wb.file_format_major);
+  }
+  // saved to another folder: the Python project goes along
+  if (!s.file_path.empty() && s.file_path != path) plan.code_from = std::filesystem::path(s.file_path).parent_path().wstring();
   plan.layout_json = CaptureLayoutJson(s);
   // saving uses the (immutable) snapshot. Clear the "unsaved" flag on the engine thread first, after everything
   // already queued (Python's writes, the edit just committed), then take the snapshot: a change made after this
@@ -686,13 +753,6 @@ YcgSave PrepareYcgSave(AppState& s, std::wstring path) {
   return plan;
 }
 
-bool WriteYcgSave(const YcgSave& plan, std::string* err) {
-  io::SaveOptions opt;
-  opt.layout_json = plan.layout_json;
-  opt.app_version = YC_VERSION_STRING;
-  return plan.snap && io::SaveYcg(plan.snap->wb, plan.path, opt, err);
-}
-
 namespace {
 // the workbook's Python project copied into the folder it is saved as into, unless that folder has a project of its own:
 // its code (*.py, sheets\, modules\, lib\), ycgrid.toml, requirements and .vscode; not runtime\, data or other
@@ -704,11 +764,13 @@ bool CopyPythonProject(const std::filesystem::path& from, const std::filesystem:
   if (from.empty() || to.empty() || fs::equivalent(from, to, ec)) return false;
   if (!fs::exists(from / L"main.py", ec) || fs::exists(to / L"main.py", ec) || fs::exists(to / L"ycgrid.toml", ec)) return false;
   bool any = false;
-  for (const fs::directory_entry& e : fs::directory_iterator(from, ec)) {
+  for (fs::directory_iterator it(from, ec), end; !ec && it != end; it.increment(ec)) {
+    const fs::directory_entry& e = *it;
     const fs::path name = e.path().filename();
     const std::wstring lower = Lower(name.wstring());
-    const bool file = e.is_regular_file(ec) && (Lower(e.path().extension().wstring()) == L".py" || lower == L"ycgrid.toml" || lower.rfind(L"requirements", 0) == 0);
-    const bool dir = e.is_directory(ec) && (lower == L"sheets" || lower == L"modules" || lower == L"lib" || lower == L".vscode");
+    std::error_code kind;
+    const bool file = e.is_regular_file(kind) && (Lower(e.path().extension().wstring()) == L".py" || lower == L"ycgrid.toml" || lower.rfind(L"requirements", 0) == 0);
+    const bool dir = e.is_directory(kind) && (lower == L"sheets" || lower == L"modules" || lower == L"lib" || lower == L".vscode");
     if (!file && !dir) continue;
     std::error_code cec;
     fs::copy(e.path(), to / name, fs::copy_options::recursive | fs::copy_options::skip_existing, cec);
@@ -718,11 +780,61 @@ bool CopyPythonProject(const std::filesystem::path& from, const std::filesystem:
 }
 }  // namespace
 
-bool FinishYcgSave(AppState& s, const YcgSave& plan, bool ok, const std::string& err) {
+// Everything a save asks the file system, on the thread that writes. Another window, a script or another person may
+// have written the file since this window read or wrote it: a save now replaces what they saved, and did so without a
+// word. A person is asked first (FinishYcgSave); a script's save goes on, and so does a hidden window's, with a notice.
+YcgSaved WriteYcgSave(const YcgSave& plan) {
+  namespace fs = std::filesystem;
+  YcgSaved done;
+  if (!plan.snap) return done;
+  std::error_code ec;
+  if (plan.known_time && !plan.replace && !plan.known_path.empty() &&
+      (RecentKey(plan.path) == RecentKey(plan.known_path) || fs::equivalent(plan.path, plan.known_path, ec))) {
+    const auto [time, size] = FileStamp(plan.path);
+    // (a file server may give the time back a second or two off: the same size within two seconds is the same file)
+    const uint64_t apart = time > plan.known_time ? time - plan.known_time : plan.known_time - time;
+    if (time && !(size == plan.known_size && apart <= 20'000'000)) {
+      done.changed_elsewhere = true;
+      done.time = time;
+      done.size = size;
+      if (plan.ask) return done;
+    }
+  }
+  fs::create_directories(fs::path(plan.path).parent_path(), ec);
+  if (plan.old_format) {
+    fs::copy_file(plan.path, plan.path + L".v" + std::to_wstring(plan.old_format) + L".bak", fs::copy_options::overwrite_existing, ec);
+  }
+  io::SaveOptions opt;
+  opt.layout_json = plan.layout_json;
+  opt.app_version = YC_VERSION_STRING;
+  done.ok = io::SaveYcg(plan.snap->wb, plan.path, opt, &done.err);
+  if (!done.ok) return done;
+  std::tie(done.time, done.size) = FileStamp(plan.path);
+  if (!plan.code_from.empty()) done.code_copied = CopyPythonProject(plan.code_from, fs::path(plan.path).parent_path());
+  return done;
+}
+
+bool FinishYcgSave(AppState& s, const YcgSave& plan, const YcgSaved& done) {
   const std::wstring& path = plan.path;
-  if (!ok) {
+  if (done.changed_elsewhere) {
+    const std::string notice = TR("Another program has changed \"") + ToUtf8(std::filesystem::path(path).filename().wstring()) +
+                               TR("\" since this window opened or saved it. Saving now replaces those changes.");
+    if (!plan.ask) {
+      ReportError("YCGrid", "YCGrid", notice + "\n(" + TR("a script saved: nobody was asked") + ")", false);
+    } else if (!done.ok && done.err.empty()) {  // not written yet: the person is asked first
+      if (AppMessageBox(s, notice + "\n\n" + TR("Save anyway?"), "YCGrid", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2, IDYES) == IDYES) {
+        YcgSave again = plan;
+        again.replace = true;
+        return RunYcgSave(s, std::move(again));
+      }
+      if (plan.was_dirty) s.engine->Post([](Document& d) { d.wb_mut().dirty = true; });  // as it was before the save began
+      s.SetStatus(TR("Not saved"), 8.0);
+      return false;
+    }
+  }
+  if (!done.ok) {
     s.engine->Post([](Document& d) { d.wb_mut().dirty = true; });
-    s.ShowError(TR("Can't save"), ToUtf8(path) + "\n\n" + err);
+    s.ShowError(TR("Can't save"), ToUtf8(path) + "\n\n" + done.err);
     FireAfterSave(s, false);  // Workbook_AfterSave(Success:=False)
     return false;
   }
@@ -734,13 +846,12 @@ bool FinishYcgSave(AppState& s, const YcgSave& plan, bool ok, const std::string&
     d.wb_mut().file_format_minor = io::kFormatMinor;
   });
   const bool moved = s.file_path != path;
-  const bool code_copied = moved && !s.file_path.empty() &&
-                           CopyPythonProject(std::filesystem::path(s.file_path).parent_path(), std::filesystem::path(path).parent_path());
   s.file_path = path;
-  NoteFileStamp(s);
+  s.file_time = done.time;  // the file as the write left it
+  s.file_size = done.size;
   UpdateWindowTitle(s);
   AddRecent(path);
-  s.SetStatus(TR("Saved ") + ToUtf8(std::filesystem::path(path).filename().wstring()) + (code_copied ? TR(" with its Python code") : ""));
+  s.SetStatus(TR("Saved ") + ToUtf8(std::filesystem::path(path).filename().wstring()) + (done.code_copied ? TR(" with its Python code") : ""));
   FireAfterSave(s, true);  // before a move to another folder stops this project's host
   if (moved) StartPythonForWorkbook(s);  // saved to another folder: switch to the Python project there
   return true;
@@ -951,7 +1062,7 @@ void DrawRecentList(AppState& s) {
   if (!to_remove.empty()) RemoveRecent(to_remove);
   if (!to_open.empty()) {
     std::error_code ec;
-    if (!s.file_path.empty() && std::filesystem::equivalent(s.file_path, to_open, ec)) {
+    if (SameFile(s.file_path, to_open)) {
       ui::ribbon::St().backstage = false;  // already open here: back to it
     } else if (!std::filesystem::exists(to_open, ec)) {  // the Backstage stays: the list is seen without the entry
       const std::wstring gone = to_open;

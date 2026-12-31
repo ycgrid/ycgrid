@@ -8,6 +8,27 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 ## Unreleased
 
 ### Fixed
+- A network drive that stops answering (a VPN that dropped, a server that restarts, a laptop taken off the dock) no
+  longer holds the window, and no longer ends a project's Python. Windows takes about twenty seconds to say that such a
+  drive is gone, each time it is asked, and YCGrid asked on the thread that draws: every second for a workbook opened
+  from the drive (is there a customUI.xml? has the project's code changed?), every two seconds for a workbook whose
+  formulas read another workbook there, and at every save. The window stood still for twenty seconds at a time for as
+  long as the drive was away, without anybody touching it, and Windows offered to end the program with what wasn't
+  saved. These questions are now asked on threads of their own, and so is everything a save asks: the window goes on,
+  a save says "The network drive or folder doesn't answer, so the file is not saved", and the workbook stays to be
+  saved.
+- A project's folder that can't be read for a moment is no longer taken for code that was deleted. YCGrid told Python
+  that code had been saved; Python found none of its files and restarted, into a project it couldn't read: a hiccup of
+  the network ended the project's feeds and what it held in memory, and it didn't come back when the drive did. The
+  code that runs now stays, and code saved after the drive is back is loaded as before.
+- Save pressed again while a large workbook is still being written, and the window closed meanwhile, no longer hold
+  the window until the first save is done: the second save follows the first, and the window closes once the file is
+  written (it stays, with the reason, when the save fails). "Save changes?" answered with Save at closing writes the
+  file the same way.
+- A script's `SaveAs` to `.xlsx` or `.csv` writes the copy off the thread that draws, as its `Save` does: a million
+  rows held the window for seconds.
+- File > Info and Insert > Link's Current Folder no longer ask the file system with every frame, and a custom ribbon's
+  pictures are looked for once instead of with every frame.
 - A save over a file that another program has written since this window read it asks first: the same workbook open
   in a second window (a script's `yc.launch(file)`, another person on a shared folder), or a script that rewrote the
   file. The last to save replaced what the other had saved, without a word. Where nobody can answer (a hidden

@@ -36,6 +36,7 @@
 #include "screenshot.h"
 #include "error_log.h"
 #include "watchdog.h"
+#include "workers.h"
 #include "implot.h"
 #include "net.h"
 #include "yc_ui_items.h"
@@ -49,6 +50,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <unordered_map>
 #include <cctype>
 #include <chrono>
@@ -77,6 +79,7 @@ using core::Rect;
 
 constexpr int kIconFontResource = 101;
 constexpr UINT WM_YC_SNAPSHOT = WM_APP + 1;
+std::atomic<HWND> g_wake_hwnd{nullptr};  // the window WakeWindow() wakes, while it has a loop that listens
 
 // ---- Command line -------------------------------------------------------------------
 struct Args {
@@ -1684,8 +1687,7 @@ void BuildFrame(double last_frame_ms) {
     // a file sent by Explorer or dropped: its own window when this one holds a workbook (like Excel). The workbook this
     // window holds is here already and the window has come to the front: a double-click on it opened a second window on
     // the same file, and the one saved last silently took the other's work
-    std::error_code ec;
-    if (!g_app.file_path.empty() && std::filesystem::equivalent(g_app.file_path, f, ec)) {
+    if (app::SameFile(g_app.file_path, f)) {
     } else if (app::WorkbookInUse(g_app)) {
       app::OpenInNewWindow(f);
     } else if (app::ConfirmDiscard(g_app)) {
@@ -3010,9 +3012,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_CLOSE:
       // Workbook_BeforeClose first, as in Excel (before the save prompt): its answer sends WM_CLOSE again unless cancelled
       if (g_args.frames == 0 && !g_app.close_without_asking && app::AskBeforeClose(g_app)) return 0;
-      if (g_args.frames == 0 && !g_app.close_without_asking && !app::ConfirmDiscard(g_app)) {
-        app::BeforeCloseUndone(g_app);
-        return 0;
+      if (g_args.frames == 0 && !g_app.close_without_asking) {
+        const int go = app::ConfirmClose(g_app);  // 2: once the save being written is there (FinishBackgroundSave)
+        if (go == 0) app::BeforeCloseUndone(g_app);
+        if (go != 1) return 0;
       }
       ::DestroyWindow(hwnd);
       return 0;
@@ -3361,6 +3364,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   if (g_args.demo) g_app.engine->Post(FillDemo);
   if (g_args.big_data) g_app.engine->Post(FillBigData);
   g_app.engine->on_publish = [hwnd] { ::PostMessageW(hwnd, WM_YC_SNAPSHOT, 0, 0); };
+  g_wake_hwnd = hwnd;
   g_app.python = std::make_unique<app::PythonBridge>(g_app);
   engine::Document::on_python_needed = [] { g_app.python->StartHostForFormulas(); };
   g_app.engine->on_changes = [](const std::vector<engine::CellChange>& ch, const engine::Snapshot& snap) {
@@ -3584,6 +3588,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (g_args.frames > 0 && g_frame_count >= g_args.frames) break;
   }
 
+  g_wake_hwnd = nullptr;
   app::FinishBackgroundSave(g_app, true);  // a save still writing completes before YCGrid ends
   app::FinishPrints(g_app, true);          // and so does a print
   if (g_app.python) g_app.python->CloseUi();  // Python requests waiting for the UI thread fail now (no 30 s waits)
@@ -3615,6 +3620,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
 // declared in an anonymous namespace above; defined at file scope so other files can link to them
 namespace yc::app {
+void WakeWindow() {
+  if (const HWND h = g_wake_hwnd.load()) ::PostMessageW(h, WM_YC_SNAPSHOT, 0, 0);
+}
+
+void NameThisThread(const wchar_t* name) { ::SetThreadDescription(::GetCurrentThread(), name); }
+
 ImRect CellsScreenRect(const model::Sheet& sh, const render::GridView& v, const Rect& r) { return RangeScreenRect(sh, v, r); }
 
 bool ImageSize(const std::string& bytes, int* w, int* h) {

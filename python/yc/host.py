@@ -563,6 +563,10 @@ def _init_attrs(cls) -> set:
 
 def _code_changed() -> bool:
     """YCGrid saw a code change: hot reload the changed files; new or deleted files restart the host (returns False then)."""
+    if not os.path.isdir(_app_dir):
+        # The folder can't be read now (a network drive that doesn't answer): no file counts as deleted or changed, and
+        # the code that runs stays. Taken for deleted, the files restarted the host into a project it couldn't read.
+        return True
     current = {os.path.join(_app_dir, "main.py")} if os.path.isfile(os.path.join(_app_dir, "main.py")) else set()
     for sub in ("sheets", "modules"):
         current |= {os.path.join(_app_dir, sub, f) for f in _project_files(sub)}

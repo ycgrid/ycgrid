@@ -112,6 +112,12 @@ bool AskBeforeClose(AppState& s) {
   });
 }
 
+void ResumeClose(AppState& s, bool asked) {
+  T().close_answered = true;  // Workbook_BeforeClose has run, and wasn't cancelled
+  if (asked) s.close_without_asking = true;
+  ::PostMessageW(s.hwnd, WM_CLOSE, 0, 0);
+}
+
 void BeforeCloseUndone(AppState& s) {
   if (s.python) s.python->SetBeforeCloseDone(false);
 }

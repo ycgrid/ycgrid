@@ -4,6 +4,7 @@
 
 #include "app_state.h"
 #include "engine/engine.h"
+#include "workers.h"
 
 #include <windows.h>
 #include <winhttp.h>
@@ -28,39 +29,10 @@ std::wstring Widen(const std::string& s) {
   return w;
 }
 
-// The downloads wait in one list, and at most four threads take from it. A thread for every download, each waiting for
-// its turn, was 20,000 threads and 2.8 GB for a WEBSERVICE formula filled down 20,000 rows.
-struct Downloads {
-  std::mutex mu;
-  std::deque<std::function<void()>> waiting;
-  int threads = 0;
-};
-
+// the downloads wait in one line, and at most four threads take from it (workers.h)
 void Download(std::function<void()> job) {
-  static Downloads* const all = new Downloads;  // never freed: its threads may outlive everything else
-  std::lock_guard<std::mutex> lk(all->mu);
-  all->waiting.push_back(std::move(job));
-  if (all->threads >= 4) return;
-  ++all->threads;
-  try {
-    std::thread([] {
-      for (;;) {
-        std::function<void()> next;
-        {
-          std::lock_guard<std::mutex> lk2(all->mu);
-          if (all->waiting.empty()) {
-            --all->threads;
-            return;
-          }
-          next = std::move(all->waiting.front());
-          all->waiting.pop_front();
-        }
-        next();
-      }
-    }).detach();
-  } catch (const std::system_error&) {
-    --all->threads;  // no thread to be had now: the next download asks for one again
-  }
+  static Workers* const all = new Workers(4, L"yc-download");
+  all->Run(std::move(job));
 }
 
 }  // namespace
