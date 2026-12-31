@@ -7,6 +7,14 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.18.6 (2027-01-01)
+
+YCGrid goes on when what is around it doesn't. A network drive that stops answering no longer holds the window or
+ends a project's Python, and a Python that stops reading no longer holds the sheet. A save that fails keeps the
+AutoRecover copy, and a save over a file that another window or program has written since asks first. Windows open
+side by side keep each other's settings and recent workbooks, several workbooks opened together all open, and a
+dialog opened with the Enter key takes what is typed next.
+
 ### Fixed
 - A network drive that stops answering (a VPN that dropped, a server that restarts, a laptop taken off the dock) no
   longer holds the window, and no longer ends a project's Python. Windows takes about twenty seconds to say that such a
