@@ -56,6 +56,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   minute, and after Fill Right over the whole sheet the sort didn't come back. It takes 0.4 seconds. Remove Duplicates
   over such a sheet took 5 seconds for 60 columns and takes half a second, and a PivotTable made from it 3.4 seconds,
   now 1.9.
+- Fill > Series opens with a step of 1 and no stop value, as in Excel. The dialog kept what the last series was filled
+  with, also when it had been cancelled: a stop value of 5 typed for a series of numbers ended the next one at 5 too,
+  and filled no date at all, without a word.
 
 ## 0.18.6 (2027-01-01)
 

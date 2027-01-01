@@ -1322,12 +1322,17 @@ void RegisterMiscCommands(AppState& s) {
     const Rect r = SelRect(s);
     M().fs_dir = r.Rows() >= r.Cols() ? 1 : 0;
     M().fs_trend = false;
+    // the dialog opens as Excel's does, whatever the last series was filled with: a step of 1, no stop value, days. A
+    // stop value of 5 left in its box from a series of numbers filled no date at all, without a word
+    std::snprintf(M().fs_step, sizeof M().fs_step, "1");
+    M().fs_stop[0] = 0;
+    M().fs_unit = 0;
+    M().fs_type = 0;
     // a date in the first cell: Excel offers a Date series (by days)
     if (const model::Sheet* sh = s.FocusSheet(); sh && s.snap) {
       const auto& tbl = *s.snap->wb.styles;
       const bool date = sh->GetValue(r.r0, r.c0).IsNumber() && formula::IsDateFormat(tbl.NumberFormat(tbl.Get(sh->GetStyle(r.r0, r.c0))));
       if (date) M().fs_type = 2;
-      else if (M().fs_type == 2) M().fs_type = 0;
     }
     s.OpenDialog(Dialog::FillSeries);
   };
