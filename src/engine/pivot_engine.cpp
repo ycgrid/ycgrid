@@ -1131,9 +1131,9 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
   const model::Sheet* sh = SourceCells(wb, pt, &r, err);
   if (!sh) return false;
   const uint32_t nf = static_cast<uint32_t>(r.Cols());
-  // the rows under the headings that hold a value: the others are records of blanks and say nothing of a column's
-  // format. Every cell read, a source of whole columns over a list with one cell left in the sheet's last row (a
-  // million rows of 60 columns) took 3 s
+  // the rows under the headings that hold a value. The others say nothing of a column's format, and together they are
+  // one record of blanks, where the first of them is: a million of them (whole columns over a list with one cell left
+  // in the sheet's last row) give every item, count and total what one gives, and took 3 s to read and 1 GB to hold
   std::vector<char> valued(r.Rows(), 0);
   ForEachCellInTiles(sh->values, r, [](const model::ValueTile& t) { return t.count > 0; },
                      [&](uint32_t row, uint32_t, const model::ValueTile& t, uint32_t i) { valued[row - r.r0] |= t.Occupied(i) ? 1 : 0; });
@@ -1172,10 +1172,16 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
       }
     }
   }
-  out->records.reserve(r.Rows() - 1);
+  out->records.reserve(rows.size() + 1);
+  bool blanks_read = false;
   for (uint32_t row = r.r0 + 1; row <= r.r1; ++row) {
+    if (!valued[row - r.r0]) {
+      if (!blanks_read) out->records.emplace_back(nf);
+      blanks_read = true;
+      continue;
+    }
     std::vector<Value> rec(nf);
-    for (uint32_t c = 0; c < nf && valued[row - r.r0]; ++c) rec[c] = sh->GetValue(row, r.c0 + c);
+    for (uint32_t c = 0; c < nf; ++c) rec[c] = sh->GetValue(row, r.c0 + c);
     out->records.push_back(std::move(rec));
   }
   out->columns = nf;

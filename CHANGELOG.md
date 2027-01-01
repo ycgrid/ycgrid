@@ -54,8 +54,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   far down the sheet, every row between the list and that cell was copied and written: a list of 1,000 rows and 30
   columns with a value in the sheet's last row took 6 seconds to sort with everything selected, one of 300 columns a
   minute, and after Fill Right over the whole sheet the sort didn't come back. It takes 0.4 seconds. Remove Duplicates
-  over such a sheet took 5 seconds for 60 columns and takes half a second, and a PivotTable made from it 3.4 seconds,
-  now 1.9.
+  over such a sheet took 5 seconds for 60 columns and takes half a second. A PivotTable made from it took 3.4 seconds
+  and Recommended PivotTables 5.5; both take half a second: the rows that hold nothing are read as one record of
+  blanks, which gives the report the same (blank) item and the same totals (Show Details lists one empty row for them).
 - Fill > Series opens with a step of 1 and no stop value, as in Excel. The dialog kept what the last series was filled
   with, also when it had been cancelled: a stop value of 5 typed for a series of numbers ended the next one at 5 too,
   and filled no date at all, without a word.

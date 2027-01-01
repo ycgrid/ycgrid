@@ -1152,9 +1152,10 @@ TEST_CASE("Remove Duplicates over whole columns compares and moves the rows that
 }
 
 TEST_CASE("A PivotTable's source with rows that hold nothing is read by the rows that hold a value") {
-  // scale_sweep --wide: every cell of the source was read three times: whole columns of 60 over a list with one cell
-  // left in the sheet's last row took 3.4 s, and 1.9 s read by the rows with a value. The rows between are records of
-  // blanks, as before, and a column's format is its first number's
+  // scale_sweep --wide: every cell of the source was read three times and every row made a record: whole columns of 60
+  // over a list with one cell left in the sheet's last row took 3.4 s to read, and Recommended PivotTables 5.5 s. The
+  // rows that hold nothing are one record of blanks, which gives the report what a million of them gave: a (blank)
+  // item and nothing to count or add
   yctest::Doc t;
   const uint32_t sh = t.sheet();
   constexpr uint32_t kCols = 8;
@@ -1175,14 +1176,34 @@ TEST_CASE("A PivotTable's source with rows that hold nothing is read by the rows
   yc::engine::PivotCache cache;
   std::string err;
   REQUIRE(yc::engine::ReadPivotSource(t.d.wb(), p, &cache, &err));
-  REQUIRE(cache.source_records == last);
+  REQUIRE(cache.source_records == 5);  // a, b, a, the rows that hold nothing, the last row
   CHECK(cache.records[0][0].str() == "a");
   CHECK(cache.records[2][kCols - 1].AsDouble() == 30 + kCols - 1);
-  CHECK(cache.records[3][0].IsEmpty());
-  CHECK(cache.records[last - 1][0].IsEmpty());
-  CHECK(cache.records[last - 1][1].AsDouble() == 7);
+  for (uint32_t c = 0; c < kCols; ++c) CHECK(cache.records[3][c].IsEmpty());
+  CHECK(cache.records[4][0].IsEmpty());
+  CHECK(cache.records[4][1].AsDouble() == 7);
   CHECK(cache.numfmts[2] == "0.00");
   CHECK(cache.numfmts[1].empty());
+  // the report: a and b by name with the count and the sum of F1, and the (blank) item of the rows without a name
+  yc::model::PivotAxisField name;
+  name.field = 0;
+  p.rows.push_back(name);
+  yc::model::PivotDataField sum, count;
+  sum.field = count.field = 1;
+  count.func = yc::model::PivotFunc::Count;
+  p.data.push_back(sum);
+  p.data.push_back(count);
+  REQUIRE(yc::engine::ReadPivotSource(t.d.wb(), p, &cache, &err));
+  const auto rep = yc::engine::ComputePivot(p, cache);
+  std::map<std::string, std::pair<double, double>> got;  // a row's label -> its sum and count
+  for (uint32_t r = 0; r < rep.rows; ++r) {
+    const auto& label = rep.at(r, 0);
+    if (label.kind != yc::engine::PivotCell::RowLabel || rep.cols < 3) continue;
+    got[yc::engine::DisplayTextOf(label.v, "General")] = {rep.at(r, 1).v.AsDouble(), rep.at(r, 2).v.AsDouble()};
+  }
+  CHECK(got["a"] == std::pair<double, double>{11 + 31, 2});
+  CHECK(got["b"] == std::pair<double, double>{21, 1});
+  CHECK(got["(blank)"] == std::pair<double, double>{7, 1});
 }
 
 TEST_CASE("on a protected sheet, unlocked whole columns are cleared, and a locked cell among them is refused") {
