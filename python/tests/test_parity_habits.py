@@ -915,7 +915,8 @@ class RibbonTest(HabitsBase):
         box = [i for i in ui.items() if i["label"] == "PivotTable Name"]
         self.assertTrue(box, "the PivotTable Name box")
         r = box[0]["rect"]
-        self.keys(f"m:{int((r[0] + r[2]) / 2)},{int((r[1] + r[3]) / 2)}|w:3|c:{int((r[0] + r[2]) / 2)},{int((r[1] + r[3]) / 2)}|w:3|k:c-A|t:Sales by Region|k:Enter|w:6")
+        # a click selects the name, as in Excel's ribbon: what is typed replaces it (it was put into the old name)
+        self.keys(f"m:{int((r[0] + r[2]) / 2)},{int((r[1] + r[3]) / 2)}|w:3|c:{int((r[0] + r[2]) / 2)},{int((r[1] + r[3]) / 2)}|w:3|t:Sales by Region|k:Enter|w:6")
         self.assertEqual(self.ws.PivotTables(1).Name, "Sales by Region")
         self.tab("Home")
 

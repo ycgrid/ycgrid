@@ -205,7 +205,7 @@ class Round3PivotsTest(unittest.TestCase):
         self.assertTrue(box, "the Active Field box is on the Analyze tab")
         b = box[0]["rect"]
         self.click_at(b[0] + 12, (b[1] + b[3]) / 2)
-        self.keys("k:c-A|t:Area|k:Enter|w:6")
+        self.keys("t:Area|k:Enter|w:6")  # (the click selected the field's name, as in Excel's ribbon)
         self.assertEqual(pt.PivotFields("Region").Caption, "Area")
         # Enable Selection: the left edge of West's label selects its row of the report
         self.assertTrue(pt.EnableSelection)
