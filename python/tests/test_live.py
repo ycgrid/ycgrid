@@ -2036,12 +2036,14 @@ class WindowMessagesTest(unittest.TestCase):
         self.u32.PostMessageW(self.hwnd, 0x100, vk, 1)   # (Windows adds the character of a key that types one)
         self.u32.PostMessageW(self.hwnd, 0x101, vk, 0xC0000001)
 
-    def ahead(self, send):
+    def ahead(self, send, frames=2):
         """send() posts its messages while the window is busy: all of them wait when it comes back. (A hidden window
-        is told that the pointer left after each move it reads, so a click has to be there whole before it reads.)"""
+        is told that the pointer left after each move it reads, so a click has to be there whole before it reads.)
+        frames: how long the script goes on after that, which keeps the frames coming at a display's pace: a hidden
+        window left alone draws one in a tenth of a second, and the presses of a double-click would be too far apart."""
         import threading
 
-        busy = threading.Thread(target=lambda: self.inp("s:400|w:2"))
+        busy = threading.Thread(target=lambda: self.inp(f"s:400|w:{frames}"))
         busy.start()
         time.sleep(0.15)
         send()
@@ -2080,6 +2082,25 @@ class WindowMessagesTest(unittest.TestCase):
         self.inp("g:A1|w:3")
         self.ahead(keys)
         self.assertEqual((self.ws.Range("C7").Value, self.ws.Range("A1").Value, ui.state()["dialog"]), (42.0, None, 0))
+
+    def test_what_is_typed_after_a_sheets_tab_was_double_clicked_is_its_name(self):
+        from yc import excel, ui
+
+        tab = next(i["rect"] for win in ui.windows() for i in ui.items(win["label"]) if (i.get("label") or "").split("##")[0] == "Sheet1")
+        at = (int((tab[1] + tab[3]) / 2) << 16) | (int((tab[0] + tab[2]) / 2) & 0xFFFF)
+
+        def keys():      # the tab double-clicked, Trades, Enter, then 5 and Enter for the cell
+            for message, button in ((0x200, 0), (0x201, 1), (0x202, 0), (0x203, 1), (0x202, 0)):
+                self.u32.PostMessageW(self.hwnd, message, button, at)
+            for ch in "Trades":
+                self.u32.PostMessageW(self.hwnd, 0x102, ord(ch), 1)
+            self.key(0x0D)
+            self.u32.PostMessageW(self.hwnd, 0x102, ord("5"), 1)
+            self.key(0x0D)
+
+        self.inp("g:A1|w:3")
+        self.ahead(keys, frames=40)
+        self.assertEqual((excel.ActiveSheet.Name, self.ws.Range("A1").Value), ("Trades", 5.0))
 
     def test_a_drag_ends_where_the_button_was_let_go(self):
         from yc import excel
