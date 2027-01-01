@@ -1268,7 +1268,8 @@ void DrawPivotNameBox(AppState& s, int which, const ImRect& r) {
   ImGui::SetCursorScreenPos(ImVec2(r.Min.x + S(4), r.Min.y + std::max(0.0f, (r.GetHeight() - ImGui::GetFrameHeight()) * 0.5f)));
   ImGui::SetNextItemWidth(r.GetWidth() - S(8));
   ImGui::BeginDisabled(!p);
-  const bool enter = ImGui::InputText("##PivotNameBox", u.name_box, sizeof u.name_box, ImGuiInputTextFlags_EnterReturnsTrue);
+  // a click selects the name, as in Excel's ribbon (and the Name Box, and a table's name): what is typed replaces it
+  const bool enter = ImGui::InputText("##PivotNameBox", u.name_box, sizeof u.name_box, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
   ui::NoteUiItem("PivotTable Name", ImGui::GetCurrentContext()->LastItemData.Rect);
   ImGui::EndDisabled();
   if (!(enter || ImGui::IsItemDeactivatedAfterEdit()) || !p) return;
@@ -1305,7 +1306,7 @@ void DrawActiveFieldBox(AppState& s, const ImRect& r) {
   }
   ImGui::SetNextItemWidth(std::max(S(60), r.Max.x - ImGui::GetCursorScreenPos().x - S(2)));
   ImGui::BeginDisabled(key < 0);
-  const bool enter = ImGui::InputText("##PivotActiveField", u.active_field, sizeof u.active_field, ImGuiInputTextFlags_EnterReturnsTrue);
+  const bool enter = ImGui::InputText("##PivotActiveField", u.active_field, sizeof u.active_field, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
   ui::NoteUiItem("Active Field", ImGui::GetCurrentContext()->LastItemData.Rect);
   ImGui::EndDisabled();
   if (!(enter || ImGui::IsItemDeactivatedAfterEdit()) || key < 0 || !p) return;
