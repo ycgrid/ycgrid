@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 r"""What Windows does to YCGrid's window during a day, in a window station of the script's own.
 
-    <YCGrid>\runtime\python\python.exe -E -s scripts\window_day.py [--only minimized,sizes,device,floating] [--exe path]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\window_day.py [--only minimized,sizes,device,floating,asked,settings] [--exe path]
 
 A hidden YCGrid's window is never shown, minimized or resized: on the person's desk it would be. On a window station of
 the script's own (scripts\own_station.py) the window is on a desktop nobody sees, and the script does to it what a day
@@ -15,6 +15,11 @@ display device away (a driver update or reset). After each, YCGrid answers at on
   floating   a dialog that doesn't fit in the window is a window of its own there, as on a person's desk (a hidden
              YCGrid elsewhere draws all in its one window): its controls are where ui.items says, it is dragged by its
              title, it is there again after the display device went and after the main window was minimized
+  asked      a window that isn't hidden, as a person's: closed with changes it asks "Do you want to save?" (a hidden one
+             has nobody to ask and never does). Yes writes the file and ends, an entry still open included; No ends
+             without writing; Cancel stays. The question is answered by the message its button sends
+  settings   a window that isn't hidden follows Windows' double-click time and the delay before a held key repeats; a
+             hidden one keeps Dear ImGui's, so that a test does the same on every machine
 
 Exits 1 when a check fails.
 """
@@ -34,6 +39,7 @@ import own_station  # noqa: E402
 
 _u = ctypes.WinDLL("user32", use_last_error=True)
 _u.ShowWindow.argtypes = [w.HWND, ctypes.c_int]
+_u.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 _u.IsIconic.argtypes = [w.HWND]
 _u.SetWindowPos.argtypes = [w.HWND, w.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.UINT]
 _u.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
@@ -150,6 +156,29 @@ class Run:
 
     def keys(self, script, seconds=20):
         return self.c.request("ui.input", {"script": script, "timeout_ms": int(seconds * 1000)}, timeout=seconds + 15)
+
+    def start_shown(self, file=None):
+        """A YCGrid that isn't hidden, on this station's desktop: a person's window, with settings and AutoRecover
+        copies of its own (YCGRID_SETTINGS), so that the person's stay as they are."""
+        import json
+
+        yc = self.yc
+        settings = os.path.join(self.folder, "settings.json")
+        if not os.path.exists(settings):
+            with open(settings, "w", encoding="utf-8") as f:
+                json.dump({"save": {"autorecover": False, "autorecover_folder": os.path.join(self.folder, "copies")}}, f)
+        env = dict(os.environ)
+        env["YCGRID_SETTINGS"] = settings
+        args = [self.a.exe, "--new-window"] + ([file] if file else []) + ["--lang", "en", "--automation-security", "1", "--width", "1280",
+                                                                            "--height", "800"]
+        self.p = yc._DeskProcess(args, env, yc._own_desktop())
+        end = time.monotonic() + 60
+        while not [i for i in yc.find_instances() if i.get("pid") == self.p.pid and i.get("pipe") and not (file and i.get("opening"))]:
+            if self.p.poll() is not None or time.monotonic() > end:
+                raise RuntimeError("a YCGrid that isn't hidden didn't start")
+            time.sleep(0.1)
+        self.c = yc.connect(target=self.p.pid)
+        self.h = window_of(self.p.pid)
 
     def shot(self, name) -> bytes:
         path = os.path.join(self.folder, name + ".png")
@@ -306,8 +335,126 @@ class Run:
         ck("closed, its window goes", self.floats() == 0 and self.dialog() is None, f"{self.floats()}")
         self.well("a dialog as a window of its own")
 
+    # ---- asked ----
+    def part_asked(self):
+        ck = self.check
+        self.stop()  # (the hidden one every part starts with)
+        yes, no, cancel = 6, 7, 2
+
+        def book(name):
+            path = os.path.join(self.folder, name + ".ycg")
+            self.start()
+            self.X.Worksheets(1).Range("A1").Value = "first"
+            self.X.ActiveWorkbook.SaveAs(path)
+            self.stop()
+            return path
+
+        def read(path):
+            self.p = self.yc.launch(path, hidden=True, exe=self.a.exe, lang="en", timeout=90)
+            try:
+                ws = self.X.Worksheets(1)
+                return [ws.Range("A1").Value, ws.Range("F1").Value]
+            finally:
+                self.stop()
+
+        def answer(button):
+            """The question's title once its button was pressed; None when nothing was asked in ten seconds."""
+            end = time.monotonic() + 10
+            while time.monotonic() < end:
+                asked = windows_of(self.p.pid, "#32770")
+                if asked:
+                    _u.PostMessageW(asked[0], 0x0111, button, 0)  # WM_COMMAND, as the button sends it
+                    return True
+                time.sleep(0.05)
+            return False
+
+        for what, button, entry, want in (("Yes", yes, False, ["changed", None]), ("No", no, False, ["first", None]),
+                                          ("Yes with an entry still open", yes, True, ["changed", "typing"]),
+                                          ("No with an entry still open", no, True, ["first", None])):
+            path = book("asked_" + what.replace(" ", "_"))
+            self.start_shown(path)
+            self.X.Worksheets(1).Range("A1").Value = "changed"
+            if entry:
+                self.keys("g:F1|w:3|t:typing|w:4")
+            self.yc.ui.command("FileClose")
+            ck(f"closed with changes, it asks ({what})", answer(button))
+            try:
+                code = self.p.wait(60)
+            except Exception:  # noqa: BLE001
+                code = None
+            ck(f"{what}: YCGrid ends", code == 0, f"exit code {code}")
+            self.stop()
+            got = read(path)
+            ck(f"{what}: the file holds {want}", got == want, f"{got}")
+        path = book("asked_Cancel")
+        self.start_shown(path)
+        self.X.Worksheets(1).Range("A1").Value = "changed"
+        self.yc.ui.command("FileClose")
+        ck("closed with changes, it asks (Cancel)", answer(cancel))
+        time.sleep(1.0)
+        ck("Cancel: YCGrid stays, with its changes", self.p.poll() is None and self.X.Worksheets(1).Range("A1").Value == "changed" and
+           not self.X.ActiveWorkbook.Saved)
+        self.well("a close that was cancelled")
+
+    # ---- settings ----
+    def part_settings(self):
+        ck = self.check
+        double = _u.GetDoubleClickTime()
+        delay = ctypes.c_int(1)
+        _u.SystemParametersInfoW(0x0016, 0, ctypes.byref(delay), 0)  # SPI_GETKEYBOARDDELAY: 0 to 3, a quarter second each
+        repeat_ms = (delay.value + 1) * 250
+        print(f"  Windows: a double-click within {double} ms, a held key repeats after {repeat_ms} ms", flush=True)
+
+        def double_click(gap_ms):
+            """Whether two clicks on a cell, gap_ms apart, edit it: the mouse's own messages, each click posted whole
+            (a script's click takes frames of its own, and how long a frame is on this desktop isn't known)."""
+            self.keys("k:Escape|g:A1|w:3")
+            r = self.yc.ui.cell_rect("C3")
+            at = (int((r[1] + r[3]) / 2) << 16) | (int((r[0] + r[2]) / 2) & 0xFFFF)
+            for last in (False, True):
+                for message, button in ((0x200, 0), (0x201, 1), (0x202, 0)):  # moved there, pressed, let go
+                    _u.PostMessageW(self.h, message, button, at)
+                time.sleep(0.5 if last else gap_ms / 1000.0)
+            edited = bool(self.c.request("ui.state", {}).get("edit"))
+            self.keys("k:Escape|w:3")
+            return edited
+
+        # (a posted point is the window's own pixel only from a thread that counts as YCGrid does)
+        _u.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        _u.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        _u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+
+        def held(ms):
+            """The rows the active cell moved with Down held for ms: the key's own messages, with those Windows goes on
+            sending for a key that stays down (they are what wakes the window to draw the frames the repeats come in)."""
+            self.keys("k:Escape|g:A1|w:3")
+            _u.PostMessageW(self.h, 0x100, 0x28, 0x01500001)
+            end = time.monotonic() + ms / 1000.0
+            while time.monotonic() < end:
+                time.sleep(0.02)
+                _u.PostMessageW(self.h, 0x100, 0x28, 0x41500001)
+            _u.PostMessageW(self.h, 0x101, 0x28, 0xC1500001)
+            time.sleep(0.4)
+            return self.X.ActiveCell.Row - 1
+
+        # the hidden one every part starts with: Dear ImGui's 0.3 s and 0.275 s, whatever Windows says
+        ck("hidden: clicks 150 ms apart are a double-click", double_click(150))
+        ck("hidden: clicks 420 ms apart are two clicks", not double_click(420))
+        self.stop()
+        self.start_shown()
+        self.X.Worksheets(1).Range("A1:A40").Value = [[i] for i in range(40)]
+        if double >= 450:  # (between Dear ImGui's 0.3 s and Windows' time: what tells the two apart)
+            ck(f"shown: clicks {double - 110} ms apart are a double-click, as Windows' {double} ms say", double_click(double - 110))
+        ck(f"shown: clicks {double + 150} ms apart are two clicks", not double_click(double + 150))
+        if repeat_ms >= 400:
+            rows = held(repeat_ms - 170)
+            ck(f"shown: Down held for {repeat_ms - 170} ms moves one row (Windows repeats after {repeat_ms} ms)", rows == 1, f"{rows} rows")
+        rows = held(repeat_ms + 400)
+        ck(f"shown: Down held for {repeat_ms + 400} ms repeats", rows > 2, f"{rows} rows")
+        self.well("a window that isn't hidden")
+
     def run(self) -> int:
-        parts = [p for p in ("minimized", "sizes", "device", "floating") if not self.a.only or p in self.a.only.split(",")]
+        parts = [p for p in ("minimized", "sizes", "device", "floating", "asked", "settings") if not self.a.only or p in self.a.only.split(",")]
         for p in parts:
             t0 = time.monotonic()
             done, failed = self.count, len(self.bad)

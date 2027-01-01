@@ -36,6 +36,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - What a script asks of a window that has just started is answered once the window has drawn its first frames. A
   cell's place (`ui.cell_rect`, a click on a cell) asked in the third or fourth frame was a row too low in one start
   of three, or no place at all, and the sheet was then scrolled to the cell that seemed out of sight.
+- A window follows Windows' settings for the double-click and for a key held down. The clicks of a double-click had
+  to come within 0.3 seconds whatever Settings > Mouse said (Windows' own time is 0.5), so a slower double-click
+  edited no cell and fitted no column. A held key repeated after 0.275 seconds, 20 times a second, against Windows'
+  0.5 seconds and 30: an arrow or Enter held a moment too long moved two cells, and a list scrolled by a held key
+  went a third slower than in Excel.
 
 ## 0.18.6 (2027-01-01)
 

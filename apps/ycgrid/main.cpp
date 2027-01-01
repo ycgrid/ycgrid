@@ -2963,6 +2963,25 @@ void RenderFrame() {
   g_rendering = false;
 }
 
+// A window a person uses follows Windows' mouse and keyboard settings: the time between the clicks of a double-click
+// (Dear ImGui's is 0.3 s, Windows' 0.5 s: a slower double-click edited no cell) and how soon and how fast a held key
+// repeats (0.275 s and 20 a second against 0.5 s and 30: an arrow held a moment too long moved two cells, and a list
+// scrolled by a held key went a third slower than in Excel). A hidden window, which scripts drive, keeps Dear ImGui's
+// times, so that a test does the same on every machine.
+void FollowInputSettings() {
+  if (g_args.hidden || !ImGui::GetCurrentContext()) return;
+  ImGuiIO& io = ImGui::GetIO();
+  if (const UINT ms = ::GetDoubleClickTime()) {
+    io.MouseDoubleClickTime = static_cast<float>(ms) / 1000.0f;
+    io.MouseSingleClickDelay = std::max(0.5f, io.MouseDoubleClickTime + 0.1f);  // (Dear ImGui wants it the longer one)
+  }
+  int delay = 1;     // 0 to 3: a quarter of a second to a whole one
+  DWORD speed = 31;  // 0 to 31: 2.5 to 30 a second
+  if (::SystemParametersInfoW(SPI_GETKEYBOARDDELAY, 0, &delay, 0)) io.KeyRepeatDelay = 0.25f * static_cast<float>(std::clamp(delay, 0, 3) + 1);
+  if (::SystemParametersInfoW(SPI_GETKEYBOARDSPEED, 0, &speed, 0))
+    io.KeyRepeatRate = 1.0f / (2.5f + 27.5f * static_cast<float>(std::min<DWORD>(speed, 31)) / 31.0f);
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP || msg == WM_CHAR || msg == WM_SYSCHAR ||
       msg == WM_IME_KEYDOWN || msg == WM_IME_KEYUP || msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_ENDCOMPOSITION ||
@@ -3025,6 +3044,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_POWERBROADCAST:
       if (wparam == PBT_APMSUSPEND) app::AutoRecoverNow(g_app);  // a battery that runs out asleep ends YCGrid as a power cut does
       return TRUE;
+    case WM_SETTINGCHANGE:
+      FollowInputSettings();  // (Settings > Mouse, Keyboard)
+      break;
     case WM_ENTERSIZEMOVE:
       g_in_sizemove = true;
       ::SetTimer(hwnd, 1, 16, nullptr);
@@ -3545,6 +3567,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   io.ConfigDpiScaleViewports = true;
   io.ConfigWindowsMoveFromTitleBarOnly = true;
   io.ConfigDockingWithShift = false;
+  FollowInputSettings();
   app::InitDockTabs();
   ui::ApplyImGuiStyle(dpi);
   ImGui::GetStyle().FontScaleDpi = dpi;

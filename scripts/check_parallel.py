@@ -28,7 +28,7 @@ Jobs:
                                    two YCGrid windows, text to and from other programs, a program that holds the clipboard
 - doc_fuzz_clip                    a copy read from the bytes another window gets pastes as the copy itself: 400 seeds
 - window_day                       what Windows does to the window, on a desktop nobody sees: minimized under a script,
-                                   resized, its display device taken away
+                                   resized, its display device taken away; a window that isn't hidden asked to save
 - typed_ahead                      keys and clicks as Windows sends them, ahead of a busy window and of a busy engine:
                                    the sheet is what the same keys leave one at a time
 - shape_check                      every kind of chart, sparkline and picture in a cell from columns of awkward data
