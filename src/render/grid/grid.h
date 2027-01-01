@@ -486,6 +486,15 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
 
 // edit field (the in-cell box and the formula bar share one EditState); returns whether the text changed
 bool EditField(EditState& e, const char* id, const ImVec2& size, GridActions& act, bool in_formula_bar, bool word_wrap = false);
+// The entry ended in this frame: its box gives up the keyboard now. Dear ImGui keeps a box that is drawn no more as the
+// item with the keyboard for a frame, and io.WantTextInput set through the next one, in which the grid and the
+// shortcuts then left the keys alone: the key typed after the Tab that ended an entry was lost when it came in that
+// frame (12, Tab, 34 typed ahead of a busy window left 4 in the cell).
+void EditFieldClosed();
+// AltGr typed a character in this frame. Windows reports AltGr as Ctrl and Alt down, so what a European keyboard types
+// with it (@, the euro sign, a Polish letter) looked like a chord: nothing went into the cell, and where the chord was a
+// shortcut it ran (Ctrl+Alt+V is @ on a Hungarian keyboard). A chord types no character, so one that does is text.
+bool AltGrTyped();
 // set the edit text (when point mode inserts a reference, when F4 toggles absolute references)
 void SetEditText(EditState& e, std::string text, int caret);
 // whether a reference can be inserted at the caret (an operator, opening parenthesis, comma or = before it)

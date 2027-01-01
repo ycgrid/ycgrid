@@ -762,6 +762,7 @@ render::GridResult DrawSheet(uint32_t id, const ImRect& r, render::TabBarIO* tab
     opt.preview_table = app::TableStylePreview(g_app, ui::ribbon::St().hovered_tile);
   }
   if (!g_app.interactive) opt.keyboard = false;
+  if (opt.keyboard) g_app.grid_keys_frame = ImGui::GetFrameCount();
   // Worksheet.ScrollArea: what a person does with the selection stays inside the range, and so does the scroll position;
   // a selection made by code doesn't (Excel 16, measured 2026-12-10: Range("E10").Select outside A1:C5 selects E10, and
   // Selection.Value = 1 writes there; clamped every frame it wrote C5: feature walk f9-32)
@@ -1409,6 +1410,7 @@ void Shortcuts() {
   }
   if (!g_app.interactive) return;  // Application.Interactive = False
   if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) return;
+  if (render::AltGrTyped()) return;  // a character of a European keyboard, whatever chord its keys make
   if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_K)) ui::Commands().Execute("KillSwitch");  // [YC] emergency
   if (!g_app.edit.active && !io.WantTextInput && app::HandleOnKeys(g_app)) return;  // Application.OnKey comes before built-in keys
   // F3: paste a name while editing a formula too (like Excel)
@@ -1695,7 +1697,11 @@ void BuildFrame(double last_frame_ms) {
       app::OpenWorkbook(g_app, f);
     }
   }
-  if (g_app.python) g_app.python->ProcessUiQueue();
+  // What a script asks of the window waits for the window's first frames. The sheet finds its place in them (its window
+  // is docked, and the tab strip over it goes, a frame or two in): a cell's place asked before that was a row too low,
+  // or no place at all, and the sheet was then scrolled to the cell that seemed out of sight.
+  if (g_app.python && ImGui::GetFrameCount() >= 8) g_app.python->ProcessUiQueue();
+  else if (g_app.python && g_app.python->UiWorkWaiting()) ui::RequestRedrawIn(0.0);
   if (auto cur = g_app.engine->Current(); cur != g_app.snap) {
     ReleaseLater(std::exchange(g_app.snap, std::move(cur)));
   }
@@ -2218,9 +2224,10 @@ void BuildFrame(double last_frame_ms) {
 // ---- Simulated input (--keys): one step per frame ----
 struct ScriptStep {
   enum Kind { Text, Key, Wait, Click, Drag, DblClick, Sleep, Move, Command, Goto, CellClick, RightClick, ImeComp, ImeCommit, Press, Release, Hold, Unhold, Wheel,
-              RightPress, RightRelease } kind;
+              RightPress, RightRelease, AltGrDown, AltGrUp } kind;
   int clicks = 1;  // CellClick: 1 click, 2 double-click, 3 right-click
   std::string text;
+  std::string typed;  // Key: the character the key types with AltGr held, in the key's own frame as Windows sends it
   ImGuiKey key = ImGuiKey_None;
   bool ctrl = false, shift = false, alt = false;
   int n = 1;  // Wait, Sleep: how long. Key: the frames it stays down
@@ -2294,6 +2301,23 @@ std::string ParseScript(const std::string& src) {
       case 'H': st.kind = ScriptStep::Hold; st.text = arg; break;  // hold a modifier down (H:ctrl, H:shift, H:alt) through later steps
       case 'h': st.kind = ScriptStep::Unhold; break;               // release the held modifiers
       case 'W': st.kind = ScriptStep::Wheel; st.x = static_cast<float>(std::atof(arg.c_str())); break;  // mouse wheel notches where the mouse is (W:-3 scrolls down)
+      case 'G': {
+        // G:V,@ a character typed with AltGr, as a European keyboard sends it: the left Ctrl and the right Alt go down,
+        // then the key with its character, then all are let go
+        const size_t comma = arg.find(',');
+        ScriptStep down{};
+        down.kind = ScriptStep::AltGrDown;
+        steps.push_back(down);
+        st.kind = ScriptStep::Key;
+        st.text = arg.substr(0, comma);
+        st.typed = comma == std::string::npos ? std::string() : arg.substr(comma + 1);
+        st.key = KeyByName(st.text);
+        if (st.key == ImGuiKey_None || st.typed.empty()) return "\"" + tok + "\" is not a key and the character it types (G:V,@)";
+        steps.push_back(st);
+        st = ScriptStep{};
+        st.kind = ScriptStep::AltGrUp;
+        break;
+      }
       case 'm':
       case 'p':
       case 'P':
@@ -2637,6 +2661,13 @@ void FeedScript(bool step) {
       }
       break;
     }
+    case ScriptStep::AltGrDown:
+    case ScriptStep::AltGrUp: {
+      const bool down = st.kind == ScriptStep::AltGrDown;
+      io.AddKeyEvent(ImGuiMod_Ctrl, down), io.AddKeyEvent(ImGuiKey_LeftCtrl, down);
+      io.AddKeyEvent(ImGuiMod_Alt, down), io.AddKeyEvent(ImGuiKey_RightAlt, down);
+      break;
+    }
     case ScriptStep::Key:
       if (st.key == ImGuiKey_None) st.key = KeyByName(st.text);
       // a chord holds the modifier keys themselves too, as a keyboard does (Windows sends VK_MENU for Alt+W): code that
@@ -2647,6 +2678,7 @@ void FeedScript(bool step) {
       io.AddKeyEvent(st.key, true);
       // Windows sends Shift+Space as a typed space as well (WM_CHAR): the grid must not type it into the cell
       if (st.key == ImGuiKey_Space && st.shift && !st.ctrl && !st.alt) io.AddInputCharacter(' ');
+      if (!st.typed.empty()) io.AddInputCharactersUTF8(st.typed.c_str());
       g_key_release = &st;
       g_key_hold = st.n - 1;
       break;
@@ -2803,6 +2835,11 @@ void RenderFrame() {
       g.NavActivateId = g.NavActivateDownId = g.NavActivatePressedId = 0;
   }
   BuildFrame(last_ms);
+  {
+    static bool editing = false;
+    if (editing && !g_app.edit.active) render::EditFieldClosed();
+    editing = g_app.edit.active;
+  }
   g_esc_closed_popup = false;
   // YCGrid's own windows drawn after the frame (Parameter Cell, Change Log, Heartbeats, Alert Rules, the alerts' toasts,
   // the replay bar, Latency Monitor) in the UI's font, as every other window: outside BuildFrame's they came out in
@@ -2926,6 +2963,25 @@ void RenderFrame() {
   g_rendering = false;
 }
 
+// A window a person uses follows Windows' mouse and keyboard settings: the time between the clicks of a double-click
+// (Dear ImGui's is 0.3 s, Windows' 0.5 s: a slower double-click edited no cell) and how soon and how fast a held key
+// repeats (0.275 s and 20 a second against 0.5 s and 30: an arrow held a moment too long moved two cells, and a list
+// scrolled by a held key went a third slower than in Excel). A hidden window, which scripts drive, keeps Dear ImGui's
+// times, so that a test does the same on every machine.
+void FollowInputSettings() {
+  if (g_args.hidden || !ImGui::GetCurrentContext()) return;
+  ImGuiIO& io = ImGui::GetIO();
+  if (const UINT ms = ::GetDoubleClickTime()) {
+    io.MouseDoubleClickTime = static_cast<float>(ms) / 1000.0f;
+    io.MouseSingleClickDelay = std::max(0.5f, io.MouseDoubleClickTime + 0.1f);  // (Dear ImGui wants it the longer one)
+  }
+  int delay = 1;     // 0 to 3: a quarter of a second to a whole one
+  DWORD speed = 31;  // 0 to 31: 2.5 to 30 a second
+  if (::SystemParametersInfoW(SPI_GETKEYBOARDDELAY, 0, &delay, 0)) io.KeyRepeatDelay = 0.25f * static_cast<float>(std::clamp(delay, 0, 3) + 1);
+  if (::SystemParametersInfoW(SPI_GETKEYBOARDSPEED, 0, &speed, 0))
+    io.KeyRepeatRate = 1.0f / (2.5f + 27.5f * static_cast<float>(std::min<DWORD>(speed, 31)) / 31.0f);
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP || msg == WM_CHAR || msg == WM_SYSCHAR ||
       msg == WM_IME_KEYDOWN || msg == WM_IME_KEYUP || msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_ENDCOMPOSITION ||
@@ -2988,6 +3044,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_POWERBROADCAST:
       if (wparam == PBT_APMSUSPEND) app::AutoRecoverNow(g_app);  // a battery that runs out asleep ends YCGrid as a power cut does
       return TRUE;
+    case WM_SETTINGCHANGE:
+      FollowInputSettings();  // (Settings > Mouse, Keyboard)
+      break;
     case WM_ENTERSIZEMOVE:
       g_in_sizemove = true;
       ::SetTimer(hwnd, 1, 16, nullptr);
@@ -3205,6 +3264,142 @@ void FillBigData(engine::Document& d) {
     d.SetValues(sheet, Rect{r0, 0, r0 + chunk - 1, 3}, vals, engine::kSrcPython);
   }
   d.ClearUndo();
+}
+
+// What Windows has waiting for the window is read into frames, and a frame must not take two things of which the second
+// acts on what the first leaves. A person's hand never sends them that close; a window that was busy finds them waiting
+// together, and a scanner, a macro keyboard, a text expander or a remote desktop sends them so. Dear ImGui gives a
+// keyboard's keys a frame each; what that leaves is done here. What has to wait is held, and all that Windows holds
+// after it waits behind it in its order. Two cases wait for a frame (FrameTakes); the keyboard also waits for a command
+// that isn't done or whose window isn't there yet (KeysWaitForCommand, KeysWaitForFrame, KeysWaitForWindow):
+//  - typed text that comes without keys (an IME's result, the emoji panel, a text expander), then Enter, Tab, an arrow
+//    or a click: the grid moved first and the text went into the next cell;
+//  - the pointer moved and a button pressed or let go: the cells take a press only where the frame before saw the
+//    pointer (they share their place with what lies over them), so the press was lost, and what was typed next went
+//    into the cell that was still the active one; and a drag ended where the frame before saw the pointer, a cell short
+//    of where a quick hand let go.
+bool TypedTextWaits() {
+  if (!ImGui::GetCurrentContext()) return false;
+  for (const ImGuiInputEvent& e : GImGui->InputEventsQueue) {
+    if (e.Type == ImGuiInputEventType_Text && e.Text.Char >= 32 && e.Text.Char != 127) return true;
+  }
+  return false;
+}
+
+bool PointerMoveWaits() {
+  if (!ImGui::GetCurrentContext()) return false;
+  const ImGuiContext& g = *GImGui;
+  for (const ImGuiInputEvent& e : g.InputEventsQueue) {
+    if (e.Type != ImGuiInputEventType_MousePos) continue;
+    // (a hand that still drifts a pixel or two as it clicks is where the frame saw it)
+    if (std::fabs(e.MousePos.PosX - g.IO.MousePos.x) > 2.0f || std::fabs(e.MousePos.PosY - g.IO.MousePos.y) > 2.0f) return true;
+  }
+  return false;
+}
+
+bool IsPress(const MSG& m) {
+  return m.message == WM_LBUTTONDOWN || m.message == WM_RBUTTONDOWN || m.message == WM_MBUTTONDOWN || m.message == WM_LBUTTONDBLCLK ||
+         m.message == WM_RBUTTONDBLCLK || m.message == WM_MBUTTONDBLCLK;
+}
+
+bool IsRelease(const MSG& m) { return m.message == WM_LBUTTONUP || m.message == WM_RBUTTONUP || m.message == WM_MBUTTONUP; }
+
+bool ActsOnTypedText(const MSG& m) {
+  if (IsPress(m)) return true;
+  if (m.message != WM_KEYDOWN && m.message != WM_SYSKEYDOWN) return false;
+  static const WPARAM kKeys[] = {VK_RETURN, VK_TAB, VK_ESCAPE, VK_BACK, VK_DELETE, VK_INSERT, VK_LEFT, VK_UP,
+                                 VK_RIGHT,  VK_DOWN, VK_HOME,  VK_END,  VK_PRIOR,  VK_NEXT,   VK_CONTROL, VK_MENU};
+  return (m.wParam >= VK_F1 && m.wParam <= VK_F24) || std::find(std::begin(kKeys), std::end(kKeys), m.wParam) != std::end(kKeys);
+}
+
+// whether the frame about to be drawn may take this message with what it has been given already
+bool FrameTakes(const MSG& m) {
+  return !((ActsOnTypedText(m) && TypedTextWaits()) || ((IsPress(m) || IsRelease(m)) && PointerMoveWaits()));
+}
+
+// A command's dialog or window takes what is typed after the key that opened it. The dialog is drawn a frame or two
+// after its key and its first box has the keyboard a frame after that: what was typed meanwhile went into the active
+// cell (F5, C7, Enter, 42, Enter typed ahead of a busy window left C742 in the cell the keys were pressed on), or
+// nowhere (the first letters typed after Ctrl+F). The keyboard waits through the frame after a command a person ran,
+// and, where the keyboard has then gone to another window, until a box there takes text: three frames at most. A
+// click is given the same three frames for the box it may open (a sheet's tab double-clicked and its new name typed at
+// once: the name went into the active cell).
+bool KeysWaitForWindow() {
+  static int moved = -100, clicked = -100;
+  static ImGuiID keyboard = 0;
+  static bool down[3] = {};
+  if (!ImGui::GetCurrentContext()) return false;
+  const ImGuiContext& g = *GImGui;
+  const int frame = ImGui::GetFrameCount();
+  const ImGuiID now = g.NavWindow ? g.NavWindow->RootWindow->ID : 0;
+  if (now != keyboard) {
+    keyboard = now;
+    if (frame - g_app.person_command_frame <= 2) moved = frame;
+  }
+  for (int b = 0; b < 3; ++b) {
+    if (g.IO.MouseDown[b] == down[b]) continue;
+    down[b] = g.IO.MouseDown[b];
+    clicked = frame;
+  }
+  return frame == g_app.person_command_frame || (std::min(frame - moved, frame - clicked) < 3 && !g.IO.WantTextInput);
+}
+
+// A command that waits for the engine goes before what is typed after it. F2 pressed while a sort ran waited for the
+// cell's contents (DeferWhileEngineBusy), and the 9 and Enter typed next didn't: they replaced the contents F2 was to
+// edit, and F2 then opened an entry nobody closed. An Undo or Redo that is still running selects the cells it changed
+// when it ends, and what was typed meanwhile went into the cell that was active before. A script's steps always waited
+// (UiWaitsForEngine); a person's keys wait now. Twenty seconds at most: an engine that never comes back doesn't take
+// the keyboard, and the mouse behind it, with it.
+bool KeysWaitForCommand() {
+  static double since = 0.0;
+  const bool window = KeysWaitForWindow();  // (asked every time: it follows where the keyboard is)
+  if (g_app.deferred.empty() && g_app.undo_move == nullptr && !window) {
+    since = 0.0;
+    return false;
+  }
+  if (since == 0.0) since = NowMs();
+  return NowMs() - since < 20000.0;
+}
+
+// A key that may run a command: a function key, the Menu key, a key with Ctrl or with Alt (with both it is AltGr's,
+// which types). The keys after it are read once a frame has had it, for its command may open what they are meant for.
+bool MayRunCommand(const MSG& m) {
+  if (m.message != WM_KEYDOWN && m.message != WM_SYSKEYDOWN) return false;
+  if ((m.wParam >= VK_F1 && m.wParam <= VK_F24) || m.wParam == VK_APPS) return true;
+  if (m.wParam == VK_CONTROL || m.wParam == VK_MENU || m.wParam == VK_SHIFT) return false;
+  return (::GetKeyState(VK_CONTROL) < 0) != (::GetKeyState(VK_MENU) < 0);
+}
+
+bool g_command_key = false;  // such a key was given to Dear ImGui and no frame has read it yet
+
+// a command's key or a click that no frame has read yet: what is typed after it waits for that frame
+bool KeysWaitForFrame() {
+  if (!ImGui::GetCurrentContext()) return false;
+  bool key = false, click = false;
+  for (const ImGuiInputEvent& e : GImGui->InputEventsQueue) {
+    key = key || e.Type == ImGuiInputEventType_Key;
+    click = click || e.Type == ImGuiInputEventType_MouseButton;
+  }
+  g_command_key = g_command_key && key;
+  return g_command_key || click;
+}
+
+bool IsKeyboard(const MSG& m) { return m.message >= WM_KEYFIRST && m.message <= WM_IME_KEYLAST; }  // (the IME's too)
+
+// While the keyboard waits, a key's release goes through: its key went down before the wait (F2 itself), and held back
+// it would count as held, and repeat, for as long as the engine works. So does Ctrl+Break, which ends a macro.
+bool PassesTheWait(const MSG& m) {
+  return m.message == WM_KEYUP || m.message == WM_SYSKEYUP || (m.message == WM_KEYDOWN && m.wParam == VK_CANCEL);
+}
+
+// Whether the keyboard's message has something to wait for. What waits is held, and nothing after it is read: the mouse
+// waits behind it in the order it came, or a click made after what was typed would be read before it.
+bool KeyWaits(const MSG& m, bool for_command, bool for_frame) {
+  if (!IsKeyboard(m) || PassesTheWait(m) || !(for_command || for_frame)) return false;
+  // (the key that interrupts a calculation interrupts it, as it does when nothing waits)
+  const bool stops = g_app.calc_interrupt_key == 2 || (g_app.calc_interrupt_key == 1 && m.wParam == VK_ESCAPE);
+  if (stops && m.message == WM_KEYDOWN && g_app.engine && g_app.engine->BusySeconds() > 0.3) g_app.engine->InterruptCalc();
+  return true;
 }
 
 }  // namespace
@@ -3426,6 +3621,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   io.ConfigDpiScaleViewports = true;
   io.ConfigWindowsMoveFromTitleBarOnly = true;
   io.ConfigDockingWithShift = false;
+  FollowInputSettings();
   app::InitDockTabs();
   ui::ApplyImGuiStyle(dpi);
   ImGui::GetStyle().FontScaleDpi = dpi;
@@ -3574,12 +3770,39 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     MSG msg;
     bool got = false;
-    while (::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+    static MSG held{};  // what waits (FrameTakes, KeyWaits); what came after it waits in Windows' queue, in its order
+    static bool holds = false;
+    static double held_at = 0.0;
+    static int held_frame = 0;
+    const bool keys_wait = KeysWaitForCommand();
+    if (holds) {
+      // A wait for a frame is eight frames or two seconds at most: a window without its display device draws no frame
+      // that would read what is waited for. By frames first: a window nobody sees draws one in a tenth of a second or
+      // more. (A wait for the engine ends by itself: KeysWaitForCommand.)
+      const bool long_enough = ImGui::GetFrameCount() - held_frame > 8 || NowMs() - held_at > 2000.0;
+      if (!KeyWaits(held, keys_wait, KeysWaitForFrame() && !long_enough) && (FrameTakes(held) || long_enough)) {
+        holds = false;
+        g_command_key = g_command_key || MayRunCommand(held);
+        ::TranslateMessage(&held);
+        ::DispatchMessageW(&held);
+        got = true;
+      }
+    }
+    while (!holds && ::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
       if (msg.message == WM_QUIT) quit = true;
+      if (KeyWaits(msg, keys_wait, KeysWaitForFrame()) || !FrameTakes(msg)) {
+        held = msg;
+        holds = true;
+        held_at = NowMs();
+        held_frame = ImGui::GetFrameCount();
+        break;
+      }
+      g_command_key = g_command_key || MayRunCommand(msg);
       ::TranslateMessage(&msg);
       ::DispatchMessageW(&msg);
       got = true;
     }
+    if (holds || keys_wait || KeysWaitForFrame()) got = true;  // frames go on until it is taken
     if (quit) break;
     if (got) frames_left = std::max(frames_left, 3);
     if (::IsIconic(hwnd)) {

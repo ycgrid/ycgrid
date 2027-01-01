@@ -158,7 +158,16 @@ is none of those below is a key (`k:` by convention). `--keys "..."` on the comm
 | `H:ctrl` / `H:shift` / `H:alt`, `h:` | hold a modifier down through the following steps / release the held ones: Ctrl+drag (copy a sheet tab or cells), Shift+click |
 | `x:CommandId` | run a command inside the script |
 | `I:text` / `J:text` | an IME composition in progress / its committed result (CJK input tests) |
+| `G:V,@` | a character typed with AltGr, as a European keyboard sends it: Ctrl and the right Alt go down, then the key with its character (`G:L,ł`, `G:E,€`), then all are let go |
 | `w:n` / `s:ms` | wait n frames / sleep ms milliseconds (give the UI frames to react: `w:3` after a click, `w:8` after opening a window) |
+
+A script's steps take a frame each and wait for the engine to take what the last one did. A person's keys and clicks
+don't: they wait in Windows' queue while the window is busy and are read several to a frame, and they arrive while a
+sort still runs. To test that, post the window's own messages to the hidden window (`WM_KEYDOWN` / `WM_KEYUP` for a
+key, whose character Windows adds; `WM_CHAR` alone for text an IME commits; `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`,
+`WM_LBUTTONUP`), with `s:500` running on another thread when the window is to be busy meanwhile. `TypedAheadTest` and
+`WindowMessagesTest` in `python/tests/test_live.py` show how, and `scripts/typed_ahead.py` compares keys typed ahead
+with the same keys typed slowly.
 
 ## 4. Pixels: ribbon, headers, drags
 

@@ -28,7 +28,9 @@ Jobs:
                                    two YCGrid windows, text to and from other programs, a program that holds the clipboard
 - doc_fuzz_clip                    a copy read from the bytes another window gets pastes as the copy itself: 400 seeds
 - window_day                       what Windows does to the window, on a desktop nobody sees: minimized under a script,
-                                   resized, its display device taken away
+                                   resized, its display device taken away; a window that isn't hidden asked to save
+- typed_ahead                      keys and clicks as Windows sends them, ahead of a busy window and of a busy engine:
+                                   the sheet is what the same keys leave one at a time
 - shape_check                      every kind of chart, sparkline and picture in a cell from columns of awkward data
                                    (zeros, one value, nothing, text, errors, huge numbers), 1, 2 and 3,000 rows long
 - trader_session                   timed (frozen screens, lost clicks): runs alone at the end, after the others
@@ -157,6 +159,8 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
     par.append(("clipboard_check", py + [os.path.join(ROOT, "scripts", "clipboard_check.py"), "--exe", EXE], ROOT))
     # what Windows does to the window during a day (the same station: the two take turns)
     par.append(("window_day", py + [os.path.join(ROOT, "scripts", "window_day.py"), "--exe", EXE], ROOT))
+    # what a person types and clicks ahead of a busy window or engine (the window's own messages, not a script's steps)
+    par.append(("typed_ahead", py + [os.path.join(ROOT, "scripts", "typed_ahead.py"), "--exe", EXE], ROOT))
     # what an operation leaves behind when it is done hundreds of times (memory, handles, threads)
     par.append(("leak_check", py + [os.path.join(ROOT, "scripts", "leak_check.py"), "--exe", EXE], ROOT))
     # what is drawn from data of awkward shapes (the 300,000 rows are for a run by hand: 15 minutes more)

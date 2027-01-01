@@ -7,6 +7,46 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Fixed
+- What is typed ahead of a busy window arrives whole. Keys typed while the window works (a calculation, a save, a long
+  list) wait in Windows' queue, and the window reads them several to a frame when it comes back, as it reads what a
+  barcode scanner, a macro keyboard or a text expander sends. The key after the Tab that ended an entry was lost then:
+  12, Tab, 34, Tab, 56 left 12, 4 and 6 in the cells, without a word. The frame after an entry ended still counted its
+  box as having the keyboard, and the grid left that frame's keys alone; Enter happened to be spared, Tab was not.
+- Text that arrives without keys (what an input method commits, the emoji panel, a text expander's Chinese) goes into
+  the cell it was typed in when Enter, Tab, an arrow or a click follows at once. Both were read in the same frame: the
+  cell moved first and the text went into the next one, where it stayed in an open entry and the next text was joined
+  to it.
+- Keys typed after F2 wait for it. While the engine worked on a long command (a sort of a long list, a paste, an
+  undo), F2 waited for the cell's contents and the keys typed next didn't: they replaced the contents F2 was to edit,
+  and F2 then opened an entry that stayed open. On a 300,000-row list, sort, F2, 9, Enter left 9 where 19 was meant.
+- What is typed after the key that opens a dialog goes into the dialog. A dialog is drawn a frame or two after its key
+  and its first box has the keyboard a frame later; what was typed meanwhile went into the active cell or nowhere. F5,
+  C7, Enter, 42, Enter typed ahead of a busy window (or sent by a macro tool) left C742 in the cell the keys were
+  pressed on, and the first letters typed after Ctrl+F on a sheet that draws slowly were lost. The same for the box
+  a click opens: a sheet's tab double-clicked and its new name typed at once left the name in the active cell.
+- A press where the pointer has just arrived is taken, and a drag ends where the button is let go. The cells took a
+  press only where the frame before had seen the pointer, so a click that came with its move (a window that was busy
+  a moment, a tap over a remote desktop, a macro tool's click) selected nothing, and what was typed next went into
+  the cell that was still the active one. A selection or a fill dragged fast and let go at once ended a cell short.
+- A chart's title, a text box or a shape that is selected takes what an input method types, as it takes plain
+  characters. The composition always began an entry in the active cell instead: a title typed in Chinese replaced
+  that cell's contents and left the title as it was. Chinese that arrives without a composition was dropped by a
+  selected title, and is typed into it now.
+- A character typed with AltGr starts an entry, as every other character does. Windows reports AltGr as Ctrl and Alt
+  held down, and YCGrid took the keys for a chord: on a European keyboard @, the euro sign and Polish letters typed on
+  a selected cell went nowhere (a word lost its first letters), AltGr+A selected the whole sheet, and a chord that is a
+  shortcut ran: Paste Special for the @ of a Hungarian or Czech keyboard, New Comment for a German keyboard's micro
+  sign.
+- What a script asks of a window that has just started is answered once the window has drawn its first frames. A
+  cell's place (`ui.cell_rect`, a click on a cell) asked in the third or fourth frame was a row too low in one start
+  of three, or no place at all, and the sheet was then scrolled to the cell that seemed out of sight.
+- A window follows Windows' settings for the double-click and for a key held down. The clicks of a double-click had
+  to come within 0.3 seconds whatever Settings > Mouse said (Windows' own time is 0.5), so a slower double-click
+  edited no cell and fitted no column. A held key repeated after 0.275 seconds, 20 times a second, against Windows'
+  0.5 seconds and 30: an arrow or Enter held a moment too long moved two cells, and a list scrolled by a held key
+  went a third slower than in Excel.
+
 ## 0.18.6 (2027-01-01)
 
 YCGrid goes on when what is around it doesn't. A network drive that stops answering no longer holds the window or

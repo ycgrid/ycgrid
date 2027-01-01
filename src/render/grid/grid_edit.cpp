@@ -24,6 +24,8 @@ namespace yc::render {
 
 namespace {
 
+ImGuiID g_edit_box = 0;  // the box that had the entry's keys last (EditFieldClosed)
+
 struct CbState {
   EditState* e;
   bool insert_newline;
@@ -931,6 +933,7 @@ bool EditField(EditState& e, const char* id, const ImVec2& size, GridActions& ac
     g.NavActivateId = nav_before;
     g.NavActivateFlags = nav_flags_before;
   }
+  if (mine && g.ActiveId == fid) g_edit_box = fid;
   if (colorize) {
     ImGui::PopStyleColor();
     ImGuiWindow* win = ImGui::GetCurrentWindow();
@@ -946,6 +949,22 @@ bool EditField(EditState& e, const char* id, const ImVec2& size, GridActions& ac
   const ImRect field(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
   if (mine && e.active && (field_active || ImGui::IsItemActive())) DrawAssist(e, assist, field);
   return changed;
+}
+
+bool AltGrTyped() {
+  const ImGuiIO& io = ImGui::GetIO();
+  if (!io.KeyCtrl || !io.KeyAlt) return false;
+  for (const ImWchar ch : io.InputQueueCharacters) {
+    if (ch >= 32 && ch != 127) return true;
+  }
+  return false;
+}
+
+void EditFieldClosed() {
+  ImGuiContext& g = *ImGui::GetCurrentContext();
+  if (!g_edit_box || g.ActiveId != g_edit_box) return;
+  ImGui::ClearActiveID();
+  g.PlatformImeData.WantTextInput = false;  // (EndFrame makes the next frame's io.WantTextInput of it)
 }
 
 }  // namespace yc::render
