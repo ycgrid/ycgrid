@@ -1888,6 +1888,254 @@ class EnterHeldTest(unittest.TestCase):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class TypedAheadTest(unittest.TestCase):
+    """What is typed while the window is busy waits in its queue, and the window reads it several keys to a frame when it
+    comes back, as it does what a scanner or a text expander sends. The key after the Tab that ended an entry was lost
+    then (12, Tab, 34 left 4 in the cell), and text that comes without keys (an IME's result) went into the cell the
+    Enter after it had already moved to. A script's steps take a frame each, so these are the window's own messages."""
+
+    def setUp(self):
+        import ctypes
+        from ctypes import wintypes as w
+        from yc import excel
+
+        self.p = yc.launch(hidden=True, exe=EXE, lang="en")
+        self.addCleanup(lambda: (self.p.terminate(), self.p.wait(10)))
+        self.conn = yc._conn.current()
+        self.ws = excel.Worksheets(1)
+        self.u32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.u32.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+        found = []
+
+        @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        def each(hwnd, _):
+            pid = w.DWORD()
+            self.u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            cls = ctypes.create_unicode_buffer(64)
+            self.u32.GetClassNameW(hwnd, cls, 64)
+            if pid.value == self.p.pid and cls.value == "YCGrid.MainWindow":
+                found.append(hwnd)
+            return True
+
+        self.u32.EnumWindows(each, 0)
+        self.assertTrue(found, "the window wasn't found")
+        self.hwnd = found[0]
+
+    def inp(self, script):
+        self.conn.request("ui.input", {"script": script, "timeout_ms": 20000}, timeout=30)
+
+    def post(self, text, keyboard=False):
+        """Tab and Enter as their keys; the rest as characters alone (an IME's result), or between their key's down and
+        up as a keyboard sends them. (Windows adds each posted key's character at the end of the queue as well: what a
+        keyboard's text leaves behind is an entry still open, which the test's Escape ends.)"""
+        post = self.u32.PostMessageW
+        for ch in text:
+            if ch in "\t\r":
+                post(self.hwnd, 0x100, ord(ch), 1)
+                post(self.hwnd, 0x101, ord(ch), 0xC0000001)
+                continue
+            if keyboard:
+                post(self.hwnd, 0x100, ord(ch.upper()), 1)
+            units = ch.encode("utf-16-le")
+            for i in range(0, len(units), 2):
+                post(self.hwnd, 0x102, units[i] | (units[i + 1] << 8), 1)
+            if keyboard:
+                post(self.hwnd, 0x101, ord(ch.upper()), 0xC0000001)
+
+    def typed_ahead(self, text, keyboard=False):
+        import threading
+
+        busy = threading.Thread(target=lambda: self.inp("s:500|w:2"))
+        busy.start()
+        time.sleep(0.15)
+        self.post(text, keyboard)
+        busy.join(30)
+        time.sleep(1.0)
+        self.inp("k:Escape|w:3")
+
+    def test_the_key_after_the_tab_that_ended_an_entry_is_kept(self):
+        self.inp("g:A1|w:3")
+        self.post("12")
+        time.sleep(0.4)             # the entry is open, its box has the keyboard
+        self.typed_ahead("\t34\r")
+        self.assertEqual(self.ws.Range("A1:B1").Value, [[12.0, 34.0]])
+
+    def test_a_list_typed_ahead_with_tab_and_enter_is_the_list(self):
+        self.inp("g:A1|w:3")
+        self.typed_ahead("12\t34\t56\r78\t90\t11\rab\tcd\tef\r", keyboard=True)
+        self.assertEqual(self.ws.Range("A1:C4").Value,
+                         [[12.0, 34.0, 56.0], [78.0, 90.0, 11.0], ["ab", "cd", "ef"], [None, None, None]])
+
+    def test_text_that_comes_without_keys_goes_into_the_cell_before_the_key_after_it(self):
+        for keys, cells, want in (("\u53f0\u7a4d\u96fb\r\u806f\u767c\u79d1\r", "A1:A3", [["\u53f0\u7a4d\u96fb"], ["\u806f\u767c\u79d1"], [None]]),
+                                  ("\u53f0\u7a4d\u96fb\t\u806f\u767c\u79d1\t\U0001f4c8\r", "A1:C2",
+                                   [["\u53f0\u7a4d\u96fb", "\u806f\u767c\u79d1", "\U0001f4c8"], [None, None, None]])):
+            with self.subTest(keys=keys):
+                self.ws.Cells.Clear()
+                self.inp("g:A1|w:3")
+                self.typed_ahead(keys)
+                self.assertEqual(self.ws.Range(cells).Value, want)
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class WindowMessagesTest(unittest.TestCase):
+    """What only the window's own messages show, since a script's steps take a frame each and wait for the engine: a
+    press where the pointer has just arrived (a window that was busy, a remote desktop's tap, a macro's click) was not
+    taken by the cells, a drag ended where the frame before had seen the pointer, and the keys typed after an F2 that
+    waited for the engine ran before it."""
+
+    def setUp(self):
+        import ctypes
+        from ctypes import wintypes as w
+        from yc import excel
+
+        self.p = yc.launch(hidden=True, exe=EXE, lang="en")
+        self.addCleanup(lambda: (self.p.terminate(), self.p.wait(10)))
+        self.conn = yc._conn.current()
+        self.ws = excel.Worksheets(1)
+        self.u32 = u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+        # the points of a message are the window's own pixels only from a thread that counts in them, as YCGrid does
+        u32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        u32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        before = u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        self.addCleanup(lambda: before and u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(before)))
+        found = []
+
+        @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        def each(hwnd, _):
+            pid = w.DWORD()
+            u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            cls = ctypes.create_unicode_buffer(64)
+            u32.GetClassNameW(hwnd, cls, 64)
+            if pid.value == self.p.pid and cls.value == "YCGrid.MainWindow":
+                found.append(hwnd)
+            return True
+
+        u32.EnumWindows(each, 0)
+        self.assertTrue(found, "the window wasn't found")
+        self.hwnd = found[0]
+
+    def inp(self, script):
+        self.conn.request("ui.input", {"script": script, "timeout_ms": 60000}, timeout=90)
+
+    def at(self, *addresses):
+        """Where the cells are, asked before the window is busy: it answers nothing while it is."""
+        from yc import ui
+
+        self.points = {}
+        for address in addresses:
+            r = ui.cell_rect(address)
+            self.points[address] = (int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2))
+
+    def mouse(self, message, address, button=0):
+        x, y = self.points[address]
+        self.u32.PostMessageW(self.hwnd, message, button, (y << 16) | (x & 0xFFFF))
+
+    def key(self, vk):
+        self.u32.PostMessageW(self.hwnd, 0x100, vk, 1)   # (Windows adds the character of a key that types one)
+        self.u32.PostMessageW(self.hwnd, 0x101, vk, 0xC0000001)
+
+    def ahead(self, send):
+        """send() posts its messages while the window is busy: all of them wait when it comes back. (A hidden window
+        is told that the pointer left after each move it reads, so a click has to be there whole before it reads.)"""
+        import threading
+
+        busy = threading.Thread(target=lambda: self.inp("s:400|w:2"))
+        busy.start()
+        time.sleep(0.15)
+        send()
+        busy.join(30)
+        time.sleep(0.8)
+        self.inp("w:3")
+
+    def test_a_press_where_the_pointer_has_just_arrived_selects_the_cell(self):
+        from yc import excel
+
+        def click(address):     # moved there, pressed and let go before the window draws again
+            for m in (0x200, 0x201, 0x202):
+                self.mouse(m, address, 1 if m == 0x201 else 0)
+
+        self.inp("g:A1|w:3")
+        self.at("C3", "D4")
+        self.ahead(lambda: click("C3"))
+        self.assertEqual(excel.ActiveCell.Address, "$C$3")
+        # ... and what is typed next is that cell's
+        self.inp("g:A1|w:3")
+        self.ahead(lambda: (click("D4"), self.u32.PostMessageW(self.hwnd, 0x102, ord("x"), 1), self.key(0x0D)))
+        self.assertEqual((self.ws.Range("D4").Value, self.ws.Range("A1").Value), ("x", None))
+
+    def test_a_drag_ends_where_the_button_was_let_go(self):
+        from yc import excel
+
+        def drag():
+            self.mouse(0x200, "B2")
+            self.mouse(0x201, "B2", 1)
+            for cell in ("B3", "C3", "C4", "D5"):
+                self.mouse(0x200, cell, 1)
+            self.mouse(0x202, "D5")
+
+        self.inp("g:A1|w:3")
+        self.at("B2", "B3", "C3", "C4", "D5")
+        self.ahead(drag)
+        self.assertEqual(excel.Selection.Address, "$B$2:$D$5")
+
+    def test_keys_typed_after_f2_wait_for_it_while_the_engine_sorts(self):
+        from yc import excel, ui
+
+        n = 300000
+
+        def build():
+            self.ws.Cells.Clear()
+            self.ws.Range("A1:B1").Value = [["Key", "Row"]]
+            self.ws.Range(f"A2:A{n + 1}").Formula = "=MOD(ROW()*7919,100003)"
+            self.ws.Range(f"A2:A{n + 1}").Value = self.ws.Range(f"A2:A{n + 1}").Value
+            self.ws.Range(f"B2:B{n + 1}").Formula = "=ROW()"
+            self.ws.Range(f"B2:B{n + 1}").Value = self.ws.Range(f"B2:B{n + 1}").Value
+            self.inp("g:A5|w:3")
+
+        build()
+        ui.command("SortAscending")
+        self.inp("w:3")
+        sorted_a5 = self.ws.Range("A5").Value
+        build()
+        ui.command("SortAscending")       # the engine sorts for most of a second; F2 waits for the cell's contents
+        time.sleep(0.04)
+        self.key(0x71)                    # F2
+        time.sleep(0.04)
+        self.u32.PostMessageW(self.hwnd, 0x102, ord("9"), 1)
+        time.sleep(0.04)
+        self.key(0x0D)                    # Enter
+        self.inp("w:6")
+        time.sleep(0.3)
+        self.inp("w:3")
+        self.assertEqual((self.ws.Range("A5").Formula, excel.ActiveCell.Address, ui.state().get("edit")),
+                         (f"{int(sorted_a5)}9", "$A$6", None))
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class FirstFramesTest(unittest.TestCase):
+    """What a script asks of a window that has just started is answered once the window has drawn its first frames. The
+    sheet finds its place in them: a cell's place asked in the third or fourth frame was a row too low (one start in
+    three), or no place at all, and the sheet was then scrolled to the cell that seemed out of sight."""
+
+    def test_a_cells_place_asked_at_once_is_its_place(self):
+        from yc import ui
+
+        for _ in range(8):
+            p = yc.launch(hidden=True, exe=EXE, lang="en")
+            try:
+                at_once = ui.cell_rect("B2")
+                yc._conn.current().request("ui.input", {"script": "w:10", "timeout_ms": 8000}, timeout=20)
+                later, a1 = ui.cell_rect("B2"), ui.cell_rect("A1")
+                self.assertEqual(at_once, later)
+                self.assertEqual(a1[2:], later[:2], "A1 isn't above and left of B2: the sheet was scrolled")
+            finally:
+                p.terminate()
+                p.wait(10)
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
     ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with

@@ -148,6 +148,10 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   frame apart, as a fast typist sends them.
 - A finger holds a key six frames or more, a script's `k:` one: test what a key opens or starts with `K:`. In the frame
   after a focus request, `NavIdItemFlags` are still the last item's.
+- A script's steps take a frame each and wait for the engine; a person's keys and clicks don't. What must come in order
+  waits in the message loop (`FrameTakes`, `KeysWaitForCommand`), and its test posts the window's own messages.
+- `io.WantTextInput` and the active item are the last frame's: a box that closes gives them up at once
+  (`EditFieldClosed`), or the keys of the next frame are dropped.
 - Key global state by `ImHashStr`, not by `GetID` of the current window; use `GetCurrentWindowRead` outside a Begin.
 - Combo boxes go through `ui::Combo` / `ui::BeginCombo`. Model colors are ARGB, the draw list's ABGR (`Col32`).
 - `AddRect` / `AddPolyline` take thickness before flags here. ImGui's pixel size is a line height, not an em.
@@ -204,6 +208,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   dialog on the desktop otherwise.
 - Windows' clipboard and desk are the person's on WinSta0. What needs them (a copy between windows, a window shown or
   minimized, windows of their own for what floats) runs on `scripts/own_station.py`'s station; a thread there joins its desktop first.
+- A point in a posted mouse message is the window's own pixel only from a thread that counts as it does
+  (`SetThreadDpiAwarenessContext(-4)`). A hidden window is told the pointer left after every move: post a click whole.
 
 ## Asking Excel
 

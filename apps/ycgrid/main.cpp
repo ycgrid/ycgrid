@@ -1695,7 +1695,11 @@ void BuildFrame(double last_frame_ms) {
       app::OpenWorkbook(g_app, f);
     }
   }
-  if (g_app.python) g_app.python->ProcessUiQueue();
+  // What a script asks of the window waits for the window's first frames. The sheet finds its place in them (its window
+  // is docked, and the tab strip over it goes, a frame or two in): a cell's place asked before that was a row too low,
+  // or no place at all, and the sheet was then scrolled to the cell that seemed out of sight.
+  if (g_app.python && ImGui::GetFrameCount() >= 8) g_app.python->ProcessUiQueue();
+  else if (g_app.python && g_app.python->UiWorkWaiting()) ui::RequestRedrawIn(0.0);
   if (auto cur = g_app.engine->Current(); cur != g_app.snap) {
     ReleaseLater(std::exchange(g_app.snap, std::move(cur)));
   }
@@ -2803,6 +2807,11 @@ void RenderFrame() {
       g.NavActivateId = g.NavActivateDownId = g.NavActivatePressedId = 0;
   }
   BuildFrame(last_ms);
+  {
+    static bool editing = false;
+    if (editing && !g_app.edit.active) render::EditFieldClosed();
+    editing = g_app.edit.active;
+  }
   g_esc_closed_popup = false;
   // YCGrid's own windows drawn after the frame (Parameter Cell, Change Log, Heartbeats, Alert Rules, the alerts' toasts,
   // the replay bar, Latency Monitor) in the UI's font, as every other window: outside BuildFrame's they came out in
@@ -3207,6 +3216,88 @@ void FillBigData(engine::Document& d) {
   d.ClearUndo();
 }
 
+// What Windows has waiting for the window is read into frames, and a frame must not take two things of which the second
+// acts on what the first leaves. A person's hand never sends them that close; a window that was busy finds them waiting
+// together, and a scanner, a macro keyboard, a text expander or a remote desktop sends them so. Dear ImGui gives a
+// keyboard's keys a frame each; two cases are left to the window, and in both what is pressed waits for its frame here
+// (FrameTakes), with all that Windows holds after it:
+//  - typed text that comes without keys (an IME's result, the emoji panel, a text expander), then Enter, Tab, an arrow
+//    or a click: the grid moved first and the text went into the next cell;
+//  - the pointer moved and a button pressed or let go: the cells take a press only where the frame before saw the
+//    pointer (they share their place with what lies over them), so the press was lost, and what was typed next went
+//    into the cell that was still the active one; and a drag ended where the frame before saw the pointer, a cell short
+//    of where a quick hand let go.
+bool TypedTextWaits() {
+  if (!ImGui::GetCurrentContext()) return false;
+  for (const ImGuiInputEvent& e : GImGui->InputEventsQueue) {
+    if (e.Type == ImGuiInputEventType_Text && e.Text.Char >= 32 && e.Text.Char != 127) return true;
+  }
+  return false;
+}
+
+bool PointerMoveWaits() {
+  if (!ImGui::GetCurrentContext()) return false;
+  const ImGuiContext& g = *GImGui;
+  for (const ImGuiInputEvent& e : g.InputEventsQueue) {
+    if (e.Type != ImGuiInputEventType_MousePos) continue;
+    // (a hand that still drifts a pixel or two as it clicks is where the frame saw it)
+    if (std::fabs(e.MousePos.PosX - g.IO.MousePos.x) > 2.0f || std::fabs(e.MousePos.PosY - g.IO.MousePos.y) > 2.0f) return true;
+  }
+  return false;
+}
+
+bool IsPress(const MSG& m) {
+  return m.message == WM_LBUTTONDOWN || m.message == WM_RBUTTONDOWN || m.message == WM_MBUTTONDOWN || m.message == WM_LBUTTONDBLCLK ||
+         m.message == WM_RBUTTONDBLCLK || m.message == WM_MBUTTONDBLCLK;
+}
+
+bool IsRelease(const MSG& m) { return m.message == WM_LBUTTONUP || m.message == WM_RBUTTONUP || m.message == WM_MBUTTONUP; }
+
+bool ActsOnTypedText(const MSG& m) {
+  if (IsPress(m)) return true;
+  if (m.message != WM_KEYDOWN && m.message != WM_SYSKEYDOWN) return false;
+  static const WPARAM kKeys[] = {VK_RETURN, VK_TAB, VK_ESCAPE, VK_BACK, VK_DELETE, VK_INSERT, VK_LEFT, VK_UP,
+                                 VK_RIGHT,  VK_DOWN, VK_HOME,  VK_END,  VK_PRIOR,  VK_NEXT,   VK_CONTROL, VK_MENU};
+  return (m.wParam >= VK_F1 && m.wParam <= VK_F24) || std::find(std::begin(kKeys), std::end(kKeys), m.wParam) != std::end(kKeys);
+}
+
+// whether the frame about to be drawn may take this message with what it has been given already
+bool FrameTakes(const MSG& m) {
+  return !((ActsOnTypedText(m) && TypedTextWaits()) || ((IsPress(m) || IsRelease(m)) && PointerMoveWaits()));
+}
+
+// A command that waits for the engine goes before what is typed after it. F2 pressed while a sort ran waited for the
+// cell's contents (DeferWhileEngineBusy), and the 9 and Enter typed next didn't: they replaced the contents F2 was to
+// edit, and F2 then opened an entry nobody closed. An Undo or Redo that is still running selects the cells it changed
+// when it ends, and what was typed meanwhile went into the cell that was active before. A script's steps always waited
+// (UiWaitsForEngine); a person's keys now stay in Windows' queue meanwhile, and the mouse and the window's own messages
+// go on. Twenty seconds at most: an engine that never comes back doesn't take the keyboard with it.
+bool KeysWaitForCommand() {
+  static double since = 0.0;
+  if (g_app.deferred.empty() && g_app.undo_move == nullptr) {
+    since = 0.0;
+    return false;
+  }
+  if (since == 0.0) since = NowMs();
+  return NowMs() - since < 20000.0;
+}
+
+// the next message for this frame; with the keyboard waiting, every message but its own (0x100 to 0x10F, the IME's too)
+bool NextMessage(MSG* m, bool keys_wait) {
+  if (!keys_wait) return ::PeekMessageW(m, nullptr, 0, 0, PM_REMOVE) != 0;
+  MSG key;
+  if (::PeekMessageW(&key, nullptr, WM_KEYFIRST, WM_IME_KEYLAST, PM_NOREMOVE)) {
+    // the first of them that lets a key go belongs to a key pressed before the wait (F2 itself): it goes through, or
+    // that key would count as held, and repeat, for as long as the engine works. So does Ctrl+Break, which ends a macro
+    const bool up = key.message == WM_KEYUP || key.message == WM_SYSKEYUP;
+    if (up || (key.message == WM_KEYDOWN && key.wParam == VK_CANCEL)) return ::PeekMessageW(m, nullptr, WM_KEYFIRST, WM_IME_KEYLAST, PM_REMOVE) != 0;
+    // (and the key that interrupts a calculation interrupts it, as it does when nothing waits)
+    const bool stops = g_app.calc_interrupt_key == 2 || (g_app.calc_interrupt_key == 1 && key.wParam == VK_ESCAPE);
+    if (stops && key.message == WM_KEYDOWN && g_app.engine && g_app.engine->BusySeconds() > 0.3) g_app.engine->InterruptCalc();
+  }
+  return ::PeekMessageW(m, nullptr, 0, WM_KEYFIRST - 1, PM_REMOVE) || ::PeekMessageW(m, nullptr, WM_IME_KEYLAST + 1, 0xFFFFFFFF, PM_REMOVE);
+}
+
 }  // namespace
 
 namespace yc::app {
@@ -3574,12 +3665,33 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     MSG msg;
     bool got = false;
-    while (::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+    static MSG held{};  // what waits for its frame (FrameTakes); what came after it waits in Windows' queue
+    static bool holds = false;
+    static double held_at = 0.0;
+    static int held_frame = 0;
+    // (eight frames or two seconds at most: a window without its display device draws no frame that would read what
+    // waits. By frames first: a window nobody sees draws one in a tenth of a second or more)
+    if (holds && (FrameTakes(held) || ImGui::GetFrameCount() - held_frame > 8 || NowMs() - held_at > 2000.0)) {
+      holds = false;
+      ::TranslateMessage(&held);
+      ::DispatchMessageW(&held);
+      got = true;
+    }
+    const bool keys_wait = KeysWaitForCommand();
+    while (!holds && NextMessage(&msg, keys_wait)) {
       if (msg.message == WM_QUIT) quit = true;
+      if (!FrameTakes(msg)) {
+        held = msg;
+        holds = true;
+        held_at = NowMs();
+        held_frame = ImGui::GetFrameCount();
+        break;
+      }
       ::TranslateMessage(&msg);
       ::DispatchMessageW(&msg);
       got = true;
     }
+    if (holds || keys_wait) got = true;  // frames go on until it is taken
     if (quit) break;
     if (got) frames_left = std::max(frames_left, 3);
     if (::IsIconic(hwnd)) {

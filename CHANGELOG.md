@@ -7,6 +7,27 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Fixed
+- What is typed ahead of a busy window arrives whole. Keys typed while the window works (a calculation, a save, a long
+  list) wait in Windows' queue, and the window reads them several to a frame when it comes back, as it reads what a
+  barcode scanner, a macro keyboard or a text expander sends. The key after the Tab that ended an entry was lost then:
+  12, Tab, 34, Tab, 56 left 12, 4 and 6 in the cells, without a word. The frame after an entry ended still counted its
+  box as having the keyboard, and the grid left that frame's keys alone; Enter happened to be spared, Tab was not.
+- Text that arrives without keys (what an input method commits, the emoji panel, a text expander's Chinese) goes into
+  the cell it was typed in when Enter, Tab, an arrow or a click follows at once. Both were read in the same frame: the
+  cell moved first and the text went into the next one, where it stayed in an open entry and the next text was joined
+  to it.
+- Keys typed after F2 wait for it. While the engine worked on a long command (a sort of a long list, a paste, an
+  undo), F2 waited for the cell's contents and the keys typed next didn't: they replaced the contents F2 was to edit,
+  and F2 then opened an entry that stayed open. On a 300,000-row list, sort, F2, 9, Enter left 9 where 19 was meant.
+- A press where the pointer has just arrived is taken, and a drag ends where the button is let go. The cells took a
+  press only where the frame before had seen the pointer, so a click that came with its move (a window that was busy
+  a moment, a tap over a remote desktop, a macro tool's click) selected nothing, and what was typed next went into
+  the cell that was still the active one. A selection or a fill dragged fast and let go at once ended a cell short.
+- What a script asks of a window that has just started is answered once the window has drawn its first frames. A
+  cell's place (`ui.cell_rect`, a click on a cell) asked in the third or fourth frame was a row too low in one start
+  of three, or no place at all, and the sheet was then scrolled to the cell that seemed out of sight.
+
 ## 0.18.6 (2027-01-01)
 
 YCGrid goes on when what is around it doesn't. A network drive that stops answering no longer holds the window or
