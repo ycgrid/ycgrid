@@ -486,16 +486,19 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
       o.Set("operator_mode", MV::Bool(s.operator_mode));
       o.Set("cursor", MV::Str(render::CursorName(render::LastFrameCursor())));
       {  // the text box that has the keyboard (a dialog's, the Name Box, the cell being typed): its window, its text, and the
-         // caret and the selection counted in characters; nil when none has it. A password's text is not given
+         // caret and the selection counted in characters; nil when none has it. A password's text is not given. A text
+         // that is only read (the Error Log's, clicked) is no box to type into, and ImGui keeps no copy of it: its
+         // length said how much to read of the copy of the box edited before, past its end
         const ImGuiContext& g = *GImGui;
         const ImGuiInputTextState& t = g.InputTextState;
-        if (t.ID != 0 && g.ActiveId == t.ID && t.TextA.Data) {
+        if (t.ID != 0 && g.ActiveId == t.ID && t.TextA.Data && t.TextA.Size > 0 && !(t.Flags & ImGuiInputTextFlags_ReadOnly)) {
           const char* text = t.TextA.Data;
-          auto chars = [&](int bytes) { return MV::Int(ImTextCountCharsFromUtf8(text, text + std::clamp(bytes, 0, t.TextLen))); };
+          const int len = static_cast<int>(strnlen(text, static_cast<size_t>(std::clamp(t.TextLen, 0, t.TextA.Size - 1))));
+          auto chars = [&](int bytes) { return MV::Int(ImTextCountCharsFromUtf8(text, text + std::clamp(bytes, 0, len))); };
           const bool secret = (t.Flags & ImGuiInputTextFlags_Password) != 0;
           MV b = MV::Map();
           b.Set("window", MV::Str(g.ActiveIdWindow && g.ActiveIdWindow->RootWindow ? g.ActiveIdWindow->RootWindow->Name : ""));
-          b.Set("text", MV::Str(secret ? std::string() : std::string(text, static_cast<size_t>(t.TextLen))));
+          b.Set("text", MV::Str(secret ? std::string() : core::Utf8Valid(std::string(text, static_cast<size_t>(len)))));
           b.Set("caret", chars(t.GetCursorPos()));
           MV sel = MV::Array();
           sel.Push(chars(std::min(t.GetSelectionStart(), t.GetSelectionEnd())));

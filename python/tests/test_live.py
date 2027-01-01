@@ -2262,6 +2262,38 @@ class FirstFramesTest(unittest.TestCase):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class TextBoxStateTest(unittest.TestCase):
+    """ui.state()["text_box"] is the box that has the keyboard and can be typed into. A text that is only read (the
+    Error Log's, clicked to copy a line) isn't one, and ImGui keeps no copy of it: its length was used to read the
+    copy of the box edited before it, far past its end, and ui.state() answered with bytes that were no text at all."""
+
+    def test_a_text_that_is_only_read_is_no_text_box(self):
+        from yc import ui
+
+        p = yc.launch(hidden=True, exe=EXE, lang="en", size=(1300, 900))
+        try:
+            conn = yc._conn.current()
+
+            def keys(script):
+                conn.request("ui.input", {"script": script, "timeout_ms": 8000}, timeout=20)
+
+            keys("g:A1|t:ab|w:2")
+            self.assertEqual(ui.state()["text_box"]["text"], "ab")
+            keys("k:Escape|w:3|g:B1|t:=SUM(|k:Enter|w:6|k:Escape|w:3|k:Escape|w:3")  # a message for the log
+            ui.pane("errors", True)
+            keys("w:8")
+            x0, y0, x1, y1 = [i for i in ui.items("Error Log") if i["id"] == "##errors"][0]["rect"]
+            keys(f"m:{int(x0) + 40},{int(y0) + 12}|w:3|c:{int(x0) + 40},{int(y0) + 12}|w:6")
+            self.assertIsNone(ui.state()["text_box"])
+            keys("k:Escape|w:3|k:c-F|w:8|t:abc|w:3")
+            box = ui.state()["text_box"]
+            self.assertEqual((box["text"], box["caret"]), ("abc", 3))
+        finally:
+            p.terminate()
+            p.wait(10)
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
     ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with
