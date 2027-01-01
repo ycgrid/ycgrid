@@ -475,6 +475,7 @@ void RegisterProtectCommands(AppState& s) {
           return;
         }
         P().structure = true;
+        P().windows = false;  // (as Excel opens it: a tick left by a cancelled dialog protected the windows too)
         s.OpenDialog(Dialog::ProtectWorkbook);
       };
   R.Add(make("AllowEditRanges", TR("Allow Edit\nRanges"), ui::icon::AllowEditRanges, TR("Choose ranges that may be edited while the sheet is protected, with an optional password."))).execute =
@@ -486,7 +487,7 @@ void RegisterProtectCommands(AppState& s) {
         p.range_pw.assign(p.ranges.size(), std::string());
         p.sel = p.ranges.empty() ? -1 : 0;
         p.r_title[0] = p.r_ref[0] = p.r_pw[0] = 0;
-        p.r_open = p.protect_after = false;
+        p.r_open = p.protect_after = p.paste_perm = false;
         s.OpenDialog(Dialog::AllowEditRanges);
       };
   // a mode of this session, not a protection: the sheet stays as it is and Python writes to it as usual

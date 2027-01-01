@@ -63,6 +63,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - A click on the PivotTable Name box or the Active Field box selects the name, as in Excel's ribbon and as the Name
   Box and a table's name do, and the name typed next replaces it. It went into the old name where the click fell:
   PT1Sales by Region.
+- What is picked in a dialog and cancelled isn't picked the next time. Advanced Filter kept Unique records only and
+  Copy to another location, so the next list lost its duplicates or the last place was written over; Protect Workbook
+  kept Windows, Allow Edit Ranges its tick for a new workbook, and Go To Special the kind picked last. Each opens on
+  Excel's choices; Advanced Filter keeps its ranges.
 
 ## 0.18.6 (2027-01-01)
 

@@ -1617,6 +1617,12 @@ void DrawMiscDialogs(AppState& s) {
   }
   // Go To Special
   if (BeginDlg(s, Dialog::GoToSpecial, TR("Go To Special###yc_dlg_gs"), 380)) {
+    // Excel opens it on its first choice with every kind of value ticked, whatever was picked the last time
+    if (ImGui::IsWindowAppearing()) {
+      m.gs_kind = 0;
+      m.gs_num = m.gs_text = m.gs_logical = m.gs_err = true;
+      m.gs_all_levels = m.gs_same = false;
+    }
     static const char* kKinds[] = {TR("Notes"), TR("Constants"), TR("Formulas"), TR("Blanks"), TR("Current region"), TR("Last cell"), TR("Visible cells only"), TR("Conditional formats"), TR("Data validation"), TR("Precedents"), TR("Dependents"), TR("Current array"), TR("Row differences"), TR("Column differences"), TR("Objects")};
     // in Excel's order, two columns
     static const int kOrder[] = {0, 1, 2, 3, 4, 11, 14, -1, 12, 13, 9, 10, 5, 6, 7, 8};

@@ -2294,6 +2294,48 @@ class TextBoxStateTest(unittest.TestCase):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class CancelledChoicesTest(unittest.TestCase):
+    """What is picked in a dialog and cancelled isn't picked the next time the dialog opens. Advanced Filter kept
+    Unique records only and Copy to another location (the next list lost its duplicates, or the last place was written
+    over), Protect Workbook kept Windows, Go To Special its kind, Fill > Series its type."""
+
+    def test_choices_picked_and_cancelled_are_not_there_the_next_time(self):
+        from yc import excel, ui
+
+        p = yc.launch(hidden=True, exe=EXE, lang="en", size=(1500, 1100))
+        try:
+            conn = yc._conn.current()
+
+            def keys(script):
+                conn.request("ui.input", {"script": script, "timeout_ms": 8000}, timeout=20)
+
+            def choices():
+                return {i["label"]: i["checked"] for i in ui.items() if "checked" in i and i["window"]}
+
+            excel.ActiveSheet.Range("A1:B5").Value = [["Name", "Qty"], ["a", 1], ["b", 2], ["a", 1], ["c", 3]]
+            for command, picked in (("AdvancedFilter", ["Copy to another location", "Unique records only"]), ("ProtectWorkbook", ["Windows"]),
+                                    ("AllowEditRanges", ["Paste permissions information into a new workbook"]),
+                                    ("GoToSpecial", ["Blanks"]), ("FillSeries", ["Growth"])):
+                keys("k:Escape|w:2|g:A1:B5|w:3")
+                ui.command(command)
+                keys("w:8")
+                first = choices()
+                for label in picked:
+                    self.assertIn(label, first, command)
+                    x0, y0, x1, y1 = [i for i in ui.items() if i["label"] == label and "checked" in i][0]["rect"]
+                    keys(f"m:{int(x0) + 8},{int((y0 + y1) / 2)}|w:2|c:{int(x0) + 8},{int((y0 + y1) / 2)}|w:4")
+                self.assertNotEqual(choices(), first, command)
+                keys("k:Escape|w:6|g:A1:B5|w:3")
+                ui.command(command)
+                keys("w:8")
+                self.assertEqual(choices(), first, command)
+                keys("k:Escape|w:6")
+        finally:
+            p.terminate()
+            p.wait(10)
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FeedPathsTest(unittest.TestCase):
     """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
     ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with
