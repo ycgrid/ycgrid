@@ -20,9 +20,11 @@
 #include <array>
 #include <chrono>
 #include <map>
+#include <memory>
 #include <random>
 #include <set>
 #include <sstream>
+#include <string>
 #include <vector>
 
 #include <windows.h>
@@ -955,6 +957,161 @@ TEST_CASE("Advanced Filter and Auto Outline over the whole sheet with a value in
   t0 = std::chrono::steady_clock::now();
   CHECK(t.d.AutoOutline(sh, all) == 1);  // rows 2:3 under the total in A4
   CHECK(Seconds(t0) < Limit(2.0));
+}
+
+TEST_CASE("A sort of the whole sheet writes the rows that hold something, not the million under the list") {
+  // scale_sweep --wide, and a random sequence: every row of the selection was copied and written. With one cell left
+  // in the sheet's last row, a list of 30 columns took 6 s to sort with the whole sheet selected, one of 300 a minute,
+  // and after Fill Right over the whole sheet (every column holding something) the sort didn't come back. The rows
+  // must land where a sort that copies them all puts them
+  auto sorted = [](uint32_t last, double* seconds) {
+    auto t = std::make_unique<yctest::Doc>();
+    const uint32_t sh = t->sheet();
+    // a header, then c, a, a row without a key that holds something, b: 400 columns of them
+    const char* keys[5] = {"Name", "c", "a", "", "b"};
+    const int qty[5] = {0, 3, 1, 9, 2};
+    for (uint32_t r = 0; r < 5; ++r) {
+      t->d.SetInput(sh, r, 0, keys[r]);
+      for (uint32_t c = 1; c < 400; ++c) t->d.SetInput(sh, r, c, r == 0 ? std::string("h") : std::to_string(qty[r] + static_cast<int>(c)));
+    }
+    t->d.SetInput(sh, 1, 400, "=B2*2");  // a formula goes with its row
+    t->d.ModifyStyle(sh, Rect::Cell(2, 0), [](yc::model::Style& x) { x.bold = true; });  // and so does a format
+    t->d.SetInput(sh, last - 5, 3, "far");  // a row without a key far down stays after the rows with one
+    t->d.SetInput(sh, last, 0, "z");        // one with a key in the last row comes up under the list
+    t->d.Recalc();
+    const auto t0 = std::chrono::steady_clock::now();
+    t->d.Begin("Sort");
+    t->d.Sort(sh, Rect{0, 0, last, yc::core::kMaxCols - 1}, {yc::engine::SortKey{0, false}}, true);
+    t->d.Commit();
+    t->d.Recalc();
+    *seconds = Seconds(t0);
+    return t;
+  };
+  double small_s = 0, whole_s = 0;
+  const auto small = sorted(200, &small_s);  // 201 rows: each is copied
+  const uint32_t last = small->d.S(small->sheet())->row_limit - 1;
+  const auto whole = sorted(last, &whole_s);
+  CHECK(whole_s < Limit(5.0, 60.0));  // was 80 s
+  const uint32_t a = small->sheet(), b = whole->sheet();
+  int differ = 0;
+  auto same = [&](uint32_t ra, uint32_t rb) {
+    for (uint32_t c = 0; c <= 401; ++c) {
+      const bool bold_a = small->d.wb().styles->Get(small->d.S(a)->GetStyle(ra, c)).bold, bold_b = whole->d.wb().styles->Get(whole->d.S(b)->GetStyle(rb, c)).bold;
+      if (small->d.GetInputText(a, ra, c) != whole->d.GetInputText(b, rb, c) || !(small->d.GetValue(a, ra, c) == whole->d.GetValue(b, rb, c)) || bold_a != bold_b) ++differ;
+    }
+  };
+  for (uint32_t r = 0; r < 10; ++r) same(r, r);               // the list
+  for (uint32_t k = 0; k <= 8; ++k) same(200 - k, last - k);  // the rows at the end
+  CHECK(differ == 0);
+  const uint32_t sh = whole->sheet();
+  CHECK(whole->T("A2") == "a");
+  CHECK(whole->d.wb().styles->Get(whole->d.S(sh)->GetStyle(1, 0)).bold);
+  CHECK(whole->T("A3") == "b");
+  CHECK(whole->T("A4") == "c");
+  CHECK(whole->d.GetInputText(sh, 3, 400) == "=B4*2");
+  CHECK(whole->d.GetValue(sh, 3, 400).AsDouble() == 8);
+  CHECK(whole->T("A5") == "z");
+  CHECK(whole->T("A6").empty());
+  CHECK(whole->N("B6") == 10);  // the row without a key, after the rows with one
+  CHECK(whole->d.GetValue(sh, last - 4, 3).str() == "far");  // a row down: "z" was under it
+  CHECK(whole->d.GetValue(sh, last - 5, 3).IsEmpty());
+  CHECK(whole->d.GetValue(sh, last, 0).IsEmpty());
+  REQUIRE(whole->d.Undo());
+  whole->d.Recalc();
+  CHECK(whole->T("A2") == "c");
+  CHECK(whole->d.GetInputText(sh, 1, 400) == "=B2*2");
+  CHECK(whole->d.GetValue(sh, last - 5, 3).str() == "far");
+  CHECK(whole->d.GetValue(sh, last, 0).str() == "z");
+  CHECK_FALSE(whole->d.wb().styles->Get(whole->d.S(sh)->GetStyle(1, 0)).bold);
+}
+
+TEST_CASE("Remove Duplicates over whole columns compares and moves the rows that hold something") {
+  // scale_sweep --wide: a key was made for every row and every row copied: a list of 60 columns with one cell left in
+  // the sheet's last row took 5 s. The rows must land where the comparison of every row puts them
+  auto deduped = [](uint32_t last, double* seconds, uint32_t* removed) {
+    auto t = std::make_unique<yctest::Doc>();
+    const uint32_t sh = t->sheet();
+    const char* names[6] = {"Name", "a", "b", "a", "c", "b"};  // the second a repeats the first; the second b differs in a column
+    for (uint32_t r = 0; r < 6; ++r) {
+      t->d.SetInput(sh, r, 0, names[r]);
+      for (uint32_t c = 1; c < 300; ++c) t->d.SetInput(sh, r, c, r == 0 ? std::string("h") : std::to_string(names[r][0] + static_cast<int>(c)));
+    }
+    t->d.SetInput(sh, 5, 7, "other");
+    t->d.SetInput(sh, last, 0, "z");  // a row of its own in the last row: it comes up under the one empty row kept
+    t->d.SetInput(sh, last - 3, 0, "a");  // and a third a above it, which goes
+    for (uint32_t c = 1; c < 300; ++c) t->d.SetInput(sh, last - 3, c, std::to_string('a' + static_cast<int>(c)));
+    t->d.Recalc();
+    const auto t0 = std::chrono::steady_clock::now();
+    t->d.Begin("Remove Duplicates");
+    *removed = t->d.RemoveDuplicates(sh, Rect{0, 0, yc::core::kMaxRows - 1, 299}, {}, true);
+    t->d.Commit();
+    t->d.Recalc();
+    *seconds = Seconds(t0);
+    return t;
+  };
+  double small_s = 0, whole_s = 0;
+  uint32_t small_n = 0, whole_n = 0;
+  const auto small = deduped(200, &small_s, &small_n);
+  const uint32_t last = small->d.S(small->sheet())->row_limit - 1;
+  const auto whole = deduped(last, &whole_s, &whole_n);
+  CHECK(whole_s < Limit(5.0, 60.0));  // was 25 s
+  CHECK(small_n == 200u - 6u);  // a, b, c, the other b, one empty row and z stay
+  CHECK(whole_n == last - 6u);
+  int differ = 0;
+  for (uint32_t r = 0; r < 12; ++r) {
+    for (uint32_t c = 0; c < 300; ++c) {
+      if (!(small->d.GetValue(small->sheet(), r, c) == whole->d.GetValue(whole->sheet(), r, c))) ++differ;
+    }
+  }
+  CHECK(differ == 0);
+  CHECK(whole->T("A2") == "a");
+  CHECK(whole->T("A3") == "b");
+  CHECK(whole->T("A4") == "c");
+  CHECK(whole->T("A5") == "b");
+  CHECK(whole->T("H5") == "other");
+  CHECK(whole->T("A6").empty());
+  CHECK(whole->T("A7") == "z");
+  CHECK(whole->T("A8").empty());
+  CHECK(whole->d.GetValue(whole->sheet(), last, 0).IsEmpty());
+  CHECK(whole->d.GetValue(whole->sheet(), last - 3, 5).IsEmpty());
+  REQUIRE(whole->d.Undo());
+  CHECK(whole->T("A4") == "a");
+  CHECK(whole->d.GetValue(whole->sheet(), last, 0).str() == "z");
+  CHECK(whole->d.GetValue(whole->sheet(), last - 3, 0).str() == "a");
+}
+
+TEST_CASE("A PivotTable's source with rows that hold nothing is read by the rows that hold a value") {
+  // scale_sweep --wide: every cell of the source was read three times: whole columns of 60 over a list with one cell
+  // left in the sheet's last row took 3.4 s, and 1.9 s read by the rows with a value. The rows between are records of
+  // blanks, as before, and a column's format is its first number's
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  constexpr uint32_t kCols = 8;
+  for (uint32_t c = 0; c < kCols; ++c) t.d.SetInput(sh, 0, c, "F" + std::to_string(c));
+  const char* names[3] = {"a", "b", "a"};
+  for (uint32_t r = 1; r <= 3; ++r) {
+    t.d.SetInput(sh, r, 0, names[r - 1]);
+    for (uint32_t c = 1; c < kCols; ++c) t.d.SetInput(sh, r, c, std::to_string(r * 10 + c));
+  }
+  const uint32_t two_places = t.d.wb_mut().styles.mut().InternString("0.00");
+  t.d.ModifyStyle(sh, Rect{1, 2, 3, 2}, [two_places](yc::model::Style& x) { x.numfmt = two_places; });
+  const uint32_t last = 5000;
+  t.d.SetInput(sh, last, 1, "7");
+  t.d.Recalc();
+  yc::model::PivotTable p;
+  p.src_sheet = sh;
+  p.src = Rect{0, 0, yc::core::kMaxRows - 1, kCols - 1};  // whole columns: down to the used range
+  yc::engine::PivotCache cache;
+  std::string err;
+  REQUIRE(yc::engine::ReadPivotSource(t.d.wb(), p, &cache, &err));
+  REQUIRE(cache.source_records == last);
+  CHECK(cache.records[0][0].str() == "a");
+  CHECK(cache.records[2][kCols - 1].AsDouble() == 30 + kCols - 1);
+  CHECK(cache.records[3][0].IsEmpty());
+  CHECK(cache.records[last - 1][0].IsEmpty());
+  CHECK(cache.records[last - 1][1].AsDouble() == 7);
+  CHECK(cache.numfmts[2] == "0.00");
+  CHECK(cache.numfmts[1].empty());
 }
 
 TEST_CASE("on a protected sheet, unlocked whole columns are cleared, and a locked cell among them is refused") {

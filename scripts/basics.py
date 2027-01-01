@@ -174,6 +174,15 @@ def _st_used_to_end(ws):
     ws.Range("XFD1048576").Value2 = "far"
 
 
+def _st_used_to_end_wide(ws):
+    # a list of 60 columns and one cell left in the sheet's last row: the used range is a million rows of which 200 hold
+    # something, and a command over the whole sheet that copies or writes every one of them takes seconds a column (a
+    # sort took 12 s; after Fill Right over the whole sheet, every column holding something, it didn't come back)
+    ws.Range("F1:BH1").Value = [[f"H{j}" for j in range(55)]]
+    ws.Range("F2:BH200").Value = [[(i * 7 + j * 13) % 97 for j in range(55)] for i in range(199)]
+    ws.Range("A1048576").Value2 = "far"
+
+
 def _st_text_number(ws):
     ws.Range("B3").NumberFormat = "@"
     ws.Range("B3").Value2 = "00123"
@@ -248,6 +257,7 @@ STATES = {
     "used_to_end": (_st_used_to_end, "g:B3"),
     "used_to_end_all": (_st_used_to_end, "g:A1|k:c-A|k:c-A"),
     "used_to_end_cols": (_st_used_to_end, "g:B:C"),
+    "used_to_end_wide": (_st_used_to_end_wide, "g:A1|k:c-A|k:c-A"),
 }
 
 # ---------------------------------------------------------------------------

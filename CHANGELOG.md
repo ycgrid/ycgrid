@@ -50,6 +50,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   and nothing selected: Ctrl+F, AAPL, Enter, Esc, then Ctrl+F, MSFT, Enter looked for AAPLMSFT and said it found
   nothing. A dialog's box now has its text selected each time the dialog opens, as in Excel, and Ctrl+F with the
   Find window still open selects the last search too. Solver's objective had the same fault.
+- A sort of the whole sheet, or of whole columns, takes the time of the rows that hold something. With one cell left
+  far down the sheet, every row between the list and that cell was copied and written: a list of 1,000 rows and 30
+  columns with a value in the sheet's last row took 6 seconds to sort with everything selected, one of 300 columns a
+  minute, and after Fill Right over the whole sheet the sort didn't come back. It takes 0.4 seconds. Remove Duplicates
+  over such a sheet took 5 seconds for 60 columns and takes half a second, and a PivotTable made from it 3.4 seconds,
+  now 1.9.
 
 ## 0.18.6 (2027-01-01)
 

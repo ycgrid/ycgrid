@@ -184,10 +184,27 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   for (uint32_t c : cols) {
     if (with_values.count(c)) keys.push_back(c);
   }
+  // the rows with a value in a column compared; the others all have an empty row's key, and the first of them is kept.
+  // A key made for every row of a list that ends at a cell left in the sheet's last row read 63 million cells
+  std::vector<char> valued(rect.r1 - first + 1, 0);
+  {
+    std::vector<char> is_key(rect.Cols(), 0);
+    for (uint32_t c : keys) is_key[c - rect.c0] = 1;
+    ForEachCellInTiles(s->values, rows_rect, [](const model::ValueTile& t) { return t.count > 0; },
+                       [&](uint32_t r, uint32_t c, const model::ValueTile& t, uint32_t idx) { valued[r - first] |= t.Occupied(idx) && is_key[c - rect.c0] ? 1 : 0; });
+  }
+  std::string empty_key;
+  for (size_t i = 0; i < keys.size(); ++i) ValueKey(Value(), {}, empty_key);
+  bool empty_met = false;
   std::unordered_set<std::string> seen;
   std::vector<uint32_t> keep;
   std::string k;
   for (uint32_t r = first; r <= rect.r1; ++r) {
+    if (!valued[r - first]) {
+      if (!empty_met && seen.insert(empty_key).second) keep.push_back(r - first);
+      empty_met = true;
+      continue;
+    }
     k.clear();
     for (uint32_t c : keys) {
       if (c >= rect.c0 && c <= rect.c1) ValueKey(s->GetValue(r, c), wb_.styles->NumberFormat(wb_.styles->Get(s->GetStyle(r, c))), k);
@@ -346,24 +363,44 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   }
   // (a block at a time past what a copy holds: a list of a million rows and 25 columns was copied as nothing, cleared, and
   // nothing came back; feature walk f37-18)
+  // the rows kept, as runs: a block's copy holds those alone unless they are scattered (a list that ends at a cell left in
+  // the sheet's last row is a million rows, copied whole 4 million cells at a time)
+  std::vector<std::pair<uint32_t, uint32_t>> kept;
+  for (uint32_t i : keep) {
+    if (!kept.empty() && kept.back().second + 1 == i) kept.back().second = i;
+    else kept.emplace_back(i, i);
+  }
+  const bool by_rows = kept.size() <= 4096;
   std::vector<Rect> blocks;
   for (const auto& [c0, c1, last] : runs) {
     const Rect body{first, c0, std::min(last, rect.r1), c1};
-    const std::vector<Rect> parts = body.Count() > kMaxCopyCells ? CopyParts(*s, body) : std::vector<Rect>{body};
+    const uint64_t copied = by_rows ? uint64_t{keep.size()} * body.Cols() : body.Count();
+    const std::vector<Rect> parts = copied > kMaxCopyCells ? CopyParts(*s, body, by_rows ? keep.size() : 0) : std::vector<Rect>{body};
     blocks.insert(blocks.end(), parts.begin(), parts.end());
   }
   for (const Rect& body : blocks) {
-    const ClipData all = Copy(sheet, body);
     ClipData out;
-    out.cols = all.cols;
-    out.src_sheet = sheet;
-    out.src = body;
-    for (uint32_t i : keep) {
-      if (first + i > body.r1) break;
-      for (uint32_t j = 0; j < all.cols; ++j) out.cells.push_back(all.cells[static_cast<size_t>(i) * all.cols + j]);
-      ++out.rows;
+    if (by_rows) {
+      std::vector<std::pair<uint32_t, uint32_t>> in;  // the kept rows the block reaches
+      for (const auto& [a, b] : kept) {
+        if (first + a > body.r1) break;
+        in.emplace_back(a, std::min(b, body.r1 - first));
+      }
+      out = CopyRowRuns(*this, sheet, body, in);
+      out.rich.clear();  // (as the copy of every row below: the fonts inside a text and a one-cell array don't move up)
+      out.arrays.clear();
+    } else {
+      const ClipData all = Copy(sheet, body);
+      out.cols = all.cols;
+      out.src_sheet = sheet;
+      out.src = body;
+      for (uint32_t i : keep) {
+        if (first + i > body.r1) break;
+        for (uint32_t j = 0; j < all.cols; ++j) out.cells.push_back(all.cells[static_cast<size_t>(i) * all.cols + j]);
+        ++out.rows;
+      }
+      CarryKeptLinks(all, keep, &out);
     }
-    CarryKeptLinks(all, keep, &out);
     ClearAll(sheet, body, kSrcUser, false, /*to_lines=*/true);
     if (out.rows) Paste(sheet, first, body.c0, out, PasteMode::All);
   }
