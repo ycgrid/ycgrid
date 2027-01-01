@@ -299,6 +299,30 @@ class SeriesTest(_Base):
         self.assertEqual([self.ws.Range(f"A{i}").Value2 for i in range(1, 6)], [base + k for k in range(5)])
         self.assertIn(self.ws.Range("A6").Value, (None, ""))
 
+    def test_the_dialog_opens_with_no_stop_value_and_a_step_of_one(self):
+        # what the last series was filled with stayed in the boxes: a stop value of 3 typed for one series ended the
+        # next one at 3 too, and filled no date at all
+        from yc import ui
+
+        self.ws.Range("A1").Value = 1
+        self.keys("g:A1:A8|w:2")
+        ui.command("FillSeries")
+        self.keys("w:6|t:2|w:2")  # the step, which has the keyboard
+        self.click("##stop", by="id")
+        self.keys("t:5|w:2|k:Enter|w:6")
+        self.assertEqual([self.ws.Range(f"A{i}").Value for i in range(1, 5)], [1, 3, 5, None])
+        self.ws.Range("C1").Value = 1
+        self.keys("g:C1:C6|w:2")
+        ui.command("FillSeries")
+        self.keys("w:6|k:Enter|w:6")
+        self.assertEqual([self.ws.Range(f"C{i}").Value for i in range(1, 7)], [1, 2, 3, 4, 5, 6])
+        self.ws.Range("E1").Value = "2026/1/1"
+        self.keys("g:E1:E4|w:2")
+        ui.command("FillSeries")
+        self.keys("w:6|k:Enter|w:6")
+        base = (_dt.date(2026, 1, 1) - _dt.date(1899, 12, 30)).days
+        self.assertEqual([self.ws.Range(f"E{i}").Value2 for i in range(1, 5)], [base + k for k in range(4)])
+
     def test_trend_and_autofill(self):
         from yc import ui
 

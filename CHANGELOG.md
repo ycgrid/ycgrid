@@ -46,6 +46,20 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   edited no cell and fitted no column. A held key repeated after 0.275 seconds, 20 times a second, against Windows'
   0.5 seconds and 30: an arrow or Enter held a moment too long moved two cells, and a list scrolled by a held key
   went a third slower than in Excel.
+- A search typed into Find a second time replaces the last one. The box came back with its caret after the old text
+  and nothing selected: Ctrl+F, AAPL, Enter, Esc, then Ctrl+F, MSFT, Enter looked for AAPLMSFT and said it found
+  nothing. A dialog's box now has its text selected each time the dialog opens, as in Excel, and Ctrl+F with the
+  Find window still open selects the last search too. Solver's objective had the same fault.
+- A sort of the whole sheet, or of whole columns, takes the time of the rows that hold something. With one cell left
+  far down the sheet, every row between the list and that cell was copied and written: a list of 1,000 rows and 30
+  columns with a value in the sheet's last row took 6 seconds to sort with everything selected, one of 300 columns a
+  minute, and after Fill Right over the whole sheet the sort didn't come back. It takes 0.4 seconds. Remove Duplicates
+  over such a sheet took 5 seconds for 60 columns and takes half a second. A PivotTable made from it took 3.4 seconds
+  and Recommended PivotTables 5.5; both take half a second: the rows that hold nothing are read as one record of
+  blanks, which gives the report the same (blank) item and the same totals (Show Details lists one empty row for them).
+- Fill > Series opens with a step of 1 and no stop value, as in Excel. The dialog kept what the last series was filled
+  with, also when it had been cancelled: a stop value of 5 typed for a series of numbers ended the next one at 5 too,
+  and filled no date at all, without a word.
 
 ## 0.18.6 (2027-01-01)
 

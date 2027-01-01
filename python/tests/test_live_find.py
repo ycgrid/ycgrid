@@ -100,6 +100,30 @@ class FindDialogTest(unittest.TestCase):
         return [i["label"].replace("$", "") for i in sorted(rows, key=lambda i: i["rect"][1])]
 
     # ---- tests ----
+    def test_a_search_typed_into_find_opened_again_replaces_the_last_one(self):
+        # Excel opens Find with the last search selected, and what is typed replaces it. The box came back with its caret
+        # after the old text: the new search was added to it ("AAPLMSFT") and Find found nothing
+        from yc import ui
+
+        ui.clear_errors()
+        self.keys("k:c-F|w:8|k:c-A|t:AAPL|w:3|k:Enter|w:6")
+        self.assertEqual(self.excel.ActiveCell.Address(False, False), "A2")
+        self.keys("k:Escape|w:6|k:c-F|w:8|t:MSFT|w:3|k:Enter|w:6")
+        self.assertEqual(self.excel.ActiveCell.Address(False, False), "A3")
+        # the window left open and a cell clicked: Ctrl+F brings the keyboard back to the box, its text selected
+        x0, y0, x1, y1 = ui.cell_rect("D4")
+        x, y = int((x0 + x1) / 2), int((y0 + y1) / 2)
+        self.keys(f"m:{x},{y}|w:3|c:{x},{y}|w:6|k:c-F|w:8|t:TSMC|w:3|k:Enter|w:6")
+        self.assertEqual(self.excel.ActiveCell.Address(False, False), "A5")
+        self.assertEqual([e["text"] for e in ui.errors()], [])
+
+    def test_enter_in_find_leaves_the_caret_where_it_was(self):
+        # Enter finds the next one and the box keeps the keyboard as it was: what is typed then goes on after its text
+        self.keys("k:c-F|w:8|k:c-A|t:AA|w:3|k:Enter|w:6")
+        self.assertEqual(self.excel.ActiveCell.Address(False, False), "A2")
+        self.keys("t:PL|w:3|k:Enter|w:6|k:Enter|w:6")
+        self.assertEqual(self.excel.ActiveCell.Address(False, False), "A6")
+
     def test_a_merged_title_selected_searches_the_sheet(self):
         # H1:I2 merged is one cell: Excel searches the whole sheet from it; YCGrid looked inside it and found nothing
         self.ws.Range("H1:I2").Merge()

@@ -207,8 +207,14 @@ bool PasteTooLarge(const ClipData& clip, const PasteTiles& t);
 // the most cells one Copy holds: past it the copy is empty, so an operation that copies cells and then clears them asks this
 // first, and goes over CopyParts' blocks (a cut, Remove Duplicates and a sort of a million rows of 25 columns)
 inline constexpr uint64_t kMaxCopyCells = 20'000'000;
-// the columns of r that hold something (values, formulas, formats of their own), as blocks one Copy holds
-std::vector<Rect> CopyParts(const model::Sheet& s, const Rect& r);
+// the columns of r that hold something (values, formulas, formats of their own), as blocks one Copy holds; rows: the
+// rows of r a block's copy holds, when not all of them
+std::vector<Rect> CopyParts(const model::Sheet& s, const Rect& r, uint64_t rows = 0);
+// the rows of `at` in those runs (first and last, counted from at.r0), one under the other: their cells, the fonts inside
+// their texts, their hyperlinks and their one-cell arrays. What a sort or Remove Duplicates moves of a list whose other
+// rows hold nothing: one cell left in the sheet's last row makes a list a million rows
+class Document;
+ClipData CopyRowRuns(const Document& d, uint32_t sheet, const Rect& at, const std::vector<std::pair<uint32_t, uint32_t>>& runs);
 // the copy area of a selection: whole rows / columns (to the sheet's row_limit) run to Excel's last row / column
 Rect CopyAreaOf(const model::Sheet& s, const Rect& rect);
 

@@ -6,6 +6,7 @@
 #include "model/table_style.h"
 
 #include "engine/document.h"
+#include "engine/tile_iter.h"
 #include "model/sheet.h"
 #include "model/table.h"
 #include "model/workbook.h"
@@ -1130,6 +1131,16 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
   const model::Sheet* sh = SourceCells(wb, pt, &r, err);
   if (!sh) return false;
   const uint32_t nf = static_cast<uint32_t>(r.Cols());
+  // the rows under the headings that hold a value. The others say nothing of a column's format, and together they are
+  // one record of blanks, where the first of them is: a million of them (whole columns over a list with one cell left
+  // in the sheet's last row) give every item, count and total what one gives, and took 3 s to read and 1 GB to hold
+  std::vector<char> valued(r.Rows(), 0);
+  ForEachCellInTiles(sh->values, r, [](const model::ValueTile& t) { return t.count > 0; },
+                     [&](uint32_t row, uint32_t, const model::ValueTile& t, uint32_t i) { valued[row - r.r0] |= t.Occupied(i) ? 1 : 0; });
+  std::vector<uint32_t> rows;
+  for (uint32_t row = r.r0 + 1; row <= r.r1; ++row) {
+    if (valued[row - r.r0]) rows.push_back(row);
+  }
   std::set<std::string> seen;
   for (uint32_t c = 0; c < nf; ++c) {
     std::string name = DisplayTextOf(sh->GetValue(r.r0, r.c0 + c), "General");
@@ -1143,24 +1154,32 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
     seen.insert(LowerStr(unique));
     out->names.push_back(unique);
     std::string fmt;
-    for (uint32_t row = r.r0 + 1; row <= r.r1 && fmt.empty(); ++row) {
-      if (sh->GetValue(row, r.c0 + c).IsNumeric()) fmt = wb.styles->NumberFormat(wb.styles->Get(sh->GetStyle(row, r.c0 + c)));
+    for (size_t k = 0; k < rows.size() && fmt.empty(); ++k) {
+      if (sh->GetValue(rows[k], r.c0 + c).IsNumeric()) fmt = wb.styles->NumberFormat(wb.styles->Get(sh->GetStyle(rows[k], r.c0 + c)));
     }
     out->numfmts.push_back(fmt == "General" ? std::string() : fmt);
     out->plain_numbers.emplace_back();
     // dates and other numbers in one field: the dates' format is the field's
     auto format_at = [&](uint32_t row) -> const std::string& { return wb.styles->NumberFormat(wb.styles->Get(sh->GetStyle(row, r.c0 + c))); };
-    for (uint32_t row = r.r0 + 1; row <= r.r1 && !formula::IsDateFormat(fmt); ++row) {
+    for (size_t k = 0; k < rows.size() && !formula::IsDateFormat(fmt); ++k) {
+      const uint32_t row = rows[k];
       if (sh->GetValue(row, r.c0 + c).IsNumber() && formula::IsDateFormat(format_at(row))) out->numfmts.back() = fmt = format_at(row);
     }
     if (formula::IsDateFormat(fmt)) {
-      for (uint32_t row = r.r0 + 1; row <= r.r1; ++row) {
+      for (const uint32_t row : rows) {
         const Value& v = sh->GetValue(row, r.c0 + c);
         if (v.IsNumber() && !formula::IsDateFormat(format_at(row))) out->plain_numbers.back().insert(v.number());
       }
     }
   }
+  out->records.reserve(rows.size() + 1);
+  bool blanks_read = false;
   for (uint32_t row = r.r0 + 1; row <= r.r1; ++row) {
+    if (!valued[row - r.r0]) {
+      if (!blanks_read) out->records.emplace_back(nf);
+      blanks_read = true;
+      continue;
+    }
     std::vector<Value> rec(nf);
     for (uint32_t c = 0; c < nf; ++c) rec[c] = sh->GetValue(row, r.c0 + c);
     out->records.push_back(std::move(rec));

@@ -190,13 +190,13 @@ uint64_t Document::CopyCellCount(uint32_t sheet, const Rect& rect_in) const {
   return (to_end ? CutToUsed(*s, rect_in) : rect_in).Count();  // (a person's copy is asked: as CopyShown cuts it)
 }
 
-std::vector<Rect> CopyParts(const model::Sheet& s, const Rect& r) {
+std::vector<Rect> CopyParts(const model::Sheet& s, const Rect& r, uint64_t rows) {
   std::vector<char> holds(r.Cols(), 0);
   ForEachCellInTiles(s.values, r, [](const model::ValueTile& t) { return t.count > 0; },
                      [&](uint32_t, uint32_t c, const model::ValueTile& t, uint32_t i) { holds[c - r.c0] |= t.Occupied(i) ? 1 : 0; });
   ForEachCellInTiles(s.meta, r, [](const model::MetaTile& t) { return t.formula_count > 0 || t.style_count > 0; },
                      [&](uint32_t, uint32_t c, const model::MetaTile& t, uint32_t i) { holds[c - r.c0] |= t.formula[i] || t.style[i] ? 1 : 0; });
-  const uint32_t step = std::max<uint32_t>(1, static_cast<uint32_t>(4'000'000 / r.Rows()));
+  const uint32_t step = std::max<uint32_t>(1, static_cast<uint32_t>(4'000'000 / (rows ? rows : r.Rows())));
   std::vector<Rect> out;
   for (uint32_t c = 0; c < holds.size();) {
     if (!holds[c]) {
@@ -4342,6 +4342,63 @@ void Document::DropFillRecord(uint32_t sheet) {
   ms->ComputeUsedRange();  // (the estimate had grown to the record)
 }
 
+namespace {
+
+// the rows of r that hold what a sort moves with its line: a value, a formula, a format of the cell's or of the row's
+// own, fonts inside a text, a hyperlink. The other rows are all alike: what they show is their columns'
+std::vector<char> RowsHolding(const model::Sheet& s, const Rect& r) {
+  std::vector<char> holds(r.Rows(), 0);
+  ForEachCellInTiles(s.values, r, [](const model::ValueTile& t) { return t.count > 0; },
+                     [&](uint32_t row, uint32_t, const model::ValueTile& t, uint32_t i) { holds[row - r.r0] |= t.Occupied(i) ? 1 : 0; });
+  ForEachCellInTiles(s.meta, r, [](const model::MetaTile& t) { return t.formula_count > 0 || t.style_count > 0; },
+                     [&](uint32_t row, uint32_t, const model::MetaTile& t, uint32_t i) { holds[row - r.r0] |= t.formula[i] || t.style[i] ? 1 : 0; });
+  for (auto it = s.row_styles->lower_bound(r.r0); it != s.row_styles->end() && it->first <= r.r1; ++it) holds[it->first - r.r0] = 1;
+  for (const auto& kv : *s.rich) {
+    const uint32_t row = static_cast<uint32_t>(kv.first >> 16), col = static_cast<uint32_t>(kv.first & 0xFFFF);
+    if (r.Contains(row, col)) holds[row - r.r0] = 1;
+  }
+  for (auto it = s.links->lower_bound(uint64_t{r.r0} << 16); it != s.links->end() && (it->first >> 16) <= r.r1; ++it) {
+    const uint32_t row = static_cast<uint32_t>(it->first >> 16), col = static_cast<uint32_t>(it->first & 0xFFFF);
+    if (r.Contains(row, col)) holds[row - r.r0] = 1;
+  }
+  return holds;
+}
+
+}  // namespace
+
+ClipData CopyRowRuns(const Document& d, uint32_t sheet, const Rect& at, const std::vector<std::pair<uint32_t, uint32_t>>& runs) {
+  ClipData out;
+  out.cols = static_cast<uint32_t>(at.Cols());
+  out.src_sheet = sheet;
+  out.src = at;
+  for (const auto& [a, b] : runs) {
+    ClipData part = d.Copy(sheet, Rect{at.r0 + a, at.c0, at.r0 + b, at.c1});
+    const size_t base = out.cells.size();
+    const uint32_t rows = b - a + 1, row0 = out.rows;
+    out.cells.resize(base + size_t{rows} * out.cols);  // (a copy cut down to the used range holds fewer: the rest is empty)
+    auto index = [&](size_t idx) -> int64_t {
+      const size_t i = part.cols ? idx / part.cols : 0, j = part.cols ? idx % part.cols : 0;
+      return i < rows && j < out.cols ? static_cast<int64_t>(base + i * out.cols + j) : -1;
+    };
+    for (size_t idx = 0; idx < part.cells.size(); ++idx) {
+      if (const int64_t x = index(idx); x >= 0) out.cells[static_cast<size_t>(x)] = std::move(part.cells[idx]);
+    }
+    for (auto& [idx, rt] : part.rich) {
+      if (const int64_t x = index(idx); x >= 0) out.rich.emplace_back(static_cast<size_t>(x), std::move(rt));
+    }
+    for (auto& [idx, l] : part.links) {
+      if (const int64_t x = index(idx); x >= 0) out.links.emplace_back(static_cast<size_t>(x), std::move(l));
+    }
+    for (ClipData::ArrayPart& p : part.arrays) {
+      p.rect.r0 += row0;
+      p.rect.r1 += row0;
+      out.arrays.push_back(std::move(p));
+    }
+    out.rows += rows;
+  }
+  return out;
+}
+
 bool Document::SortRemovesSubtotals(uint32_t sheet, const Rect& rect_in) const {
   const Sheet* s = S(sheet);
   if (!s) return false;
@@ -4458,7 +4515,38 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   // a list past the 20,000,000 cells a copy holds (a million rows of 25 columns, or the whole sheet selected with a value in
   // its last cell) is copied by its key columns, then moved a few columns at a time, the ones that hold nothing left
   // out: the copy came back empty and the sort did nothing, without a word (feature walk f37-17)
-  const bool wide = rect.Count() > kMaxCopyCells;
+  // a list with rows that hold nothing (the whole sheet or whole columns selected, a thousand rows of a list and one
+  // cell left in the sheet's last row): only the rows that hold something are copied and written, by their key columns
+  // first as a list past a copy. Copied whole and every row written, a million rows of 30 columns took 6 s to sort, of
+  // 300 a minute, and of every column the program didn't come back
+  std::vector<uint32_t> row_in;                      // a row of the list -> its row in a block's copy (CopyRowRuns)
+  std::vector<std::pair<uint32_t, uint32_t>> held;   // the rows that hold something, as runs, then an empty one
+  uint32_t held_rows = 0, empty_row = 0;
+  if (!left_to_right && rec == 1 && rect.Count() >= 1'000'000) {
+    const std::vector<char> holds = RowsHolding(*s, rect);
+    const uint32_t n = static_cast<uint32_t>(holds.size());
+    bool any_empty = false;
+    for (uint32_t i = 0; i < n; ++i) {
+      if (!holds[i]) {
+        if (!any_empty) empty_row = i;
+        any_empty = true;
+        continue;
+      }
+      ++held_rows;
+      if (!held.empty() && held.back().second + 1 == i) held.back().second = i;
+      else held.emplace_back(i, i);
+    }
+    if (any_empty && held.size() <= 4096) {  // (rows scattered in more runs than that are copied whole)
+      row_in.assign(n, held_rows);  // (the empty row is the copy's last)
+      uint32_t at = 0;
+      for (const auto& [a, b] : held) {
+        for (uint32_t i = a; i <= b; ++i) row_in[i] = at++;
+      }
+      held.emplace_back(empty_row, empty_row);
+    }
+  }
+  const bool sparse = !row_in.empty();
+  const bool wide = sparse || rect.Count() > kMaxCopyCells;
   if (wide && (left_to_right || rect.Rows() > 4'000'000)) {
     NoteTooLarge(sheet, rect);
     return;
@@ -4777,8 +4865,9 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     }
   } mark_once{*this, deferred_marks_.on};
   deferred_marks_.on = true;
-  // the lines of the cells at `at`, copied in `data`, moved to their places
-  auto move_lines = [&](const Rect& at, const ClipData& data) {
+  // the lines of the cells at `at`, copied in `data`, moved to their places; rows: a line's row in data when it isn't
+  // the line's own number (the rows that hold something, then an empty one: CopyRowRuns)
+  auto move_lines = [&](const Rect& at, const ClipData& data, const std::vector<uint32_t>* rows) {
     // the fonts inside a line's texts and its hyperlinks move with it (Excel 16, measured 2026-11-28 for the links): the
     // paste of the line takes those of the cells under it away. place(i, j): the cell's index in the line, -1 off it
     auto carry = [&](ClipData& line, const auto& place) {
@@ -4793,6 +4882,8 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     };
     for (size_t k = 0; k < slots.size(); ++k) {
       if (order[k] == slots[k]) continue;
+      const uint32_t from = rows ? (*rows)[order[k]] : order[k], to = rows ? (*rows)[slots[k]] : slots[k];
+      if (from == to) continue;  // a row that holds nothing goes where another one was
       ClipData line;
       const int64_t delta = static_cast<int64_t>(slots[k]) - static_cast<int64_t>(order[k]);
       if (left_to_right) {
@@ -4815,19 +4906,19 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
       } else {
         line.rows = 1;
         line.cols = data.cols;
-        line.cells.assign(data.cells.begin() + static_cast<ptrdiff_t>(order[k]) * data.cols, data.cells.begin() + static_cast<ptrdiff_t>(order[k] + 1) * data.cols);
+        line.cells.assign(data.cells.begin() + static_cast<ptrdiff_t>(from) * data.cols, data.cells.begin() + static_cast<ptrdiff_t>(from + 1) * data.cols);
         for (auto& cc : line.cells) fit_line(cc, delta, int64_t{at.r0} + static_cast<int64_t>(slots[k]));
-        for (uint32_t j = 0; j < data.cols; ++j) keep_borders(line.cells[j], data.cells[static_cast<size_t>(slots[k]) * data.cols + j]);
+        for (uint32_t j = 0; j < data.cols; ++j) keep_borders(line.cells[j], data.cells[static_cast<size_t>(to) * data.cols + j]);
         // a one-cell array of the line stays an array (the copy writes its cell as a value): pasted alone, it came back
         // as a plain formula, which spilled (#SPILL!) where Excel 16 shows the array's first value (measured)
         for (const ClipData::ArrayPart& part : data.arrays) {
-          if (part.rect.r0 != order[k] || !part.rect.IsCell()) continue;
+          if (part.rect.r0 != from || !part.rect.IsCell()) continue;
           ClipCell tmp;
           tmp.formula = part.formula;
           fit_line(tmp, delta, int64_t{at.r0} + static_cast<int64_t>(slots[k]));
           line.arrays.push_back(ClipData::ArrayPart{Rect{0, part.rect.c0, 0, part.rect.c0}, tmp.formula});
         }
-        carry(line, [&](uint32_t i, uint32_t j) { return i == order[k] ? static_cast<int64_t>(j) : -1; });
+        carry(line, [&](uint32_t i, uint32_t j) { return i == from ? static_cast<int64_t>(j) : -1; });
         sorting_lines_ = true;
         Paste(sheet, at.r0 + slots[k], at.c0, line);
         sorting_lines_ = false;
@@ -4835,9 +4926,11 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     }
   };
   if (!wide) {
-    move_lines(rect, whole);
+    move_lines(rect, whole, nullptr);
+  } else if (!sparse) {
+    for (const Rect& at : CopyParts(*s, rect)) move_lines(at, Copy(sheet, at), nullptr);
   } else {
-    for (const Rect& at : CopyParts(*s, rect)) move_lines(at, Copy(sheet, at));
+    for (const Rect& at : CopyParts(*s, rect, uint64_t{held_rows} + 1)) move_lines(at, CopyRowRuns(*this, sheet, at, held), &row_in);
   }
   if (!merges_kept.empty()) {
     NoteTouched();  // a part of the workbook changed directly: in the step, for Undo

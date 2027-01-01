@@ -7,8 +7,9 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 
 ## Speed and size (most freezes)
 
-- Never walk a rectangle cell by cell: whole columns and the whole sheet are 17 billion cells. Walk the tiles that hold
-  something (`ForEachCellInTiles`), and clamp an end marker (`0xFFFFFFFF`, `kRowEnd`) to the sheet before any loop.
+- Never walk or copy a rectangle cell by cell: whole columns are 17 billion cells, and one cell left in the last row
+  makes a list a million rows. Take the tiles or the rows that hold something (`ForEachCellInTiles`, `RowsHolding`),
+  and clamp an end marker (`0xFFFFFFFF`, `kRowEnd`) to the sheet before any loop.
 - Never run an operation once per row, per area or per filtered run when many are possible: shift, mark and calculate
   once for all of them (`DeleteRowRuns`, `InsertRowsAt`, `deferred_marks_`, `FillLinesInBulk`).
 - Collect, then sort and `unique`; no `find` before every `push_back`. A time that grows with the square is a freeze.
@@ -39,8 +40,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - A calculation over many formulas goes through `EvaluatePendingTogether`, in manual calculation and for one sheet too.
 - What a stream is added to is bounded in bytes, not only in entries: one Error Log entry took every line a project
   logged, all day.
-- Try a new command on 300,000 rows with formulas, on a filtered list with every other row hidden, on whole columns, and
-  with a value in XFD1048576 (`scripts/scale_sweep.py`).
+- Try a new command on 300,000 rows with formulas, on a filtered list with every other row hidden, on whole columns,
+  with a value in XFD1048576, and on a wide list with a cell left in the last row (`scripts/scale_sweep.py`).
 
 ## Threads and the UI frame
 
@@ -152,6 +153,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   waits in the message loop (`FrameTakes`, `KeysWaitForCommand`), and its test posts the window's own messages.
 - `io.WantTextInput` and the active item are the last frame's: a box that closes gives them up at once
   (`EditFieldClosed`), or the keys of the next frame are dropped.
+- ImGui gives the box edited last its old caret back, and what is typed is added to its text. A box whose window
+  opens again starts selected (`StartReopenedTextBoxAfresh`); a command for a window that stays open sets `fresh_text_box`.
 - Ctrl and Alt with a character typed is AltGr: text, never a chord (`AltGrTyped`). An IME's composition goes where
   typed characters would (`UpdateIme`), not always into the active cell.
 - Key global state by `ImHashStr`, not by `GetID` of the current window; use `GetCurrentWindowRead` outside a Begin.

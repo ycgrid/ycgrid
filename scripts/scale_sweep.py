@@ -2,7 +2,7 @@
 r"""Every UI command over the selections that reach a sheet's limits, timed, against a hidden YCGrid.
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\scale_sweep.py [--exe path] [--only REGEX] [--limit S] [--kinds K,K]
-        [--skip N] [--dense]
+        [--skip N] [--dense | --wide]
 
 Each command runs once with each kind of selection: the whole sheet, whole columns (B:D), whole rows (3:5) and a range
 from B2 to XFD1048576, on a sheet with a small table, formats and a value in its last cell. A dialog the command opens
@@ -16,7 +16,13 @@ reach one.
 
 --dense runs them over a list instead: 300,000 rows of six columns, two of them formulas, from one cell of it, over all of
 it, over a column, and with a filter that shows every third row (100,000 runs of rows), at most 3 s a step. A command that
-walks a list's rows one request, one area or one comparison of pairs at a time shows here (feature walk f37). Exit code 1 when a step was too slow, YCGrid stopped answering, or a step went wrong otherwise.
+walks a list's rows one request, one area or one comparison of pairs at a time shows here (feature walk f37).
+
+--wide runs them over a list of 200 rows and 60 columns with one cell left in the sheet's last row, the whole sheet and the
+list's columns selected, at most 3 s a step: the used range is a million rows of which 200 hold something, and a command
+that copies or writes every one of them takes seconds a column (a sort took 12 s).
+
+Exit code 1 when a step was too slow, YCGrid stopped answering, or a step went wrong otherwise.
 """
 from __future__ import annotations
 
@@ -46,6 +52,20 @@ DENSE_KINDS = {
     "column": f"g:D2:D{DENSE_ROWS}|w:2",
     "shown": f"g:A1:F{DENSE_ROWS}|w:2",  # with the filter on
 }
+
+
+WIDE_KINDS = {
+    "sheet": "g:A1|w:2|k:c-A|k:c-A|w:2",
+    "columns": "g:A:BH|w:2",
+}
+
+
+def prepare_wide(excel):
+    ws = excel.Worksheets(1)
+    ws.Range("XFD1048576").ClearContents()
+    ws.Range("F1:BH1").Value = [[f"H{j}" for j in range(55)]]
+    ws.Range("F2:BH200").Value = [[(i * 7 + j * 13) % 97 for j in range(55)] for i in range(199)]
+    ws.Range("A1048576").Value = "far"
 
 
 def prepare_dense(excel):
@@ -96,6 +116,7 @@ def main() -> int:
     ap.add_argument("--limit", type=float, default=0.0, help="seconds a step may take (10; 3 with --dense)")
     ap.add_argument("--kinds", default="", help="the selections to try (" + ", ".join(KINDS) + "; with --dense " + ", ".join(DENSE_KINDS) + ")")
     ap.add_argument("--dense", action="store_true", help="over a list of 300,000 rows")
+    ap.add_argument("--wide", action="store_true", help="over a list of 60 columns with a cell left in the sheet's last row")
     ap.add_argument("--skip", type=int, default=0, help="start after this many commands (to go on with a sweep cut short)")
     a = ap.parse_args()
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(a.exe)), "python"))
@@ -103,9 +124,9 @@ def main() -> int:
     from yc import excel, ui
 
     only = re.compile(a.only) if a.only else None
-    selections = DENSE_KINDS if a.dense else KINDS
+    selections = DENSE_KINDS if a.dense else WIDE_KINDS if a.wide else KINDS
     kinds = [k for k in a.kinds.split(",") if k in selections] or list(selections)
-    a.limit = a.limit or (3.0 if a.dense else 10.0)
+    a.limit = a.limit or (3.0 if a.dense or a.wide else 10.0)
     problems: list[str] = []
 
     class _Problems(list):
@@ -125,6 +146,8 @@ def main() -> int:
         if a.dense:
             excel.Worksheets(1).Cells.Clear()
             prepare_dense(excel)
+        if a.wide:
+            prepare_wide(excel)
         state["filter"] = False
 
     def filtered(on):  # "shown": the list with every third row shown
@@ -148,7 +171,7 @@ def main() -> int:
 
     start()
     ids = [c["id"] for c in ui.commands() if not SKIP.search(c["id"]) and (not only or only.search(c["id"]))][a.skip:]
-    if a.dense:  # the first of each family that differs by its number or function (Paper9, InsertFn_SUM)
+    if a.dense or a.wide:  # the first of each family that differs by its number or function (Paper9, InsertFn_SUM)
         seen = set()
         ids = [c for c in ids if (f := re.sub(r"(?<=^InsertFn_).*|\d+$", "", c)) not in seen and not seen.add(f)]
     print(f"scale_sweep: {len(ids)} commands x {len(kinds)} selections, limit {a.limit:.0f} s", flush=True)
