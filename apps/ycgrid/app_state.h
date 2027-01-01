@@ -222,6 +222,7 @@ struct AppState {
   uint32_t figure_keys = 0;         // the window id of the figure the user clicked last: it has the keyboard
   int grid_keys_frame = -1;         // the frame the focused sheet last took the keyboard's keys in (UpdateIme)
   int person_command_frame = -100;  // the frame a person's key or click last ran a command in (not a script's request)
+  bool fresh_text_box = false;      // the command of a window that is open ran again: its text box starts afresh (main.cpp)
   // Undo / Redo run on the engine thread (millions of formulas took the screen for seconds); the cells they changed
   // are shown when they are done (ApplyUndoMove, each frame)
   struct UndoMove {

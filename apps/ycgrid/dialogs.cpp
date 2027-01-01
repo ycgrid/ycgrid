@@ -1721,6 +1721,7 @@ void OpenFindWindow(AppState& s, bool replace) {
   g_find_open = replace ? 2 : 1;
   g_find_tab_pick = true;
   g_find_focus = true;
+  s.fresh_text_box = true;  // Ctrl+F with the window open and the keyboard on the sheet: the last search selected (Excel)
   if (replace && g_look_in == 2) g_look_in = 0;  // Replace looks in formulas only (as Excel)
   // the active cell's text when nothing was searched yet
   if (!g_find[0] && s.snap) {

@@ -188,6 +188,33 @@ def sweep_dialogs(exe, failures):
                     failures.append(f"dialog {d} ({cid}): {asserts - seen_asserts} ImGui check(s) failed (a debug build stops here)")
                     seen_asserts = asserts
         print(f"dialogs: {len(seen)} checked with Enter and Escape")
+        # a dialog opened again: the text its box holds is selected, and what is typed replaces it (Excel). A box that
+        # came back with its caret added the new search to the old one (Find what: "AAPLMSFT", and nothing found)
+        again = 0
+        modeless = {name for name in windows}
+        for cid in sorted(set(seen.values()) | {c for c, _ in windows.values()}):
+            for close in ("k:Escape", "k:Enter|w:6|k:Escape"):  # left with Escape, and after its default button
+                for n in range(2):
+                    conn.request("ui.input", {"script": "g:B2:E41|w:2", "timeout_ms": 5000}, timeout=15)
+                    try:
+                        conn.request("ui.command", {"id": cid}, timeout=20)
+                    except Exception:  # noqa: BLE001
+                        break
+                    time.sleep(0.3)
+                    st = conn.request("ui.state", {}, timeout=10)
+                    box = st.get("text_box")
+                    if not box or not (st.get("dialog") or box["window"] in modeless):
+                        conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3", "timeout_ms": 5000}, timeout=15)
+                        break
+                    if n == 1:
+                        again += 1
+                        if box["text"] and box["selection"] != [0, len(box["text"])]:
+                            failures.append(f"dialog of {cid}, opened again after {close.split('|')[0][2:]}: its box holds {box['text']!r} "
+                                            f"with {box['selection']} selected, and what is typed is added to it")
+                    conn.request("ui.input", {"script": f"t:zq|w:3|{close}|w:4|k:Escape|w:3|k:Escape|w:3", "timeout_ms": 8000}, timeout=20)
+                ui.clear_errors()
+                sample(excel)
+        print(f"text boxes: {again} looked at in a dialog opened again")
     finally:
         p.terminate()
 

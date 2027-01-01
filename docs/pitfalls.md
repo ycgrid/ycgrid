@@ -152,6 +152,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   waits in the message loop (`FrameTakes`, `KeysWaitForCommand`), and its test posts the window's own messages.
 - `io.WantTextInput` and the active item are the last frame's: a box that closes gives them up at once
   (`EditFieldClosed`), or the keys of the next frame are dropped.
+- ImGui gives the box edited last its old caret back, and what is typed is added to its text. A box whose window
+  opens again starts selected (`StartReopenedTextBoxAfresh`); a command for a window that stays open sets `fresh_text_box`.
 - Ctrl and Alt with a character typed is AltGr: text, never a chord (`AltGrTyped`). An IME's composition goes where
   typed characters would (`UpdateIme`), not always into the active cell.
 - Key global state by `ImHashStr`, not by `GetID` of the current window; use `GetCurrentWindowRead` outside a Begin.

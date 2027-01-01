@@ -2705,6 +2705,28 @@ void HeadlessPlatformFrame() {
   io.AddMouseViewportEvent(0);  // what the backend reports for a window the real mouse is never over
 }
 
+// A text box starts afresh when its dialog opens again or its command runs again (AppState::fresh_text_box): given the
+// keyboard, its text is selected, as in Excel, and what is typed replaces it. ImGui leaves the caret where it was when
+// the box is the one edited last: the search typed into Find opened a second time was added to the last one. A box
+// given the keyboard back while its window stays (Enter in Find what, a field put into a header, an entry picked from a
+// list of completions) keeps its caret. Called after NewFrame, which says what is given the keyboard this frame.
+void StartReopenedTextBoxAfresh() {
+  ImGuiContext& g = *GImGui;
+  static ImGuiID window = 0;   // the window of the text box edited last
+  static bool afresh = false;  // ...was closed since the box had the keyboard, or the box's command ran again
+  const ImGuiID box = g.InputTextState.ID;
+  if (box != 0 && g.ActiveId == box) {
+    window = g.ActiveIdWindow ? g.ActiveIdWindow->ID : 0;
+    afresh = false;
+  } else if (const ImGuiWindow* w = window ? ImGui::FindWindowByID(window) : nullptr; !w || w->LastFrameActive < g.FrameCount - 1) {
+    afresh = true;
+  } else if (g_app.fresh_text_box) {
+    afresh = true;
+  }
+  g_app.fresh_text_box = false;
+  if (afresh && box != 0 && g.NavActivateId == box && g.ActiveId != box) g.NavActivateFlags &= ~ImGuiActivateFlags_TryToPreserveState;
+}
+
 void RenderFrame() {
   if (g_rendering) return;
   if (!g_gfx.swap) {
@@ -2834,6 +2856,7 @@ void RenderFrame() {
     if (g.NavActivateId && !given && !(g.NavIdItemFlags & ImGuiItemFlags_Inputable) && !ImGui::IsKeyDown(ImGuiKey_Space))
       g.NavActivateId = g.NavActivateDownId = g.NavActivatePressedId = 0;
   }
+  StartReopenedTextBoxAfresh();
   BuildFrame(last_ms);
   {
     static bool editing = false;

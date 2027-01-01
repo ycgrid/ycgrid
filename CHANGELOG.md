@@ -46,6 +46,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   edited no cell and fitted no column. A held key repeated after 0.275 seconds, 20 times a second, against Windows'
   0.5 seconds and 30: an arrow or Enter held a moment too long moved two cells, and a list scrolled by a held key
   went a third slower than in Excel.
+- A search typed into Find a second time replaces the last one. The box came back with its caret after the old text
+  and nothing selected: Ctrl+F, AAPL, Enter, Esc, then Ctrl+F, MSFT, Enter looked for AAPLMSFT and said it found
+  nothing. A dialog's box now has its text selected each time the dialog opens, as in Excel, and Ctrl+F with the
+  Find window still open selects the last search too. Solver's objective had the same fault.
 
 ## 0.18.6 (2027-01-01)
 

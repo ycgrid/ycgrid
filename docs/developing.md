@@ -79,7 +79,7 @@ cd python
 | `basics.py [--states ..] [--ops ..] [--only state:op] [--sequences N]` | every basic operation in every state: Undo and Redo exact, nothing left open |
 | `calc_fuzz.py`, `formula_fuzz.py`, `gaps_fuzz.py`, `request_fuzz.py` | recalculation against a full one; formulas and object-model members against answers worked out in Python; bad requests |
 | `feature_check.py [--only section]` | every command clicked where a person finds it, and its result |
-| `ui_sweep.py [commands] [dialogs] [examples]` | every command, every dialog with Enter and Escape, every example screen (opened, and closed with File > Close while it runs) |
+| `ui_sweep.py [commands] [dialogs] [examples]` | every command, every dialog with Enter and Escape and opened again (its box's text selected), every example screen (opened, and closed with File > Close while it runs) |
 | `trader_session.py`, `scale_sweep.py [--dense]` | a day's work, timed; every command on 300,000 rows (`--dense`) or the whole sheet |
 | `check_commands.py`, `check_boundary.py`, `check_lessons.py`, `check_model_fields.py`, `check_excel_parity.py`, `i18n_build.py check` | the static checks |
 | `measure_excel_functions.py [--measure] [--write] [--check]` | a few everyday calls of every function against values measured in Excel (`tests/data/excel_function_values.json`, replayed by the unit tests). `--check`: a function with no measured value fails until it has cases there |

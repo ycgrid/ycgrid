@@ -485,6 +485,27 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
       o.Set("trust", trust::StateMV());  // the Trust Center: code none / enabled / disabled, the Message Bar shown
       o.Set("operator_mode", MV::Bool(s.operator_mode));
       o.Set("cursor", MV::Str(render::CursorName(render::LastFrameCursor())));
+      {  // the text box that has the keyboard (a dialog's, the Name Box, the cell being typed): its window, its text, and the
+         // caret and the selection counted in characters; nil when none has it. A password's text is not given
+        const ImGuiContext& g = *GImGui;
+        const ImGuiInputTextState& t = g.InputTextState;
+        if (t.ID != 0 && g.ActiveId == t.ID && t.TextA.Data) {
+          const char* text = t.TextA.Data;
+          auto chars = [&](int bytes) { return MV::Int(ImTextCountCharsFromUtf8(text, text + std::clamp(bytes, 0, t.TextLen))); };
+          const bool secret = (t.Flags & ImGuiInputTextFlags_Password) != 0;
+          MV b = MV::Map();
+          b.Set("window", MV::Str(g.ActiveIdWindow && g.ActiveIdWindow->RootWindow ? g.ActiveIdWindow->RootWindow->Name : ""));
+          b.Set("text", MV::Str(secret ? std::string() : std::string(text, static_cast<size_t>(t.TextLen))));
+          b.Set("caret", chars(t.GetCursorPos()));
+          MV sel = MV::Array();
+          sel.Push(chars(std::min(t.GetSelectionStart(), t.GetSelectionEnd())));
+          sel.Push(chars(std::max(t.GetSelectionStart(), t.GetSelectionEnd())));
+          b.Set("selection", std::move(sel));
+          o.Set("text_box", std::move(b));
+        } else {
+          o.Set("text_box", MV());
+        }
+      }
       o.Set("validation_circles", MV::Int(ValidationCircleCount(s.focus_sheet)));  // Circle Invalid Data on the sheet shown  // the mouse cursor's shape ("cell", "fill", "column_unhide"...)
       {  // the ribbon: collapsed (tabs only), shown for a moment (peek), the selected tab, any popup open over it
         MV rb = MV::Map();
