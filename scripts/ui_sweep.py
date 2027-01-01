@@ -6,7 +6,8 @@ r"""UI smoke sweeps against a hidden YCGrid, the way a user would hit them (see 
 commands  run every UI command once on a sample OHLC sheet: the process must stay alive, the UI must answer, nothing
           unexpected may reach the Error Log (dialogs are closed with Escape afterwards)
 dialogs   open every dialog, press Enter (the default button), reopen, press Escape: both must close it (or show its
-          result page); a dialog that keeps the keyboard is a failure
+          result page); a dialog that keeps the keyboard is a failure. Opened again, its box's text is selected, and
+          what was ticked and cancelled with Escape isn't ticked
 examples  open every example's workbook (examples/<name>/<name>.ycg) in a fresh instance, let its Workbook_Open
           build the screen and run, screenshot it (look at the pictures), and close it as a person does while it runs
 Without arguments all three run. Exit code 1 when something failed. Screenshots go to --out (default: a temp folder).
@@ -26,6 +27,9 @@ SKIP = re.compile(r"(Quit|Exit|FileClose|CloseAll|FileOpen|SaveAs|^Save$|FileSav
                   r"Register|Update|Shutdown|Restart|Reload|Delete.?Sheet|Registry|Kill|OperatorMode)", re.I)
 # commands whose message on the sample sheet is the expected answer (as in Excel)
 EXPECTED_MESSAGES = {"FlashFill", "EvaluateFormula", "DataTableDialog", "TextToColumns", "Spelling"}
+# dialogs whose choices stay when they are cancelled, on purpose: Solver's model is the sheet's (Excel keeps it too),
+# and the others choose what the dialog shows or how a picture looks, not what a command does to the cells
+KEPT_CHOICES = {"Solver", "InsertHyperlink", "ForecastSheet", "ArrangeAll"}
 
 
 def sample(excel):
@@ -215,6 +219,45 @@ def sweep_dialogs(exe, failures):
                 ui.clear_errors()
                 sample(excel)
         print(f"text boxes: {again} looked at in a dialog opened again")
+        # what is ticked in a dialog and cancelled isn't ticked the next time it opens: Fill > Series kept its stop value
+        # and Advanced Filter its Unique records only, which changed what the next one did without a word
+        def choices():
+            return {(i["window"], i["label"] or i["id"]): (i["checked"], i["rect"]) for i in ui.items() if "checked" in i and i.get("window") and not i.get("disabled")}
+
+        ticked = 0
+        for d, cid in sorted(seen.items()):
+            if cid in KEPT_CHOICES:
+                continue
+            conn.request("ui.input", {"script": "g:B2:E41|w:2", "timeout_ms": 5000}, timeout=15)
+            try:
+                conn.request("ui.command", {"id": cid}, timeout=20)
+            except Exception:  # noqa: BLE001
+                continue
+            time.sleep(0.3)
+            first = choices() if conn.request("ui.state", {}, timeout=10).get("dialog") == d else {}
+            for _, rect in first.values():
+                x, y = int(rect[0] + 8), int((rect[1] + rect[3]) / 2)
+                conn.request("ui.input", {"script": f"m:{x},{y}|w:2|c:{x},{y}|w:3", "timeout_ms": 5000}, timeout=15)
+                if conn.request("ui.state", {}, timeout=10).get("dialog") != d:
+                    break  # (the click opened or closed something)
+            conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3|k:Escape|w:3|g:B2:E41|w:2", "timeout_ms": 8000}, timeout=20)
+            if first:
+                ticked += 1
+                try:
+                    conn.request("ui.command", {"id": cid}, timeout=20)
+                except Exception:  # noqa: BLE001
+                    sample(excel)
+                    continue
+                time.sleep(0.3)
+                if conn.request("ui.state", {}, timeout=10).get("dialog") == d:
+                    again_now = choices()
+                    kept = sorted(k[1] for k in first if k in again_now and again_now[k][0] != first[k][0])
+                    if kept:
+                        failures.append(f"dialog of {cid}: picked, cancelled with Escape, and still picked when it opens again: {', '.join(kept[:6])}")
+                conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3|k:Escape|w:3", "timeout_ms": 8000}, timeout=20)
+            ui.clear_errors()
+            sample(excel)
+        print(f"choices: {ticked} dialogs ticked and cancelled")
     finally:
         p.terminate()
 

@@ -269,6 +269,11 @@ void RegisterWhatIfCommands(AppState& s) {
     Rect r = SelRectOrCell(s);
     if (r.IsCell()) r = engine::ListRegion(*s.snap->wb.styles, *sh, r.r0, r.c0);
     Copy(w.af_list, sizeof(w.af_list), Abs(r));
+    // the dialog opens on Excel's choices whatever was picked the last time, or picked and cancelled: the ranges stay,
+    // but Unique records only left ticked hid the next list's duplicates, and Copy to another location wrote over the
+    // last place
+    w.af_action = 0;
+    w.af_unique = false;
     s.OpenDialog(Dialog::AdvancedFilter);
   };
   R.Add(make("FlashFill", TR("Flash Fill"), ui::icon::FlashFill, "Ctrl+E", TR("Fill in values automatically when it senses a pattern in the examples you typed."))).execute = [&s](ui::Command&) {
