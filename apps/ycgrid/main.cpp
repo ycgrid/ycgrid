@@ -762,6 +762,7 @@ render::GridResult DrawSheet(uint32_t id, const ImRect& r, render::TabBarIO* tab
     opt.preview_table = app::TableStylePreview(g_app, ui::ribbon::St().hovered_tile);
   }
   if (!g_app.interactive) opt.keyboard = false;
+  if (opt.keyboard) g_app.grid_keys_frame = ImGui::GetFrameCount();
   // Worksheet.ScrollArea: what a person does with the selection stays inside the range, and so does the scroll position;
   // a selection made by code doesn't (Excel 16, measured 2026-12-10: Range("E10").Select outside A1:C5 selects E10, and
   // Selection.Value = 1 writes there; clamped every frame it wrote C5: feature walk f9-32)
@@ -1409,6 +1410,7 @@ void Shortcuts() {
   }
   if (!g_app.interactive) return;  // Application.Interactive = False
   if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) return;
+  if (render::AltGrTyped()) return;  // a character of a European keyboard, whatever chord its keys make
   if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_K)) ui::Commands().Execute("KillSwitch");  // [YC] emergency
   if (!g_app.edit.active && !io.WantTextInput && app::HandleOnKeys(g_app)) return;  // Application.OnKey comes before built-in keys
   // F3: paste a name while editing a formula too (like Excel)
@@ -2222,9 +2224,10 @@ void BuildFrame(double last_frame_ms) {
 // ---- Simulated input (--keys): one step per frame ----
 struct ScriptStep {
   enum Kind { Text, Key, Wait, Click, Drag, DblClick, Sleep, Move, Command, Goto, CellClick, RightClick, ImeComp, ImeCommit, Press, Release, Hold, Unhold, Wheel,
-              RightPress, RightRelease } kind;
+              RightPress, RightRelease, AltGrDown, AltGrUp } kind;
   int clicks = 1;  // CellClick: 1 click, 2 double-click, 3 right-click
   std::string text;
+  std::string typed;  // Key: the character the key types with AltGr held, in the key's own frame as Windows sends it
   ImGuiKey key = ImGuiKey_None;
   bool ctrl = false, shift = false, alt = false;
   int n = 1;  // Wait, Sleep: how long. Key: the frames it stays down
@@ -2298,6 +2301,23 @@ std::string ParseScript(const std::string& src) {
       case 'H': st.kind = ScriptStep::Hold; st.text = arg; break;  // hold a modifier down (H:ctrl, H:shift, H:alt) through later steps
       case 'h': st.kind = ScriptStep::Unhold; break;               // release the held modifiers
       case 'W': st.kind = ScriptStep::Wheel; st.x = static_cast<float>(std::atof(arg.c_str())); break;  // mouse wheel notches where the mouse is (W:-3 scrolls down)
+      case 'G': {
+        // G:V,@ a character typed with AltGr, as a European keyboard sends it: the left Ctrl and the right Alt go down,
+        // then the key with its character, then all are let go
+        const size_t comma = arg.find(',');
+        ScriptStep down{};
+        down.kind = ScriptStep::AltGrDown;
+        steps.push_back(down);
+        st.kind = ScriptStep::Key;
+        st.text = arg.substr(0, comma);
+        st.typed = comma == std::string::npos ? std::string() : arg.substr(comma + 1);
+        st.key = KeyByName(st.text);
+        if (st.key == ImGuiKey_None || st.typed.empty()) return "\"" + tok + "\" is not a key and the character it types (G:V,@)";
+        steps.push_back(st);
+        st = ScriptStep{};
+        st.kind = ScriptStep::AltGrUp;
+        break;
+      }
       case 'm':
       case 'p':
       case 'P':
@@ -2641,6 +2661,13 @@ void FeedScript(bool step) {
       }
       break;
     }
+    case ScriptStep::AltGrDown:
+    case ScriptStep::AltGrUp: {
+      const bool down = st.kind == ScriptStep::AltGrDown;
+      io.AddKeyEvent(ImGuiMod_Ctrl, down), io.AddKeyEvent(ImGuiKey_LeftCtrl, down);
+      io.AddKeyEvent(ImGuiMod_Alt, down), io.AddKeyEvent(ImGuiKey_RightAlt, down);
+      break;
+    }
     case ScriptStep::Key:
       if (st.key == ImGuiKey_None) st.key = KeyByName(st.text);
       // a chord holds the modifier keys themselves too, as a keyboard does (Windows sends VK_MENU for Alt+W): code that
@@ -2651,6 +2678,7 @@ void FeedScript(bool step) {
       io.AddKeyEvent(st.key, true);
       // Windows sends Shift+Space as a typed space as well (WM_CHAR): the grid must not type it into the cell
       if (st.key == ImGuiKey_Space && st.shift && !st.ctrl && !st.alt) io.AddInputCharacter(' ');
+      if (!st.typed.empty()) io.AddInputCharactersUTF8(st.typed.c_str());
       g_key_release = &st;
       g_key_hold = st.n - 1;
       break;

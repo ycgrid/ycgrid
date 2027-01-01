@@ -6890,6 +6890,22 @@ void StepChartElement(ObjSel o, const ChartObj& ch, int dx, int dy) {
   SelectElem(o, list[static_cast<size_t>(at)].first, list[static_cast<size_t>(at)].second);
 }
 
+bool StartSelectedShapeTyping(AppState& s) {
+  UiState& u = U();
+  if (!u.sel || u.sel.kind != 3 || !u.more.empty() || u.text_obj || !s.snap || u.sel.sheet != s.focus_sheet) return false;
+  const model::Sheet* sh = s.snap->Sheet(u.sel.sheet);
+  const ShapeObj* sp = sh ? FindShape(*sh, u.sel.id) : nullptr;
+  if (!sp || !HasText(*sp)) return false;
+  if (SelectionProtected(s)) return true;  // (refused with its message; the text isn't a cell's either)
+  ShapeObj start = *sp;
+  if (g_placeholder_shape == sp->id) {  // what is typed replaces a new shape's placeholder text
+    start.text.clear();
+    g_placeholder_shape = 0;
+  }
+  StartShapeText(u.sel, start, u.sel_screen, u.sel_scale, "");
+  return true;
+}
+
 void HandleObjectKeys(AppState& s) {
   UiState& u = U();
   ImGuiIO& io = ImGui::GetIO();
@@ -6917,9 +6933,9 @@ void HandleObjectKeys(AppState& s) {
   const model::Sheet* sh = s.snap->Sheet(u.sel.sheet);
   if (!sh) return;
   // typing (or F2) on a selected shape or text box starts editing its text, the typed characters added at its end
-  if (u.sel.kind == 3 && u.more.empty() && !io.KeyCtrl && !io.KeyAlt) {
+  if (u.sel.kind == 3 && u.more.empty() && io.KeyCtrl == io.KeyAlt) {  // (both down: AltGr, whose characters are text)
     const ShapeObj* sp = FindShape(*sh, u.sel.id);
-    if (sp && HasText(*sp) && (io.InputQueueCharacters.Size > 0 || ImGui::IsKeyPressed(ImGuiKey_F2, false))) {
+    if (sp && HasText(*sp) && (io.InputQueueCharacters.Size > 0 || (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F2, false)))) {
       if (SelectionProtected(s)) return;
       std::string typed;
       for (const ImWchar ch : io.InputQueueCharacters) {

@@ -2114,6 +2114,95 @@ class WindowMessagesTest(unittest.TestCase):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class AltGrTest(unittest.TestCase):
+    """AltGr types a character, and Windows reports it as Ctrl and Alt held down. Taken for a chord, what a European
+    keyboard types with it went nowhere on a selected cell (a Polish word lost its first letters), AltGr+A selected the
+    whole sheet, and a chord that is a shortcut ran: Paste Special for the @ of a Hungarian keyboard. G: is AltGr with
+    a key and the character it types, in one frame as Windows sends them."""
+
+    def test_a_character_typed_with_altgr_starts_an_entry_and_runs_no_shortcut(self):
+        from yc import excel, ui
+
+        p = yc.launch(hidden=True, exe=EXE, lang="en")
+        self.addCleanup(lambda: (p.terminate(), p.wait(10)))
+        conn = yc._conn.current()
+        ws = excel.Worksheets(1)
+
+        def inp(script):
+            conn.request("ui.input", {"script": script, "timeout_ms": 20000}, timeout=30)
+
+        inp("g:B2|w:3|G:V,@|w:4")                      # Ctrl+Alt+V is Paste Special
+        self.assertEqual(ui.state()["dialog"], 0)
+        inp("t:home|k:Enter|w:4")
+        inp("g:B3|w:3|G:L,\u0141|w:2|G:O,\u00f3|w:2|t:d|w:2|G:Z,\u017a|w:2|k:Enter|w:4")   # (Ctrl+Alt+L is Reapply)
+        inp("g:B4|w:3|G:A,\u0105|w:3|k:Enter|w:4")     # Ctrl+A is Select All
+        self.assertEqual((ws.Range("B2:B4").Value, excel.Selection.Address, ui.state()["dialog"]),
+                         ([["@home"], ["\u0141\u00f3d\u017a"], ["\u0105"]], "$B$5", 0))
+        inp("g:C2|w:3|k:c-a-V|w:6")                    # the chord alone is the shortcut it was
+        self.assertNotEqual(ui.state()["dialog"], 0)
+        inp("k:Escape|w:4")
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class ImeTargetTest(unittest.TestCase):
+    """An IME's composition that begins outside a text box goes where plain characters typed then would go. It always
+    began an entry in the active cell: a chart's title typed in Chinese with the title selected replaced that cell's
+    contents and left the title, and so did the text typed on a selected text box. (I: is a composition, J: its result.)"""
+
+    def setUp(self):
+        from yc import excel
+
+        self.p = yc.launch(hidden=True, exe=EXE, lang="en")
+        self.addCleanup(lambda: (self.p.terminate(), self.p.wait(10)))
+        self.conn = yc._conn.current()
+        self.ws = excel.Worksheets(1)
+        self.ws.Range("A1").Value = "keep"
+        self.inp("g:A1|w:3")
+
+    def inp(self, script):
+        self.conn.request("ui.input", {"script": script, "timeout_ms": 20000}, timeout=30)
+
+    def test_a_selected_text_box_takes_the_text(self):
+        from yc import ui
+
+        box = self.ws.Shapes.AddTextbox(1, 150, 60, 200, 60)
+        box.Select()
+        self.inp("w:6|I:\u310a\u311e|w:4")
+        self.assertIsNone(ui.state().get("edit"))
+        self.inp("J:\u53f0|w:6|k:Escape|w:3|k:Escape|w:3")
+        self.assertEqual((box.TextFrame2.TextRange.Text, self.ws.Range("A1").Value), ("\u53f0", "keep"))
+
+    def test_a_selected_chart_title_takes_the_text(self):
+        from yc import ui
+
+        self.ws.Range("D1:E4").Value = [["x", "y"], [1, 2], [2, 3], [3, 5]]
+        chart = self.ws.ChartObjects().Add(300, 20, 300, 200).Chart
+        chart.SetSourceData(self.ws.Range("D1:E4"))
+        chart.HasTitle = True
+        chart.ChartTitle.Text = "Old"
+        chart.ChartTitle.Select()
+        self.inp("w:6|I:\u310a\u311e|w:4")
+        self.assertIsNone(ui.state().get("edit"))
+        self.inp("J:\u53f0|w:6|k:Enter|w:6")
+        self.assertEqual((chart.ChartTitle.Text, self.ws.Range("A1").Value), ("\u53f0", "keep"))
+        chart.ChartTitle.Select()          # characters that come without a composition (a text expander's)
+        self.inp("w:6|t:\u71df\u6536|w:6|k:Enter|w:6")
+        self.assertEqual((chart.ChartTitle.Text, self.ws.Range("A1").Value), ("\u71df\u6536", "keep"))
+
+    def test_a_pane_that_has_the_keyboard_gives_the_cell_nothing(self):
+        from yc import ui
+
+        ui.Containers.Add(Name="Box", Left=300, Top=300, Width=500, Height=300)
+        self.inp("w:5")
+        r = next(w for w in ui.windows() if "yc_container_" in w["name"])["rect"]
+        x, y = int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)
+        self.inp(f"m:{x},{y}|w:2|c:{x},{y}|w:3|I:\u310a\u311e|w:4")
+        self.assertIsNone(ui.state().get("edit"))
+        self.inp("J:\u53f0|w:4|k:Enter|w:3")
+        self.assertEqual(self.ws.Range("A1").Value, "keep")
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class FirstFramesTest(unittest.TestCase):
     """What a script asks of a window that has just started is answered once the window has drawn its first frames. The
     sheet finds its place in them: a cell's place asked in the third or fourth frame was a row too low (one start in

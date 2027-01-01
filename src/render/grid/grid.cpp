@@ -4207,7 +4207,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     if (nav.key != ImGuiKey_None && nav.shift) selst.tab_from = UINT32_MAX;
     auto key_pressed = [&](ImGuiKey k, bool repeat = true) { return ImGui::IsKeyPressed(k, repeat) || nav.key == k; };
     const bool key_shift = nav.key != ImGuiKey_None ? nav.shift : io.KeyShift;
-    const bool key_ctrl = nav.key != ImGuiKey_None ? nav.ctrl : io.KeyCtrl;
+    const bool alt_gr = AltGrTyped();  // (its Ctrl is no Ctrl: AltGr+A types a letter, it doesn't select all)
+    const bool key_ctrl = nav.key != ImGuiKey_None ? nav.ctrl : (io.KeyCtrl && !alt_gr);
     auto move_to = [&](int64_t nr, int64_t nc) {
       nr = std::clamp<int64_t>(nr, 0, row_limit - 1);
       nc = std::clamp<int64_t>(nc, 0, col_limit - 1);
@@ -4806,7 +4807,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       act.start_edit_text.clear();
     }
     // typing starts editing (replacing the contents)
-    if (!ctrl && !io.KeyAlt && io.InputQueueCharacters.Size > 0) {
+    if (((!ctrl && !io.KeyAlt) || alt_gr) && io.InputQueueCharacters.Size > 0) {
       std::string s;
       for (ImWchar ch : io.InputQueueCharacters) {
         if (ch < 32 || ch == 127) continue;

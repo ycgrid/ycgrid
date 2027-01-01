@@ -24,6 +24,15 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   press only where the frame before had seen the pointer, so a click that came with its move (a window that was busy
   a moment, a tap over a remote desktop, a macro tool's click) selected nothing, and what was typed next went into
   the cell that was still the active one. A selection or a fill dragged fast and let go at once ended a cell short.
+- A chart's title, a text box or a shape that is selected takes what an input method types, as it takes plain
+  characters. The composition always began an entry in the active cell instead: a title typed in Chinese replaced
+  that cell's contents and left the title as it was. Chinese that arrives without a composition was dropped by a
+  selected title, and is typed into it now.
+- A character typed with AltGr starts an entry, as every other character does. Windows reports AltGr as Ctrl and Alt
+  held down, and YCGrid took the keys for a chord: on a European keyboard @, the euro sign and Polish letters typed on
+  a selected cell went nowhere (a word lost its first letters), AltGr+A selected the whole sheet, and a chord that is a
+  shortcut ran: Paste Special for the @ of a Hungarian or Czech keyboard, New Comment for a German keyboard's micro
+  sign.
 - What a script asks of a window that has just started is answered once the window has drawn its first frames. A
   cell's place (`ui.cell_rect`, a click on a cell) asked in the third or fourth frame was a row too low in one start
   of three, or no place at all, and the sheet was then scrolled to the cell that seemed out of sight.

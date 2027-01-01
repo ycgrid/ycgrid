@@ -220,6 +220,7 @@ struct AppState {
   std::vector<ClickRange> click_ranges;
   bool suppress_cell_menu = false;  // a right click went to a click action: no context menu this time
   uint32_t figure_keys = 0;         // the window id of the figure the user clicked last: it has the keyboard
+  int grid_keys_frame = -1;         // the frame the focused sheet last took the keyboard's keys in (UpdateIme)
   // Undo / Redo run on the engine thread (millions of formulas took the screen for seconds); the cells they changed
   // are shown when they are done (ApplyUndoMove, each frame)
   struct UndoMove {
@@ -1061,6 +1062,8 @@ void DrawChartWindow(AppState& s);
 void RegisterObjectCommands(AppState& s);
 void DrawSheetObjects(AppState& s, uint32_t sheet_id, const render::OverlayGeom& g);
 bool ObjectsOwnKeyboard(AppState& s, uint32_t sheet_id);
+// an IME's composition begins with a shape or a text box selected: its text is what is typed, as with plain characters
+bool StartSelectedShapeTyping(AppState& s);
 // [insert] objects selected on the active sheet (not typing in one): Excel's keys act on them, not on the cells
 bool ObjectSelected(const AppState& s);
 bool ObjectShortcuts(AppState& s);  // Ctrl+C/X/V/D/1/B/I... on the selected objects; true when an object is selected
@@ -1181,6 +1184,7 @@ bool ParseSeriesFormula(std::string_view text, std::string* name, std::string* x
 bool ApplySeriesFormula(AppState& s, uint32_t sheet, uint32_t id, int series, const std::string& text);  // undoable
 // a selected series in the formula bar (its =SERIES formula, edited there) and the Name Box; false: none selected
 bool DrawSeriesFormulaBar(AppState& s, const ImRect& fb);
+bool StartTitleTyping(AppState& s);  // an IME's composition begins with a chart's title selected: typed over it
 bool SeriesNameBoxText(AppState& s, std::string* out);  // where a chart was drawn (dialogs open over it)
 // a chart's series values from its cells or Python data (the screen and the printed page)
 void ResolveChartValues(const engine::Snapshot& snap, uint32_t sheet, const model::ChartObj& ch, engine::ChartValues* out, size_t sample = 0);

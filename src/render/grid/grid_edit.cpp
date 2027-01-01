@@ -951,6 +951,15 @@ bool EditField(EditState& e, const char* id, const ImVec2& size, GridActions& ac
   return changed;
 }
 
+bool AltGrTyped() {
+  const ImGuiIO& io = ImGui::GetIO();
+  if (!io.KeyCtrl || !io.KeyAlt) return false;
+  for (const ImWchar ch : io.InputQueueCharacters) {
+    if (ch >= 32 && ch != 127) return true;
+  }
+  return false;
+}
+
 void EditFieldClosed() {
   ImGuiContext& g = *ImGui::GetCurrentContext();
   if (!g_edit_box || g.ActiveId != g_edit_box) return;

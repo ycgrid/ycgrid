@@ -728,11 +728,15 @@ bool HandleImeMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
   }
 }
 
+// A composition that begins outside a text box goes where plain characters typed now would go: into the selected shape
+// or chart title, or into the active cell when the sheet has the keyboard. It always began an entry in the active cell:
+// a chart's title typed in Chinese with the title selected replaced that cell's contents, and the title stayed.
 void UpdateIme(AppState& s) {
-  if (g_ime_start_edit) {
-    g_ime_start_edit = false;
-    if (!s.edit.active && s.FocusSheet() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) StartEdit(s, true, {});
-  }
+  if (!g_ime_start_edit) return;
+  g_ime_start_edit = false;
+  if (s.edit.active || !s.FocusSheet() || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) return;
+  if (SheetHasKeyboard() && (StartSelectedShapeTyping(s) || StartTitleTyping(s))) return;
+  if (ImGui::GetFrameCount() - s.grid_keys_frame <= 1) StartEdit(s, true, {});  // (a pane or an object has the keyboard: not a cell's)
 }
 
 void DrawImeComposition(AppState& s) {

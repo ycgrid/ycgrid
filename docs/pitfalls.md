@@ -152,6 +152,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   waits in the message loop (`FrameTakes`, `KeysWaitForCommand`), and its test posts the window's own messages.
 - `io.WantTextInput` and the active item are the last frame's: a box that closes gives them up at once
   (`EditFieldClosed`), or the keys of the next frame are dropped.
+- Ctrl and Alt with a character typed is AltGr: text, never a chord (`AltGrTyped`). An IME's composition goes where
+  typed characters would (`UpdateIme`), not always into the active cell.
 - Key global state by `ImHashStr`, not by `GetID` of the current window; use `GetCurrentWindowRead` outside a Begin.
 - Combo boxes go through `ui::Combo` / `ui::BeginCombo`. Model colors are ARGB, the draw list's ABGR (`Col32`).
 - `AddRect` / `AddPolyline` take thickness before flags here. ImGui's pixel size is a line height, not an em.

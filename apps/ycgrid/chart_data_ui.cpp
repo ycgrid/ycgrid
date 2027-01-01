@@ -1299,6 +1299,7 @@ struct TitleBar {
   int elem = 0;
   int series = 0, point = -1;  // one data label: its series and point
   char buf[1024] = {};
+  int type_over = -9;  // the frame an IME's composition began in with the title selected: the entry starts empty
   std::vector<Rect> seen;  // the cells selected when typing began: a click on another cell after "=" points at it
   uint32_t seen_sheet = 0;
 };
@@ -1397,12 +1398,18 @@ bool DrawTitleFormulaBar(AppState& s, const ImRect& fb) {
     std::string typed;
     // typing with the title selected starts in the formula bar (Excel: select the title, type =, click a cell)
     const ImGuiIO& io = ImGui::GetIO();
-    if (!start && !io.KeyCtrl && !io.KeyAlt && !ImGui::IsAnyItemActive() && !io.InputQueueCharacters.empty()) {
+    if (!start && (io.KeyCtrl == io.KeyAlt) && !ImGui::IsAnyItemActive() && !io.InputQueueCharacters.empty()) {  // (both: AltGr)
       for (ImWchar ch : io.InputQueueCharacters) {
-        if (ch >= 32 && ch < 0x80) typed += static_cast<char>(ch);
+        if (ch < 32 || ch == 127) continue;
+        char utf8[5] = {};
+        ImTextCharToUtf8(utf8, ch);  // (any script: Chinese typed here went nowhere)
+        typed += utf8;
       }
       start = !typed.empty();  // Excel: what is typed replaces the title (= then a click links it to a cell)
     }
+    const bool over = ImGui::GetFrameCount() - t.type_over <= 1 || !typed.empty();
+    t.type_over = -9;
+    if (over) start = true;
     if (start) {
       t.editing = t.focus = true;
       t.sheet = sheet;
@@ -1410,7 +1417,7 @@ bool DrawTitleFormulaBar(AppState& s, const ImRect& fb) {
       t.elem = elem;
       t.series = series;
       t.point = point;
-      std::snprintf(t.buf, sizeof t.buf, "%s", typed.empty() ? f.c_str() : typed.c_str());
+      std::snprintf(t.buf, sizeof t.buf, "%s", over ? typed.c_str() : f.c_str());
       t.seen = SelAreas(s);
       t.seen_sheet = s.focus_sheet;
       if (!typed.empty()) ImGui::GetIO().InputQueueCharacters.resize(0);
@@ -1463,6 +1470,15 @@ bool DrawTitleFormulaBar(AppState& s, const ImRect& fb) {
       t.editing = false;
     }
   }
+  return true;
+}
+
+bool StartTitleTyping(AppState& s) {
+  TitleBar& t = TB();
+  uint32_t sheet = 0, id = 0;
+  int elem = 0, series = 0;
+  if (t.editing || !SelectedChartElem(&sheet, &id, &elem, &series) || !IsTitleElem(elem) || !LiveChart(s, sheet, id)) return false;
+  t.type_over = ImGui::GetFrameCount();  // the formula bar starts the entry in this frame (DrawTitleFormulaBar)
   return true;
 }
 
