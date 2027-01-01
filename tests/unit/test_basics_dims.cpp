@@ -1025,6 +1025,77 @@ TEST_CASE("A sort of the whole sheet writes the rows that hold something, not th
   CHECK_FALSE(whole->d.wb().styles->Get(whole->d.S(sh)->GetStyle(1, 0)).bold);
 }
 
+TEST_CASE("A sort by the rows that hold something puts every row where the order of its key says") {
+  // random lists with rows that hold nothing, rows without a key, formats, notes and hyperlinks, sorted whole: numbers,
+  // then texts, then the rows without a key in the order they had, each row with its cells. Every other list has one
+  // cell far to the right: it is a million cells then, and only its rows that hold something are copied
+  std::mt19937 rng(20270101);
+  constexpr uint32_t kRows = 220, kCols = 5, kFar = 6000;
+  struct Line {
+    int kind = 0;  // 0 nothing, 1 cells without a key, 2 a number, 3 a text
+    int num = 0;
+    std::string text, cells[kCols];
+    bool bold = false, link = false, note = false, has_far = false;  // (`far` is a word of windows.h)
+  };
+  for (int round = 0; round < 24; ++round) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    std::vector<Line> lines(kRows);
+    bool far_left = round % 2 == 1;
+    for (uint32_t r = 0; r < kRows; ++r) {
+      Line& x = lines[r];
+      const uint32_t pick = rng() % 10;
+      x.kind = pick < 3 ? 0 : pick < 4 ? 1 : pick < 7 ? 2 : 3;
+      if (x.kind == 0) continue;
+      if (x.kind == 2) x.num = static_cast<int>(rng() % 12), t.d.SetInput(sh, r, 0, std::to_string(x.num));
+      if (x.kind == 3) x.text = std::string(1, static_cast<char>('a' + rng() % 6)) + static_cast<char>('a' + rng() % 3), t.d.SetInput(sh, r, 0, x.text);
+      for (uint32_t c = 1; c < kCols; ++c) {
+        if (c > 2 && rng() % 3 == 0) continue;  // (the first two always: a note and a link sit on them)
+        x.cells[c] = "r" + std::to_string(r) + "c" + std::to_string(c);
+        t.d.SetInput(sh, r, c, x.cells[c]);
+      }
+      if (rng() % 4 == 0) x.bold = true, t.d.ModifyStyle(sh, Rect::Cell(r, 1), [](yc::model::Style& st) { st.bold = true; });
+      if (rng() % 5 == 0) x.link = true, t.d.SetHyperlink(sh, r, 2, yc::model::Hyperlink{"https://example.com/" + std::to_string(r), "", ""});
+      if (rng() % 5 == 0) x.note = true, t.d.SetNote(sh, r, 1, "me", "n" + std::to_string(r));
+      if (far_left) x.has_far = true, far_left = false, t.d.SetInput(sh, r, kFar, "far");
+    }
+    t.d.Recalc();
+    t.d.Begin("Sort");
+    t.d.Sort(sh, Rect{0, 0, kRows - 1, yc::core::kMaxCols - 1}, {yc::engine::SortKey{0, false}}, false);
+    t.d.Commit();
+    t.d.Recalc();
+    std::vector<uint32_t> order(kRows);
+    for (uint32_t i = 0; i < kRows; ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+      const Line& x = lines[a];
+      const Line& y = lines[b];
+      const int rx = x.kind == 2 ? 0 : x.kind == 3 ? 1 : 2, ry = y.kind == 2 ? 0 : y.kind == 3 ? 1 : 2;
+      if (rx != ry) return rx < ry;
+      if (rx == 0) return x.num < y.num;
+      return rx == 1 && x.text < y.text;
+    });
+    int wrong = 0;
+    const auto* s = t.d.S(sh);
+    for (uint32_t i = 0; i < kRows; ++i) {
+      const Line& x = lines[order[i]];
+      const yc::core::Value& key = t.d.GetValue(sh, i, 0);
+      if (x.kind == 2 ? !(key.IsNumber() && key.number() == x.num) : x.kind == 3 ? !(key.IsString() && key.str() == x.text) : !key.IsEmpty()) ++wrong;
+      for (uint32_t c = 1; c < kCols; ++c) {
+        const yc::core::Value& v = t.d.GetValue(sh, i, c);
+        if (x.cells[c].empty() ? !v.IsEmpty() : !(v.IsString() && v.str() == x.cells[c])) ++wrong;
+      }
+      if (t.d.wb().styles->Get(s->GetStyle(i, 1)).bold != x.bold) ++wrong;
+      const auto link = s->links->find((uint64_t{i} << 16) | 2);
+      if ((link != s->links->end()) != x.link || (x.link && link->second.address != "https://example.com/" + std::to_string(order[i]))) ++wrong;
+      const auto note = s->notes->find((uint64_t{i} << 16) | 1);
+      if ((note != s->notes->end()) != x.note || (x.note && note->second.text != "n" + std::to_string(order[i]))) ++wrong;
+      if (t.d.GetValue(sh, i, kFar).IsEmpty() == x.has_far) ++wrong;
+    }
+    INFO("round " << round);
+    CHECK(wrong == 0);
+  }
+}
+
 TEST_CASE("Remove Duplicates over whole columns compares and moves the rows that hold something") {
   // scale_sweep --wide: a key was made for every row and every row copied: a list of 60 columns with one cell left in
   // the sheet's last row took 5 s. The rows must land where the comparison of every row puts them
