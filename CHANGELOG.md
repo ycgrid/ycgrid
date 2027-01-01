@@ -20,6 +20,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - Keys typed after F2 wait for it. While the engine worked on a long command (a sort of a long list, a paste, an
   undo), F2 waited for the cell's contents and the keys typed next didn't: they replaced the contents F2 was to edit,
   and F2 then opened an entry that stayed open. On a 300,000-row list, sort, F2, 9, Enter left 9 where 19 was meant.
+- What is typed after the key that opens a dialog goes into the dialog. A dialog is drawn a frame or two after its key
+  and its first box has the keyboard a frame later; what was typed meanwhile went into the active cell or nowhere. F5,
+  C7, Enter, 42, Enter typed ahead of a busy window (or sent by a macro tool) left C742 in the cell the keys were
+  pressed on, and the first letters typed after Ctrl+F on a sheet that draws slowly were lost.
 - A press where the pointer has just arrived is taken, and a drag ends where the button is let go. The cells took a
   press only where the frame before had seen the pointer, so a click that came with its move (a window that was busy
   a moment, a tap over a remote desktop, a macro tool's click) selected nothing, and what was typed next went into

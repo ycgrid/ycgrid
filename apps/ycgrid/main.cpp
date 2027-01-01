@@ -3269,8 +3269,9 @@ void FillBigData(engine::Document& d) {
 // What Windows has waiting for the window is read into frames, and a frame must not take two things of which the second
 // acts on what the first leaves. A person's hand never sends them that close; a window that was busy finds them waiting
 // together, and a scanner, a macro keyboard, a text expander or a remote desktop sends them so. Dear ImGui gives a
-// keyboard's keys a frame each; two cases are left to the window, and in both what is pressed waits for its frame here
-// (FrameTakes), with all that Windows holds after it:
+// keyboard's keys a frame each; what that leaves is done here. In two cases what is pressed waits for its frame
+// (FrameTakes), with all that Windows holds after it; in the others the keyboard's messages stay in Windows' queue
+// (KeysWaitForCommand, KeysWaitForFrame) while the mouse and the window's own messages go on:
 //  - typed text that comes without keys (an IME's result, the emoji panel, a text expander), then Enter, Tab, an arrow
 //    or a click: the grid moved first and the text went into the next cell;
 //  - the pointer moved and a button pressed or let go: the cells take a press only where the frame before saw the
@@ -3316,6 +3317,25 @@ bool FrameTakes(const MSG& m) {
   return !((ActsOnTypedText(m) && TypedTextWaits()) || ((IsPress(m) || IsRelease(m)) && PointerMoveWaits()));
 }
 
+// A command's dialog or window takes what is typed after the key that opened it. The dialog is drawn a frame or two
+// after its key and its first box has the keyboard a frame after that: what was typed meanwhile went into the active
+// cell (F5, C7, Enter, 42, Enter typed ahead of a busy window left C742 in the cell the keys were pressed on), or
+// nowhere (the first letters typed after Ctrl+F). The keyboard waits through the frame after a command a person ran,
+// and, where the keyboard has then gone to another window, until a box there takes text: three frames at most.
+bool KeysWaitForWindow() {
+  static int moved = -100;
+  static ImGuiID keyboard = 0;
+  if (!ImGui::GetCurrentContext()) return false;
+  const ImGuiContext& g = *GImGui;
+  const int frame = ImGui::GetFrameCount();
+  const ImGuiID now = g.NavWindow ? g.NavWindow->RootWindow->ID : 0;
+  if (now != keyboard) {
+    keyboard = now;
+    if (frame - g_app.person_command_frame <= 2) moved = frame;
+  }
+  return frame == g_app.person_command_frame || (frame - moved < 3 && !g.IO.WantTextInput);
+}
+
 // A command that waits for the engine goes before what is typed after it. F2 pressed while a sort ran waited for the
 // cell's contents (DeferWhileEngineBusy), and the 9 and Enter typed next didn't: they replaced the contents F2 was to
 // edit, and F2 then opened an entry nobody closed. An Undo or Redo that is still running selects the cells it changed
@@ -3324,7 +3344,8 @@ bool FrameTakes(const MSG& m) {
 // go on. Twenty seconds at most: an engine that never comes back doesn't take the keyboard with it.
 bool KeysWaitForCommand() {
   static double since = 0.0;
-  if (g_app.deferred.empty() && g_app.undo_move == nullptr) {
+  const bool window = KeysWaitForWindow();  // (asked every time: it follows where the keyboard is)
+  if (g_app.deferred.empty() && g_app.undo_move == nullptr && !window) {
     since = 0.0;
     return false;
   }
@@ -3332,20 +3353,47 @@ bool KeysWaitForCommand() {
   return NowMs() - since < 20000.0;
 }
 
+// A key that may run a command: a function key, the Menu key, a key with Ctrl or with Alt (with both it is AltGr's,
+// which types). The keys after it are read once a frame has had it, for its command may open what they are meant for.
+bool MayRunCommand(const MSG& m) {
+  if (m.message != WM_KEYDOWN && m.message != WM_SYSKEYDOWN) return false;
+  if ((m.wParam >= VK_F1 && m.wParam <= VK_F24) || m.wParam == VK_APPS) return true;
+  if (m.wParam == VK_CONTROL || m.wParam == VK_MENU || m.wParam == VK_SHIFT) return false;
+  return (::GetKeyState(VK_CONTROL) < 0) != (::GetKeyState(VK_MENU) < 0);
+}
+
+bool g_command_key = false;  // such a key was given to Dear ImGui and no frame has read it yet
+
+// a command's key or a click that no frame has read yet: what is typed after it waits for that frame
+bool KeysWaitForFrame() {
+  if (!ImGui::GetCurrentContext()) return false;
+  bool key = false, click = false;
+  for (const ImGuiInputEvent& e : GImGui->InputEventsQueue) {
+    key = key || e.Type == ImGuiInputEventType_Key;
+    click = click || e.Type == ImGuiInputEventType_MouseButton;
+  }
+  g_command_key = g_command_key && key;
+  return g_command_key || click;
+}
+
 // the next message for this frame; with the keyboard waiting, every message but its own (0x100 to 0x10F, the IME's too)
 bool NextMessage(MSG* m, bool keys_wait) {
   if (!keys_wait) return ::PeekMessageW(m, nullptr, 0, 0, PM_REMOVE) != 0;
   MSG key;
-  if (::PeekMessageW(&key, nullptr, WM_KEYFIRST, WM_IME_KEYLAST, PM_NOREMOVE)) {
-    // the first of them that lets a key go belongs to a key pressed before the wait (F2 itself): it goes through, or
-    // that key would count as held, and repeat, for as long as the engine works. So does Ctrl+Break, which ends a macro
-    const bool up = key.message == WM_KEYUP || key.message == WM_SYSKEYUP;
-    if (up || (key.message == WM_KEYDOWN && key.wParam == VK_CANCEL)) return ::PeekMessageW(m, nullptr, WM_KEYFIRST, WM_IME_KEYLAST, PM_REMOVE) != 0;
-    // (and the key that interrupts a calculation interrupts it, as it does when nothing waits)
-    const bool stops = g_app.calc_interrupt_key == 2 || (g_app.calc_interrupt_key == 1 && key.wParam == VK_ESCAPE);
-    if (stops && key.message == WM_KEYDOWN && g_app.engine && g_app.engine->BusySeconds() > 0.3) g_app.engine->InterruptCalc();
+  if (!::PeekMessageW(&key, nullptr, WM_KEYFIRST, WM_IME_KEYLAST, PM_NOREMOVE)) {
+    return ::PeekMessageW(m, nullptr, 0, WM_KEYFIRST - 1, PM_REMOVE) || ::PeekMessageW(m, nullptr, WM_IME_KEYLAST + 1, 0xFFFFFFFF, PM_REMOVE);
   }
-  return ::PeekMessageW(m, nullptr, 0, WM_KEYFIRST - 1, PM_REMOVE) || ::PeekMessageW(m, nullptr, WM_IME_KEYLAST + 1, 0xFFFFFFFF, PM_REMOVE);
+  // the first of them that lets a key go belongs to a key pressed before the wait (F2 itself): it goes through, or
+  // that key would count as held, and repeat, for as long as the engine works. So does Ctrl+Break, which ends a macro
+  const bool up = key.message == WM_KEYUP || key.message == WM_SYSKEYUP;
+  if (up || (key.message == WM_KEYDOWN && key.wParam == VK_CANCEL)) return ::PeekMessageW(m, nullptr, WM_KEYFIRST, WM_IME_KEYLAST, PM_REMOVE) != 0;
+  // (and the key that interrupts a calculation interrupts it, as it does when nothing waits)
+  const bool stops = g_app.calc_interrupt_key == 2 || (g_app.calc_interrupt_key == 1 && key.wParam == VK_ESCAPE);
+  if (stops && key.message == WM_KEYDOWN && g_app.engine && g_app.engine->BusySeconds() > 0.3) g_app.engine->InterruptCalc();
+  // A key waits: the mouse's buttons wait behind it, in the order they came (a click made after what was typed would be
+  // read before it). The pointer's moves, the wheel and the window's own messages go on.
+  return ::PeekMessageW(m, nullptr, 0, WM_KEYFIRST - 1, PM_REMOVE) || ::PeekMessageW(m, nullptr, WM_IME_KEYLAST + 1, WM_MOUSEMOVE, PM_REMOVE) ||
+         ::PeekMessageW(m, nullptr, WM_MOUSEWHEEL, WM_MOUSEWHEEL, PM_REMOVE) || ::PeekMessageW(m, nullptr, WM_MOUSEHWHEEL, 0xFFFFFFFF, PM_REMOVE);
 }
 
 }  // namespace
@@ -3729,7 +3777,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
       got = true;
     }
     const bool keys_wait = KeysWaitForCommand();
-    while (!holds && NextMessage(&msg, keys_wait)) {
+    while (!holds && NextMessage(&msg, keys_wait || KeysWaitForFrame())) {
       if (msg.message == WM_QUIT) quit = true;
       if (!FrameTakes(msg)) {
         held = msg;
@@ -3738,11 +3786,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         held_frame = ImGui::GetFrameCount();
         break;
       }
+      g_command_key = g_command_key || MayRunCommand(msg);
       ::TranslateMessage(&msg);
       ::DispatchMessageW(&msg);
       got = true;
     }
-    if (holds || keys_wait) got = true;  // frames go on until it is taken
+    if (holds || keys_wait || KeysWaitForFrame()) got = true;  // frames go on until it is taken
     if (quit) break;
     if (got) frames_left = std::max(frames_left, 3);
     if (::IsIconic(hwnd)) {

@@ -10,7 +10,8 @@ keys typed while a sort runs arrive before it ends. Here the window's own messag
 what they leave is compared with what the same keys leave when each waits for the one before.
 
   window   lists typed with Tab, Enter and the arrows (digits and letters as a keyboard sends them, Chinese as an IME
-           commits it, without keys), all waiting when a window that was busy for half a second comes back
+           commits it, without keys), all waiting when a window that was busy for half a second comes back; and a key
+           that opens a dialog with what is typed into it (F5, a cell, Enter, a value)
   engine   a command that takes the engine a while on a long list (a sort, a fill, a paste, an undo), then keys at once:
            F2 and what is typed into it, values, Delete
   pointer  a press where the pointer has just arrived, a drag let go at once, a click then keys, all waiting for a
@@ -49,7 +50,7 @@ u32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
 u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
 WM_KEYDOWN, WM_KEYUP, WM_CHAR, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP = 0x100, 0x101, 0x102, 0x200, 0x201, 0x202
 KEYS = {"Enter": 0x0D, "Tab": 0x09, "Escape": 0x1B, "Backspace": 0x08, "Delete": 0x2E, "Down": 0x28, "Up": 0x26, "Left": 0x25,
-        "Right": 0x27, "F2": 0x71, "Home": 0x24}
+        "Right": 0x27, "F2": 0x71, "F5": 0x74, "Home": 0x24}
 EXTENDED = {0x2E, 0x28, 0x26, 0x25, 0x27, 0x24}
 bad: list = []
 
@@ -192,8 +193,9 @@ def typed_list(rng: random.Random) -> list:
 def part_window(lo, hi):
     win = Window()
     try:
-        for seed in range(lo, hi + 1):
-            keys = typed_list(random.Random(seed))
+        fixed = {"Go To": ["F5", "C", "7", "Enter", "4", "2", "Enter", "8", "Tab", "9", "Enter"]}
+        for seed in list(fixed) + list(range(lo, hi + 1)):
+            keys = fixed[seed] if seed in fixed else typed_list(random.Random(seed))
             res = []
             for ahead in (True, False):
                 win.inp("k:Escape|w:2")

@@ -2065,6 +2065,22 @@ class WindowMessagesTest(unittest.TestCase):
         self.ahead(lambda: (click("D4"), self.u32.PostMessageW(self.hwnd, 0x102, ord("x"), 1), self.key(0x0D)))
         self.assertEqual((self.ws.Range("D4").Value, self.ws.Range("A1").Value), ("x", None))
 
+    def test_what_is_typed_after_the_key_that_opens_a_dialog_goes_into_the_dialog(self):
+        from yc import ui
+
+        def keys():      # F5 (Go To), C7, Enter, then 42 and Enter for the cell it goes to
+            self.key(0x74)
+            for ch in "C7":
+                self.u32.PostMessageW(self.hwnd, 0x102, ord(ch), 1)
+            self.key(0x0D)
+            for ch in "42":
+                self.u32.PostMessageW(self.hwnd, 0x102, ord(ch), 1)
+            self.key(0x0D)
+
+        self.inp("g:A1|w:3")
+        self.ahead(keys)
+        self.assertEqual((self.ws.Range("C7").Value, self.ws.Range("A1").Value, ui.state()["dialog"]), (42.0, None, 0))
+
     def test_a_drag_ends_where_the_button_was_let_go(self):
         from yc import excel
 

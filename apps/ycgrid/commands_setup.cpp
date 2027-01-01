@@ -703,6 +703,7 @@ void RegisterCommands(AppState& s) {
       // a sheet inserted (Shift+F11) and a sheet hidden repeat too (Excel 16, measured by keys 2026-12-12, finder f30-9)
       "InsertSheet", "HideSheet"};
   R.on_run = [&s](const std::string& id) {
+    if (!s.in_request) s.person_command_frame = ImGui::GetFrameCount();  // (what is typed next waits for its window: main.cpp)
     if (id == "Repeat" || id == "Undo" || id == "Redo") return;
     // an object inserted opens its contextual tab once it is there (the engine answers a few frames later)
     if (id.rfind("Insert", 0) == 0 || id.rfind("FormatAsTable", 0) == 0 || id.rfind("PivotTable", 0) == 0)
