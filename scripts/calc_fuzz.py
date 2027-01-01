@@ -259,20 +259,6 @@ class Fuzz:
                                          + (f" ({f})" if isinstance(f, str) and f.startswith("=") else ""))
         return lines
 
-    @staticmethod
-    def cycle_cells():
-        """The cells of each sheet's circular reference, a spill's whole range: names as diff() writes them."""
-        from yc import excel as X
-        out = set()
-        for w in X.Worksheets:
-            c = w.CircularReference
-            if c is None:
-                continue
-            area = c.SpillingToRange if c.HasSpill else c
-            for cell in area.Cells:
-                out.add(f"{w.Name}!{cell.Address(False, False)}")
-        return out
-
     def problem(self, title, lines, last=14):
         self.problems += 1
         print(f"!!! {title}")
@@ -1007,10 +993,12 @@ class Fuzz:
             if self.p.poll() is not None:
                 self.problem("CRASH", [])
                 return
-            if manual and any(w.CircularReference is not None for w in X.Worksheets):
-                # with manual calculation a formula that reads itself is met when it is next calculated, not when it is
-                # entered (Excel says so at once): it came with an earlier step and is still there. Its cells are cleared,
-                # and the steps so far aren't gone back over
+            if any(w.CircularReference is not None for w in X.Worksheets):
+                # a formula that reads itself is still there. With manual calculation it is met when it is next calculated,
+                # not when it is entered (Excel says so at once): it came with an earlier step. With automatic calculation
+                # its entry was taken back above and the cycle stays: a formula that spills over the cells it reads keeps
+                # what it spilled (=UNIQUE(A3:A10) in A2 once A4 held a value; Excel keeps a cycle's values too), and every
+                # step after it was taken back as circular. Its cells are cleared, and the steps so far aren't gone back over
                 self.no_cycles()
                 first, steps = self.snap(), []
                 continue
@@ -1026,17 +1014,8 @@ class Fuzz:
             if made:   # clearing empty cells is a step too
                 steps = (steps + [(what, before, after, max(1, u1["made"] - made0) if made0 is not None else 1)])[-30:]
             elif self.diff(before, after, "same"):
-                lines = self.diff(before, after, "changed")
-                if "(circular: undone)" in what:
-                    # what a circular reference calculated stays when the entry that made it is taken back: Excel 16
-                    # keeps a cycle's values (measured 2026-12-16: an XLOOKUP spilling over its own lookup column once
-                    # a count it reads reached the value keeps its spill when the count goes back, and at a full
-                    # calculation; seed 6580)
-                    kept = self.cycle_cells()
-                    lines = [ln for ln in lines if ln.split(" ")[1] not in kept]
-                if lines:
-                    self.problem("UNDO: the cells changed without a step on the undo list",
-                                 lines + [f"undo depth {depth0} -> {ui.state()['undo']['depth']}"])
+                self.problem("UNDO: the cells changed without a step on the undo list",
+                             self.diff(before, after, "changed") + [f"undo depth {depth0} -> {ui.state()['undo']['depth']}"])
             if self.problems > 3:
                 return
         # save / reopen
