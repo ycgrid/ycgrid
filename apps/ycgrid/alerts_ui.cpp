@@ -75,7 +75,7 @@ void DrawAlertRules(AppState& s) {
   ImGui::SetNextWindowSize(ImVec2(S(860), S(420)), ImGuiCond_FirstUseEver);
   PlaceNewWindow(WindowPlace::Center);
   bool open = u.open;
-  if (ImGui::Begin(TR("Alert Rules###yc_alert_rules"), &open)) {
+  if (BeginSidePane(TR("Alert Rules###yc_alert_rules"), &open)) {
     // ---- a new rule for the selected cells ----
     const auto& view = s.FocusView();
     const core::Rect sel = view.sel.Active();

@@ -1630,7 +1630,7 @@ void DrawPerfWindow() {
   if (!g_app.show_perf) return;
   ImGui::SetNextWindowSize(ImVec2(ui::S(320), ui::S(220)), ImGuiCond_FirstUseEver);
   app::PlaceNewWindow(app::WindowPlace::Right);
-  if (ImGui::Begin(TR("Performance###yc_perf"), &g_app.show_perf)) {
+  if (app::BeginSidePane(TR("Performance###yc_perf"), &g_app.show_perf)) {
     const auto& st = g_app.snap->stats;
     ImGui::Text(TR("Snapshot version: %llu"), static_cast<unsigned long long>(g_app.snap->version));
     ImGui::Text(TR("Visible cells (this frame): %lld"), static_cast<long long>(g_app.visible_cells));
@@ -2803,12 +2803,17 @@ void RenderFrame() {
   if (!g_script.empty()) FeedScript(show);
   if (g_script_mouse_set) ImGui::GetIO().AddMouseViewportEvent(ScriptViewportAt(g_script_mouse));
   // in a dialog, Tab goes through every control and Space ticks a check box, as in Excel (Enter stays the default
-  // button); in a drop-down of the ribbon the arrows move and Enter picks (Alt, H, N, Down, Enter); elsewhere the keys
-  // belong to the grid
+  // button); in a drop-down of the ribbon the arrows move and Enter picks (Alt, H, N, Down, Enter); so they do in a
+  // side pane F6 went to; elsewhere the keys belong to the grid
   const bool ribbon_menu = ImGui::GetFrameCount() - ui::ribbon::St().menu_frame <= 1;
   const bool plain_drop_down = app::DropDownOverPlainDialog();  // (Find and Replace's Within, Search and Look in took none of them)
-  if (g_app.dialog != app::Dialog::None || app::ContextMenuOpen() || ribbon_menu || plain_drop_down) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+  const bool pane_keys = app::SidePanesNewFrame(g_app);
+  if (g_app.dialog != app::Dialog::None || app::ContextMenuOpen() || ribbon_menu || plain_drop_down || pane_keys) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
   else ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+  // Escape in a side pane that has the keyboard gives it back to the sheet, once the sheet has drawn (the key is the
+  // pane's, not also the sheet's). One that puts away a list or the text typed into a box of the pane does only that
+  bool pane_escape = app::SidePaneHasKeyboard() && GImGui->ActiveId == 0 && g_app.dialog == app::Dialog::None &&
+                     !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
   // a dialog or menu open as the frame starts: an Escape now closes it and nothing else (Excel: the first Escape puts
   // the context menu or dialog away, the copied cells stay outlined). Read before NewFrame, where ImGui's keyboard
   // navigation already closes a menu
@@ -2826,6 +2831,7 @@ void RenderFrame() {
     over_dialog = (top_modal >= 0 && top_modal + 1 < g.OpenPopupStack.Size) || plain_drop_down;
   }
   ImGui::NewFrame();
+  pane_escape = pane_escape && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
   if (popup_before && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) g_esc_closed_popup = true;
   if (over_dialog && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     ImGui::SetKeyOwner(ImGuiKey_Escape, ImHashStr("yc.esc.dropdown"), ImGuiInputFlags_LockThisFrame);
@@ -2879,6 +2885,7 @@ void RenderFrame() {
   app::DrawScreenshot(g_app);
   ImGui::PopFont();
   app::DrawDataViews(g_app);
+  if (pane_escape && app::SidePaneHasKeyboard()) app::KeyboardToSheet(g_app);
   if (!g_app.interactive && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
     // Application.Interactive = False: an invisible window over everything takes the mouse (dialogs still work)
     const ImGuiViewport* vp = ImGui::GetMainViewport();

@@ -300,7 +300,7 @@ void DrawErrorWindow(AppState& s) {
   using ui::S;
   ImGui::SetNextWindowSize(ImVec2(S(780), S(440)), ImGuiCond_FirstUseEver);
   PlaceNewWindow(WindowPlace::Center);
-  if (ImGui::Begin(TR("Error Log###yc_errors"), &g_show)) {
+  if (BeginSidePane(TR("Error Log###yc_errors"), &g_show)) {
     ImGui::Checkbox(TR("Errors only"), &g_errors_only);
     ImGui::SameLine();
     {

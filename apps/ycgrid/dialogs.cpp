@@ -3577,6 +3577,143 @@ void PlaceNewWindow(WindowPlace where) {
   ImGui::SetNextWindowPos(pos, ImGuiCond_FirstUseEver, pivot);
 }
 
+// ---- Side panes: opening one leaves the keyboard where it was ----
+namespace {
+struct SidePane {
+  ImGuiID id = 0;
+  int shown = -100;  // the frame its contents last showed in
+};
+std::vector<SidePane>& SidePanes() {
+  static std::vector<SidePane> v;
+  return v;
+}
+ImGuiID g_sheet_window = 0;  // the window of the sheet worked on, as the frame started
+ImGuiID g_pane_wanted = 0;   // the side pane F6 goes to: it takes the keyboard as it is drawn next
+int g_pane_wanted_frame = 0;
+ImGuiID g_pane_keys = 0;     // the side pane F6 gave the keyboard to: its controls take the keys
+
+SidePane& SidePaneById(ImGuiID id) {
+  for (SidePane& p : SidePanes()) {
+    if (p.id == id) return p;
+  }
+  SidePanes().push_back(SidePane{id});
+  return SidePanes().back();
+}
+
+// the side pane a window is part of: the pane, a child of it, or a list or menu one of them dropped down
+const SidePane* SidePaneOf(const ImGuiWindow* w) {
+  if (!w) return nullptr;
+  const ImGuiWindow* opener = w->RootWindowPopupTree ? w->RootWindowPopupTree : w;
+  const ImGuiWindow* root = opener->RootWindow ? opener->RootWindow : opener;
+  for (const SidePane& p : SidePanes()) {
+    if (p.id == root->ID) return &p;
+  }
+  return nullptr;
+}
+
+const SidePane* SidePaneWithKeyboard() {
+  const ImGuiContext& g = *GImGui;
+  const SidePane* p = SidePaneOf(g.NavWindow);
+  return p && g.FrameCount - p->shown <= 1 ? p : nullptr;
+}
+
+ImGuiWindow* SheetWindow(AppState& s) {
+  const std::string name = s.focus_win ? "###yc_xwin" + std::to_string(s.focus_win)
+                           : s.Win(s.focus_sheet).floating ? s.SheetWindowName(s.focus_sheet) : std::string(kGridHostWindow);
+  return ImGui::FindWindowByName(name.c_str());
+}
+
+// Docked as a tab beside the sheet worked on, or beside the window that has the keyboard (in a container), a pane
+// shows in that window's place, and only with the keyboard: ImGui shows the tab of the window that has it
+bool TakesPlaceOfKeyboard(const ImGuiWindow* w) {
+  const ImGuiContext& g = *GImGui;
+  if (!w->DockNode) return false;
+  for (const ImGuiWindow* other : w->DockNode->Windows) {
+    if (other != w && (other->ID == g_sheet_window || (g.NavWindow && g.NavWindow->RootWindow == other))) return true;
+  }
+  return false;
+}
+}  // namespace
+
+void KeyboardToSheet(AppState& s) { ImGui::FocusWindow(SheetWindow(s)); }
+
+bool SidePaneHasKeyboard() { return SidePaneWithKeyboard() != nullptr; }
+
+bool SidePanesNewFrame(AppState& s) {
+  const ImGuiContext& g = *GImGui;
+  const ImGuiWindow* sheet = SheetWindow(s);
+  g_sheet_window = sheet ? sheet->ID : 0;
+  const SidePane* p = SidePaneWithKeyboard();
+  const bool there = p && p->id == g_pane_keys;
+  // a click, or the keyboard gone to another window, ends it: the mouse works the pane, as before F6 came to it. A
+  // dialog one of its buttons opened gives the keyboard back as it closes, and the keys go on
+  const bool dialog = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+  if (g.IO.MouseClicked[0] || g.IO.MouseClicked[1] || g.IO.MouseClicked[2] || (!there && !dialog)) g_pane_keys = 0;
+  return there && g_pane_keys != 0;
+}
+
+bool BeginSidePane(const char* name, bool* open, int flags) {
+  ImGuiContext& g = *GImGui;
+  const ImGuiWindow* last = ImGui::FindWindowByName(name);
+  const bool opening = !last || last->LastFrameActive < g.FrameCount - 1;
+  const bool shown = ImGui::Begin(name, open, flags | ImGuiWindowFlags_NoFocusOnAppearing);
+  ImGuiWindow* w = ImGui::GetCurrentWindow();
+  if (shown) SidePaneById(w->ID).shown = g.FrameCount;
+  if (opening && g.OpenPopupStack.Size == 0 && TakesPlaceOfKeyboard(w)) {
+    ImGui::FocusWindow(w);
+  } else if (opening) {
+    // in front of the windows opened since it last showed, as the focus would have brought it: under a menu or a
+    // dialog that is open (the PivotTable Fields pane comes with the right-click that enters a report)
+    ImGuiWindow* group = w->RootWindowDockTree;
+    if (!((w->Flags | group->Flags) & ImGuiWindowFlags_NoBringToFrontOnFocus)) {
+      ImGuiWindow* over = g.OpenPopupStack.Size > 0 ? g.OpenPopupStack[0].Window : nullptr;
+      if (g.OpenPopupStack.Size == 0) ImGui::BringWindowToDisplayFront(group);
+      else if (over && over->RootWindowDockTree != group) ImGui::BringWindowToDisplayBehind(group, over->RootWindowDockTree);
+    }
+  }
+  if (g_pane_wanted == w->ID) {
+    if (shown) {
+      ImGui::FocusWindow(w);
+      if (g.NavId == 0) ImGui::NavInitWindow(w, false);  // its first control, or the one the keys were on last
+      ImGui::SetNavCursorVisible(true);
+      g_pane_keys = w->ID;
+    }
+    g_pane_wanted = 0;
+  } else if (g_pane_wanted && g.FrameCount - g_pane_wanted_frame > 2) {
+    g_pane_wanted = 0;  // (the pane F6 went to closed before it was drawn)
+  }
+  return shown;
+}
+
+PaneStep NextSidePane(AppState& s, bool back) {
+  ImGuiContext& g = *GImGui;
+  // the panes on the screen, left to right and top to bottom
+  std::vector<const ImGuiWindow*> panes;
+  for (const SidePane& p : SidePanes()) {
+    if (g.FrameCount - p.shown > 1) continue;
+    if (const ImGuiWindow* w = ImGui::FindWindowByID(p.id)) panes.push_back(w);
+  }
+  if (panes.empty()) return PaneStep::None;
+  std::stable_sort(panes.begin(), panes.end(), [](const ImGuiWindow* a, const ImGuiWindow* b) {
+    return a->Pos.x != b->Pos.x ? a->Pos.x < b->Pos.x : a->Pos.y < b->Pos.y;
+  });
+  const int n = static_cast<int>(panes.size());
+  int next = back ? n - 1 : 0;
+  if (const SidePane* at = SidePaneWithKeyboard()) {
+    for (int i = 0; i < n; ++i) {
+      if (panes[static_cast<size_t>(i)]->ID == at->id) next = i + (back ? -1 : 1);
+    }
+  }
+  if (next < 0 || next >= n) {
+    g_pane_wanted = g_pane_keys = 0;
+    KeyboardToSheet(s);
+    return PaneStep::Sheet;
+  }
+  g_pane_wanted = panes[static_cast<size_t>(next)]->ID;
+  g_pane_wanted_frame = g.FrameCount;
+  return PaneStep::Pane;
+}
+
 static ImGuiID g_plain_dialog = 0;  // the dialog that isn't modal the keyboard was last in
 void NoteDialogKeyboard() {
   if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) return;

@@ -80,7 +80,9 @@ proc.terminate()
   `imgui_asserts` (ImGui checks that failed; a debug build stops on the first), `imgui_assert_last` / `imgui_assert_stack` (the last one's check and place, and its stack as offsets into ycgrid.exe: `scripts\dump_stack.py --offsets "<offsets>"` names the functions), `table_headings` (the table whose column names the column headings show, its header row scrolled out of view; "" for the letters), `titlebar_clickable` (the title bar areas Windows lets a real mouse click, in window pixels as `ui.items`: a button outside them only drags the window), `alarms` (list of text), `dirty`, `undo` / `redo` (`depth`: steps on the list, `label`: the next one; `undo.made`: steps ever made, which grows when the list is at its limit of 100 and the depth stays), `sheets` (list of `id`, `name`, `visible`, `used` (A1 range or ""), `tables`,
   `charts`), `active_sheet`, `active_cell`, `selection`, `active_value`, `active_text`, `edit` (only while a cell is being typed in: `cell`, `text`, `caret`,
   `formula_bar`, `mode` "enter" / "edit"), `text_box` (the text box that has the keyboard, a dialog's, the Name Box or the cell being typed:
-  `window`, `text` (empty for a password), `caret` and `selection` [from, to] in characters; `None` when none has it), `bound_tables` (list of
+  `window`, `text` (empty for a password), `caret` and `selection` [from, to] in characters; `None` when none has it), `keyboard` (`window`: the
+  window that has the keyboard, `""` for none; `sheet`: whether the cells take what is typed. A pane that opens leaves it on the sheet; one
+  that was clicked, or that F6 went to, keeps it until Escape), `bound_tables` (list of
   `name`, `rows`, `record`, `stale_after`), `figures` (list of `id`, `key`, `title`, `owner`, `alive`, `docked`, `follow_paused`;
   `dock_root`, `menu` (its context menu's items) and `sync_cursor` when set; `plots`:
   list of `title`, `synced_x`, `handles` (`id`, `kind`, `label`, `x`, `y`, a band's `y1`, `closable`), `items` (list of `kind`, `label`, `points`) and `view` (`[x0, x1, y0, y1]` drawn last
@@ -939,7 +941,8 @@ the Clipboard as a picture), `Range.CheckSpelling()` (the Spelling dialog over t
 `Workbook.FollowHyperlink(Address, SubAddress)`, `PivotTable.ChangePivotCache(cache)`, `Window.NewWindow()`,
 `Windows.Arrange()`. `yc.ui`: `pane(name, visible=None)` shows, hides or reads a built-in pane (`"immediate"`,
 `"watch"`, `"errors"`, `"clipboard"`, `"comments"`, `"pivot_fields"`, `"latency"`, `"alerts"`, `"heartbeats"`,
-`"change_log"`, `"chart_window"`, `"perf"`, `"formula_bar"`), `panes()` (each with whether it shows),
+`"change_log"`, `"chart_window"`, `"perf"`, `"formula_bar"`; a pane that opens leaves the keyboard on the sheet, the
+Immediate window takes it), `panes()` (each with whether it shows),
 `qat(commands=None)` (the Quick Access Toolbar's command ids, read / set), `commands()` (every command: id, label,
 shortcut, toggle, pressed, enabled, `ribbon`: shown as a button on a built-in ribbon tab, `icon`: that button has an
 icon) and `command(id)` (run one, like `CommandBars.ExecuteMso`; False when the command doesn't exist or is

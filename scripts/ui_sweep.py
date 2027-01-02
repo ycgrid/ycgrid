@@ -4,7 +4,8 @@ r"""UI smoke sweeps against a hidden YCGrid, the way a user would hit them (see 
     <YCGrid>\runtime\python\python.exe -E -s scripts\ui_sweep.py [commands] [dialogs] [examples] [--exe path] [--out dir]
 
 commands  run every UI command once on a sample OHLC sheet: the process must stay alive, the UI must answer, nothing
-          unexpected may reach the Error Log (dialogs are closed with Escape afterwards)
+          unexpected may reach the Error Log (dialogs are closed with Escape afterwards), and the keyboard isn't left
+          in a pane that takes no typing
 dialogs   open every dialog, press Enter (the default button), reopen, press Escape: both must close it (or show its
           result page); a dialog that keeps the keyboard is a failure. Opened again, its box's text is selected, and
           what was ticked and cancelled with Escape isn't ticked
@@ -30,6 +31,13 @@ EXPECTED_MESSAGES = {"FlashFill", "EvaluateFormula", "DataTableDialog", "TextToC
 # dialogs whose choices stay when they are cancelled, on purpose: Solver's model is the sheet's (Excel keeps it too),
 # and the others choose what the dialog shows or how a picture looks, not what a command does to the cells
 KEPT_CHOICES = {"Solver", "InsertHyperlink", "ForecastSheet", "ArrangeAll"}
+# windows that have the keyboard when their command opens them, on purpose: the panes of the selected object (Excel's
+# Selection and Format panes take it too), windows that close on Escape as a dialog does, what a command makes to be
+# worked in next (a comment to write, a container), and ImGui's own demos. Every other pane opens beside the work and
+# leaves the keyboard on the sheet (BeginSidePane); F6 and Shift+F6 are the commands that go to one
+KEYBOARD_WINDOWS = ("yc_selpane", "yc_props", "yc_symbol", "yc_param", "yc_container_", "yc_chart", "yc_view", "yc_recovery",
+                    "yc_comment_thread", "Dear ImGui", "ImPlot")
+KEYBOARD_COMMANDS = {"NextPane", "PrevPane"}
 
 
 def sample(excel):
@@ -107,6 +115,12 @@ def sweep_commands(exe, failures):
             if asserts > seen_asserts:
                 failures.append(f"command {cid}: {asserts - seen_asserts} ImGui check(s) failed (a debug build stops here)")
                 seen_asserts = asserts
+            # a pane the command opened has the keyboard and nothing in it takes what is typed: the arrows and the keys
+            # typed next go nowhere until a cell is clicked (the Watch Window and the Error Log did)
+            kb = st.get("keyboard") or {}
+            if not kb.get("sheet", True) and not (st.get("dialog") or st.get("text_box") or st["ribbon"].get("popup_open") or st["ribbon"].get("backstage")):
+                if cid not in KEYBOARD_COMMANDS and not any(part in kb.get("window", "") for part in KEYBOARD_WINDOWS):
+                    failures.append(f"command {cid}: the keyboard is left in {kb.get('window')!r}, which takes no typing")
             for e in ui.errors():
                 if cid not in EXPECTED_MESSAGES and "answered automatically" not in e.get("text", "") and e.get("error"):
                     failures.append(f"command {cid}: {e.get('title')}: {e.get('text', '')[:160]}")

@@ -14,9 +14,9 @@ what they leave is compared with what the same keys leave when each waits for th
            that opens a dialog with what is typed into it (F5, a cell, Enter, a value)
   engine   a command that takes the engine a while on a long list (a sort, a fill, a paste, an undo), then keys at once:
            F2 and what is typed into it, values, Delete
-  pointer  a press where the pointer has just arrived, a drag let go at once, a click then keys, all waiting for a
-           busy window (a hidden window is told that the pointer left after each move it reads, so a click is posted
-           whole before the window reads any of it)
+  pointer  a press where the pointer has just arrived, a drag let go at once, a click then keys, a click on a pane's
+           ribbon button then keys, all waiting for a busy window (a hidden window is told that the pointer left after
+           each move it reads, so a click is posted whole before the window reads any of it)
 
 Exit code 1 when a sheet differs.
 """
@@ -288,11 +288,13 @@ def part_engine():
 def part_pointer():
     win = Window()
     try:
-        def one(name, send, busy_ms, want):
+        def one(name, send, busy_ms, want, before=None):
             win.inp("k:Escape|w:2")
             win.ws.Cells.Clear()
             win.inp("g:A1|w:3")
             win.know("B2", "B3", "C3", "C4", "D4", "D5", "E5", "B8")
+            if before:
+                before()
             win.busy(busy_ms, send)
             got = want[0]()
             ok = got == want[1]
@@ -325,6 +327,22 @@ def part_pointer():
             win.key("\u53f0\u7a4d\u96fb")
             win.click("C3")
 
+        def watch_button():
+            """Where the Watch Window's button is, its pane closed (the button shows and hides it)."""
+            if ui.pane("watch"):
+                ui.pane("watch", False)
+            tx, ty = ui.state()["ribbon"]["tabs"]["Formulas"]
+            time.sleep(0.7)  # (not the second click of a double-click on the tab: that collapses the ribbon)
+            win.inp(f"m:{int(tx)},{int(ty)}|w:2|c:{int(tx)},{int(ty)}|w:6")
+            r = next(i for i in ui.ribbon_items() if i["where"] == "ribbon" and i.get("cmd") == "WatchWindow")["rect"]
+            win.points["Watch Window"] = (int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2))
+            win.inp("g:A1|w:3")
+
+        def pane_button_and_type():
+            win.click("Watch Window")
+            win.key("7", text_only=True)
+            win.key("Enter")
+
         active = lambda: excel.ActiveCell.Address.replace("$", "")  # noqa: E731
         cells = lambda rng: (lambda: win.ws.Range(rng).Value)  # noqa: E731
         for ms in (300, 700):
@@ -338,11 +356,15 @@ def part_pointer():
                 (lambda: (win.ws.Range("A1").Value, active(), ui.state().get("edit")), ("\u53f0\u7a4d\u96fb", "C3", None)))
             one(f"a list entered with clicks and keys, {when}", list_by_mouse_and_keys, ms,
                 (cells("E5:F5"), [["\u53f0\u7a4d\u96fb", "\u806f\u767c\u79d1"]]))
+            one(f"a click on a pane's ribbon button, then 7 and Enter, {when}", pane_button_and_type, ms,
+                (lambda: (ui.pane("watch"), win.ws.Range("A1").Value, active()), (True, 7, "A2")), before=watch_button)
     finally:
         win.close()
 
 
 def main():
+    # (a check's log is written in the console's code page: the emoji of a typed list ended the run there)
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parts = [p.strip() for p in a.only.split(",") if p.strip()]
     lo, hi = (int(x) for x in a.seeds.split("-")) if "-" in a.seeds else (int(a.seeds), int(a.seeds))
     t0 = time.time()

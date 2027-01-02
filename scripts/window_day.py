@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 r"""What Windows does to YCGrid's window during a day, in a window station of the script's own.
 
-    <YCGrid>\runtime\python\python.exe -E -s scripts\window_day.py [--only minimized,sizes,device,floating,asked,settings] [--exe path]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\window_day.py [--only minimized,sizes,device,floating,panes,asked,settings] [--exe path]
 
 A hidden YCGrid's window is never shown, minimized or resized: on the person's desk it would be. On a window station of
 the script's own (scripts\own_station.py) the window is on a desktop nobody sees, and the script does to it what a day
@@ -15,6 +15,9 @@ display device away (a driver update or reset). After each, YCGrid answers at on
   floating   a dialog that doesn't fit in the window is a window of its own there, as on a person's desk (a hidden
              YCGrid elsewhere draws all in its one window): its controls are where ui.items says, it is dragged by its
              title, it is there again after the display device went and after the main window was minimized
+  panes      a side pane that is a window of its own (the Watch Window beside a small main window, or on a second
+             screen): opened, its window isn't made Windows' active one and the cells take what is typed; F6 goes to
+             the pane and Escape comes back
   asked      a window that isn't hidden, as a person's: closed with changes it asks "Do you want to save?" (a hidden one
              has nobody to ask and never does). Yes writes the file and ends, an entry still open included; No ends
              without writing; Cancel stays. The question is answered by the message its button sends
@@ -335,6 +338,49 @@ class Run:
         ck("closed, its window goes", self.floats() == 0 and self.dialog() is None, f"{self.floats()}")
         self.well("a dialog as a window of its own")
 
+    # ---- panes ----
+    def active_window(self):
+        """The window of YCGrid's that Windows has as its active one."""
+
+        class Info(ctypes.Structure):
+            _fields_ = [("cbSize", w.DWORD), ("flags", w.DWORD), ("hwndActive", w.HWND), ("hwndFocus", w.HWND), ("hwndCapture", w.HWND),
+                        ("hwndMenuOwner", w.HWND), ("hwndMoveSize", w.HWND), ("hwndCaret", w.HWND), ("rcCaret", w.RECT)]
+
+        info = Info()
+        info.cbSize = ctypes.sizeof(Info)
+        _u.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.c_void_p]
+        _u.GetGUIThreadInfo.argtypes = [w.DWORD, ctypes.c_void_p]
+        _u.GetGUIThreadInfo(_u.GetWindowThreadProcessId(self.h, None), ctypes.byref(info))
+        return info.hwndActive
+
+    def part_panes(self):
+        ck, c, ui = self.check, self.c, self.yc.ui
+        rect = w.RECT()
+        _u.GetWindowRect(self.h, ctypes.byref(rect))
+        _u.SetWindowPos(self.h, None, rect.left, rect.top, 640, 440, 0x0014)  # a small window: the pane doesn't fit in it
+        time.sleep(0.3)
+        self.keys("g:B2|w:4")
+        ck("nothing floats yet", self.floats() == 0, f"{self.floats()}")
+        ui.pane("watch", True)
+        self.keys("w:10")
+        ck("the Watch Window that doesn't fit in the window is a window of its own", self.floats() == 1, f"{self.floats()} windows besides the main one")
+        ck("its window isn't made Windows' active one", self.active_window() not in windows_of(self.p.pid, "ImGui Platform"), f"{self.active_window()}")
+        self.keys("k:RightArrow|w:3|t:7|k:Enter|w:4")
+        ck("what is typed goes into the cell", self.X.ActiveSheet.Range("C2").Value == 7, f"{self.X.ActiveSheet.Range('C2').Value!r}")
+        self.keys("k:F6|w:6")
+        kb = c.request("ui.state", {}).get("keyboard") or {}
+        ck("F6 goes to the pane", "yc_watch" in kb.get("window", "") and not kb.get("sheet"), f"{kb}")
+        self.keys("k:Escape|w:4|t:8|k:Enter|w:4")
+        ck("Escape comes back to the sheet", self.X.ActiveSheet.Range("C3").Value == 8, f"{self.X.ActiveSheet.Range('C3').Value!r}")
+        ui.pane("watch", False)
+        self.keys("w:6")
+        ck("closed, its window goes", self.floats() == 0, f"{self.floats()}")
+        ui.pane("watch", True)
+        self.keys("w:10|t:9|k:Enter|w:4")
+        ck("opened again it is a window of its own, and the cell takes what is typed", self.floats() == 1 and self.X.ActiveSheet.Range("C4").Value == 9,
+           f"{self.floats()} windows, C4 {self.X.ActiveSheet.Range('C4').Value!r}")
+        self.well("a pane as a window of its own")
+
     # ---- asked ----
     def part_asked(self):
         ck = self.check
@@ -454,7 +500,7 @@ class Run:
         self.well("a window that isn't hidden")
 
     def run(self) -> int:
-        parts = [p for p in ("minimized", "sizes", "device", "floating", "asked", "settings") if not self.a.only or p in self.a.only.split(",")]
+        parts = [p for p in ("minimized", "sizes", "device", "floating", "panes", "asked", "settings") if not self.a.only or p in self.a.only.split(",")]
         for p in parts:
             t0 = time.monotonic()
             done, failed = self.count, len(self.bad)

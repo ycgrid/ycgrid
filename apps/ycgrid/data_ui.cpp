@@ -440,7 +440,7 @@ void DrawWatchWindow(AppState& s) {
   ImGui::SetNextWindowSize(ImVec2(S(700), S(220)), ImGuiCond_FirstUseEver);
   const ImGuiViewport* vp = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - S(740), vp->WorkPos.y + vp->WorkSize.y - S(300)), ImGuiCond_FirstUseEver);
-  if (ImGui::Begin(TR("Watch Window###yc_watch"), &s.show_watch)) {
+  if (BeginSidePane(TR("Watch Window###yc_watch"), &s.show_watch)) {
     DataUi& d = D();
     // Add Watch...: Excel's small dialog with the cells to watch (the selection, changeable on the sheet)
     if (ImGui::Button(TR("Add Watch..."))) {
@@ -496,7 +496,9 @@ void DrawWatchWindow(AppState& s) {
       }
       ImGui::EndTable();
     }
-    if (ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Delete) && d.watch_sel >= 0 && d.watch_sel < static_cast<int>(s.watches.size())) {
+    // (the rows are in the table's own child window: the key is the pane's when that has the keyboard too)
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Delete) && d.watch_sel >= 0 &&
+        d.watch_sel < static_cast<int>(s.watches.size())) {
       s.watches.erase(s.watches.begin() + d.watch_sel);
       d.watch_sel = -1;
     }
@@ -1284,7 +1286,8 @@ void DrawDataDialogs(AppState& s) {
     RangeBox(s, "watch.add", d.watch_ref, sizeof(d.watch_ref), ImGui::GetContentRegionAvail().x, RangeBox_Equals | RangeBox_Sheet,
              TR("Select the cells that you would like to watch the value of:"));
     bool close = false;
-    if (ImGui::Button(TR("Add"), ImVec2(S(80), 0)) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) {
+    // (DlgOkButton: the Enter that pressed Add Watch... in the pane opens the dialog; it doesn't also press Add)
+    if (DlgOkButton(TR("Add"), ImVec2(S(80), 0))) {
       // each area of the box: Sheet!A1:B2 (the active sheet when no sheet is named)
       std::string t = d.watch_ref;
       size_t pos = 0;

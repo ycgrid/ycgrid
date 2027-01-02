@@ -4130,6 +4130,253 @@ class ContainerKeyboardTest(unittest.TestCase):
             proc.kill()
 
 
+class SidePaneKeyboardTest(unittest.TestCase):
+    """A pane one looks at while working (Watch Window, Error Log, Clipboard, Comments, Change Log, Heartbeats, Alert
+    Rules, Latency Monitor, Performance) leaves the keyboard on the sheet as it opens: the arrows and what was typed
+    next went nowhere until a cell was clicked. F6 goes to the pane, Escape comes back."""
+
+    PANES = ("watch", "errors", "clipboard", "comments", "change_log", "heartbeats", "alerts", "latency", "perf")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.proc = yc.launch(hidden=True, exe=EXE, lang="en", size=(1600, 900))
+        cls.conn = yc.connect(target=cls.proc.pid)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(10)
+
+    def setUp(self):
+        from yc import excel, ui
+
+        self.inp("k:Escape|w:2|k:Escape|w:2")
+        for name, shown in ui.panes().items():
+            if shown and name in self.PANES + ("immediate",):
+                ui.pane(name, False)
+        excel.ActiveSheet.Cells.Clear()
+        self.inp("w:3|g:B2|w:3")
+
+    def inp(self, script):
+        self.conn.request("ui.input", {"script": script, "timeout_ms": 8000}, timeout=20)
+
+    def keyboard(self):
+        from yc import ui
+
+        return ui.state()["keyboard"]
+
+    def win(self, part):
+        from yc import ui
+
+        return next((w for w in ui.windows() if part in w["name"]), None)
+
+    def order(self):
+        """The floating windows from the back to the front."""
+        from yc import ui
+
+        return [w["name"] for w in ui.state()["windows"]]
+
+    def test_a_pane_that_opens_leaves_the_keyboard_on_the_sheet(self):
+        from yc import excel, ui
+
+        ws = excel.ActiveSheet
+        for row, name in enumerate(self.PANES, start=2):
+            with self.subTest(pane=name):
+                self.inp(f"k:Escape|w:2|g:B{row}|w:3")
+                self.assertTrue(ui.pane(name, True))
+                self.inp("w:6|k:RightArrow|w:3|t:7|k:Enter|w:4")
+                self.assertEqual(ws.Range(f"C{row}").Value, 7)
+                self.assertTrue(self.keyboard()["sheet"], self.keyboard())
+                ui.pane(name, False)
+                self.inp("w:3")
+
+    def test_a_click_on_its_ribbon_button_leaves_the_keyboard_on_the_sheet(self):
+        from yc import excel, ui
+
+        tx, ty = ui.state()["ribbon"]["tabs"]["Formulas"]
+        self.inp(f"m:{int(tx)},{int(ty)}|w:2|c:{int(tx)},{int(ty)}|w:6")
+        r = next(i for i in ui.ribbon_items() if i["where"] == "ribbon" and i.get("cmd") == "WatchWindow")["rect"]
+        x, y = int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)
+        self.inp(f"m:{x},{y}|w:3|c:{x},{y}|w:8")
+        self.assertTrue(ui.panes()["watch"])
+        self.inp("k:DownArrow|w:3|t:42|k:Enter|w:4")
+        self.assertEqual(excel.ActiveSheet.Range("B3").Value, 42)
+
+    def test_f6_goes_to_the_pane_and_escape_comes_back(self):
+        from yc import excel, ui
+
+        ui.pane("watch", True)
+        self.inp("w:6|k:F6|w:4")
+        self.assertIn("yc_watch", self.keyboard()["window"])
+        self.assertFalse(self.keyboard()["sheet"])
+        self.assertEqual(ui.state()["ribbon"]["keytips"], 0, "F6 went to the pane, not on to the ribbon's KeyTips")
+        self.inp("t:5|w:3")    # typed there: no cell takes it
+        self.assertIsNone(ui.state().get("edit"))
+        self.inp("k:Enter|w:8")   # the pane's first button has the keys: Add Watch...
+        self.assertNotEqual(ui.state()["dialog"], 0, "Enter pressed Add Watch...")
+        self.inp("k:Escape|w:6")
+        self.assertEqual(ui.state()["dialog"], 0)
+        self.assertIn("yc_watch", self.keyboard()["window"], "the dialog's Escape closed the dialog only")
+        self.inp("k:Escape|w:4")
+        self.assertTrue(self.keyboard()["sheet"], self.keyboard())
+        self.assertTrue(ui.panes()["watch"], "Escape gives the keyboard back; the pane stays")
+        self.inp("t:8|k:Enter|w:4")
+        self.assertEqual(excel.ActiveSheet.Range("B2").Value, 8)
+
+    def test_f6_goes_round_the_panes_and_back_to_the_sheet(self):
+        from yc import ui
+
+        ui.pane("errors", True)
+        ui.pane("watch", True)
+        self.inp("w:8")
+        left, right = sorted(("yc_errors", "yc_watch"), key=lambda part: self.win(part)["rect"][0])
+        seen = []
+        for key in ("k:F6", "k:F6", "k:F6", "k:s-F6", "k:s-F6", "k:s-F6"):
+            self.inp(key + "|w:4")
+            k = self.keyboard()
+            seen.append("sheet" if k["sheet"] else next((p for p in (left, right) if p in k["window"]), k["window"]))
+        self.assertEqual(seen, [left, right, "sheet", right, left, "sheet"])
+        self.assertEqual(ui.state()["ribbon"]["keytips"], 0)
+
+    def test_f6_without_a_pane_shows_the_keytips_as_before(self):
+        from yc import ui
+
+        self.inp("k:F6|w:4")
+        self.assertEqual(ui.state()["ribbon"]["keytips"], 1)
+        self.inp("k:Escape|w:3")
+        self.assertEqual(ui.state()["ribbon"]["keytips"], 0)
+
+    def test_a_click_in_the_pane_gives_it_the_keyboard_and_escape_gives_it_back(self):
+        from yc import excel, ui
+
+        ui.pane("heartbeats", True)
+        self.inp("w:8")
+        r = self.win("yc_beats")["rect"]
+        x, y = int((r[0] + r[2]) / 2), int(r[3] - 30)
+        self.inp(f"m:{x},{y}|w:2|c:{x},{y}|w:4|t:6|w:3")
+        self.assertIn("yc_beats", self.keyboard()["window"])
+        self.assertIsNone(ui.state().get("edit"), "a pane that was clicked keeps what is typed")
+        self.inp("k:Escape|w:4|t:6|k:Enter|w:4")
+        self.assertEqual(excel.ActiveSheet.Range("B2").Value, 6)
+
+    def test_a_pane_opened_again_shows_in_front_of_what_opened_since(self):
+        from yc import ui
+
+        ui.pane("watch", True)
+        self.inp("w:6")
+        ui.pane("errors", True)
+        self.inp("w:6")
+        self.assertLess(self.order().index(self.win("yc_watch")["name"]), self.order().index(self.win("yc_errors")["name"]))
+        ui.pane("watch", False)
+        self.inp("w:4")
+        ui.pane("watch", True)
+        self.inp("w:6")
+        self.assertGreater(self.order().index(self.win("yc_watch")["name"]), self.order().index(self.win("yc_errors")["name"]))
+        self.assertTrue(self.keyboard()["sheet"])
+
+    def test_delete_removes_the_watch_whose_row_was_clicked(self):
+        # the rows are in the table's own child window, and the key asked for the pane itself: Delete did nothing
+        from yc import excel, ui
+
+        ws, watches = excel.ActiveSheet, excel.Application.Watches
+        ws.Range("A1:A3").Value = [[1], [2], [3]]
+        while watches.Count:
+            watches(1).Delete()
+        watches.Add(ws.Range("A1"))
+        watches.Add(ws.Range("A2"))
+        ui.pane("watch", True)
+        self.inp("w:8|g:A3|w:3")
+        try:
+            x0, y0, _x1, y1 = next(i for i in ui.items("Watch Window") if i["label"].startswith("Book"))["rect"]
+            self.inp(f"m:{int(x0) + 20},{int((y0 + y1) / 2)}|w:2|c:{int(x0) + 20},{int((y0 + y1) / 2)}|w:4|k:Delete|w:6")
+            self.assertEqual(watches.Count, 1)
+            self.assertEqual(ws.Range("A3").Value, 3, "the key was the pane's: the active cell keeps its value")
+        finally:
+            while watches.Count:
+                watches(1).Delete()
+
+    def test_the_immediate_window_takes_the_keyboard_for_what_is_typed_into_it(self):
+        from yc import ui
+
+        ui.pane("immediate", True)
+        self.inp("w:8|t:1+1|w:3")
+        box = ui.state()["text_box"]
+        self.assertIsNotNone(box)
+        self.assertIn("yc_console", box["window"])
+        self.assertEqual(box["text"], "1+1")
+
+
+class SidePaneGroupTest(unittest.TestCase):
+    """A side pane that opens as a tab beside another pane is the tab shown, and leaves the keyboard on the sheet: the
+    tab bar hands a new tab the keyboard a frame after it opens."""
+
+    def test_a_pane_that_opens_as_a_tab_beside_another_leaves_the_keyboard_on_the_sheet(self):
+        from yc import excel, ui
+
+        proc = yc.launch(hidden=True, exe=EXE, lang="en", size=(1600, 900))
+        try:
+            conn = yc.connect(target=proc.pid)
+            inp = lambda s: conn.request("ui.input", {"script": s, "timeout_ms": 8000}, timeout=20)
+            win = lambda part: next((w for w in ui.windows() if part in w["name"]), None)
+            ui.pane("errors", True)
+            ui.pane("watch", True)
+            inp("w:8")
+            w, e = win("yc_watch")["rect"], win("yc_errors")["rect"]
+            x, y, tx, ty = int(w[0] + 60), int(w[1] + 12), int((e[0] + e[2]) / 2), int((e[1] + e[3]) / 2)
+            steps = "|".join(f"m:{x + (tx - x) * k // 10},{y + (ty - y) * k // 10}|w:2" for k in range(1, 11))
+            inp(f"m:{x},{y}|w:4|p:{x},{y}|w:3|{steps}|w:6|u:|w:8")   # dropped on its middle: a tab beside it
+            watch, errors = win("yc_watch"), win("yc_errors")
+            self.assertTrue(watch["docked"] and errors["docked"], (watch, errors))
+            ui.pane("watch", False)
+            inp("w:4|g:B2|w:3")
+            ui.pane("watch", True)
+            inp("w:8|t:3|k:Enter|w:4")
+            self.assertEqual(excel.ActiveSheet.Range("B2").Value, 3)
+            self.assertTrue(win("yc_watch").get("tab_selected"), "its tab is the one shown")
+        finally:
+            proc.kill()
+            proc.wait(10)
+
+    def test_a_pane_that_opens_as_a_tab_over_the_sheet_worked_on_shows_and_has_the_keyboard(self):
+        # in a container, beside the sheet the keyboard is on: without the keyboard ImGui shows the sheet's tab again,
+        # and the pane's button did nothing one could see
+        from yc import excel, ui
+
+        proc = yc.launch(hidden=True, exe=EXE, lang="en", size=(1600, 900))
+        try:
+            conn = yc.connect(target=proc.pid)
+            inp = lambda s: conn.request("ui.input", {"script": s, "timeout_ms": 8000}, timeout=20)
+            win = lambda part: next((w for w in ui.windows() if part in w["name"]), None)
+            excel.Worksheets.Add().Name = "Two"
+            excel.Worksheets("Sheet1").Activate()
+            box = ui.Containers.Add(Name="Box", Left=500, Top=250, Width=700, Height=450)
+            inp("w:5")
+            box.Dock(excel.Worksheets("Two"), 5)
+            ui.pane("watch", True)
+            inp("w:8")
+            w, b = win("yc_watch")["rect"], win("yc_container_")["rect"]
+            x, y, tx, ty = int(w[0] + 60), int(w[1] + 12), int((b[0] + b[2]) / 2), int((b[1] + b[3]) / 2)
+            steps = "|".join(f"m:{x + (tx - x) * k // 10},{y + (ty - y) * k // 10}|w:2" for k in range(1, 11))
+            inp(f"m:{x},{y}|w:4|p:{x},{y}|w:3|{steps}|w:6|u:|w:8")   # a tab beside the sheet in the container
+            self.assertTrue(win("yc_watch")["docked"], win("yc_watch"))
+            t = win("yc_sheet_")["tab"]
+            cx, cy = int((t[0] + t[2]) / 2), int((t[1] + t[3]) / 2)
+            inp(f"m:{cx},{cy}|w:3|c:{cx},{cy}|w:6")               # the sheet's tab, then one of its cells
+            r = win("yc_sheet_")["rect"]
+            inp(f"m:{int(r[0]) + 200},{int(r[1]) + 150}|w:3|c:{int(r[0]) + 200},{int(r[1]) + 150}|w:6")
+            self.assertIn("yc_sheet_", ui.state()["keyboard"]["window"])
+            ui.pane("watch", False)
+            inp("w:5")
+            ui.pane("watch", True)
+            inp("w:8|t:3|k:Enter|w:4")
+            self.assertTrue(win("yc_watch").get("tab_selected"), "the pane shows: its tab is the one selected")
+            self.assertIn("yc_watch", ui.state()["keyboard"]["window"])
+            self.assertEqual(excel.Worksheets("Two").UsedRange.Address, "$A$1", "nothing was typed into the sheet behind it")
+        finally:
+            proc.kill()
+            proc.wait(10)
+
+
 class RecordButtonTest(unittest.TestCase):
     """Trading > Record from the ribbon, stopped from the ribbon or the REC chip, then replayed: the file it leaves
     always replays, and a screen with nothing to record says so instead of leaving an empty file."""

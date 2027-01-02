@@ -141,7 +141,8 @@ def errors_folder() -> str:
 def pane(name: str, visible: Optional[bool] = None) -> bool:
     """[YC] Show or hide a built-in pane, or read whether it shows: "immediate", "watch", "errors", "clipboard",
     "comments", "pivot_fields", "latency", "alerts", "heartbeats", "change_log", "chart_window", "perf",
-    "formula_bar" (panes()). Returns whether it shows."""
+    "formula_bar" (panes()). Returns whether it shows. A pane that opens leaves the keyboard on the sheet (the
+    Immediate window takes it, for what is typed into it): state()["keyboard"] says where it is."""
     p = {"name": str(name)}
     if visible is not None:
         p["visible"] = bool(visible)
