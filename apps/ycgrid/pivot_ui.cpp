@@ -1977,7 +1977,7 @@ void DrawPivotFieldList(AppState& s) {
   bool open = true;
   // it appears when a click enters a report: without taking the focus (that would close the right-click menu just opened)
   const char* title = u.chart_mode ? TR("PivotChart Fields###yc_pivot_fields") : TR("PivotTable Fields###yc_pivot_fields");
-  if (!ImGui::Begin(title, &open, ImGuiWindowFlags_NoFocusOnAppearing)) {
+  if (!BeginSidePane(title, &open)) {
     ImGui::End();
     if (!open) u.field_list = false;
     return;

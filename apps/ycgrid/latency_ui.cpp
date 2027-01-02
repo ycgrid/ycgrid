@@ -141,7 +141,7 @@ void DrawLatencyMonitor(AppState& s) {
   ImGui::SetNextWindowSize(ImVec2(S(720), S(560)), ImGuiCond_FirstUseEver);
   PlaceNewWindow(WindowPlace::Right);
   PushPlotTheme(PlotTheme::Dark);  // a trading monitor: the black terminal look
-  if (ImGui::Begin(TR("Latency Monitor###yc_latency"), &m.open, ImGuiWindowFlags_NoSavedSettings)) {
+  if (BeginSidePane(TR("Latency Monitor###yc_latency"), &m.open, ImGuiWindowFlags_NoSavedSettings)) {
     const Sample last = m.samples.empty() ? Sample{} : m.samples.back();
     // the numbers: labels dim, values bright in their series' colors
     const ImVec4 dim(0.55f, 0.55f, 0.55f, 1.0f);

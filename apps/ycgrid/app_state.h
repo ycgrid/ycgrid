@@ -912,6 +912,21 @@ void PlaceNewWindow(WindowPlace where);
 // panes sit beside the grid: floating, the Clipboard pane lay over columns A:D and the cells it was for. Call before
 // its Begin; left of the sheets or right, about `width` pixels wide. Moved or floated later, it stays where it is put
 void DockAsTaskPane(const char* window_title, bool left, float width);
+// A pane one looks at while working on the sheet (Watch Window, Error Log, Clipboard, Comments, PivotTable Fields,
+// Change Log, Heartbeats, Alert Rules, Latency Monitor, Performance): ImGui::Begin for it. However it opens (its button,
+// a script, a layout), the keyboard stays where it was and the pane shows in front. A click in it gives it the keyboard,
+// and so does F6 (NextSidePane), which also turns on the arrows, Tab, Space and Enter in it; Escape gives the keyboard
+// back to the sheet
+bool BeginSidePane(const char* name, bool* open, int flags = 0);
+// F6 / Shift+F6: the keyboard goes to the next (previous) side pane shown, left to right, and from the last (first)
+// one back to the sheet. None: no side pane shows, and nothing was done
+enum class PaneStep { None, Pane, Sheet };
+PaneStep NextSidePane(AppState& s, bool back);
+bool SidePaneHasKeyboard();  // one of them, or a list it dropped down, has the keyboard
+// before ImGui::NewFrame. True when F6 gave one the keyboard: its controls take the arrows, Tab, Space and Enter
+bool SidePanesNewFrame(AppState& s);
+// the keyboard on the window of the sheet worked on (no window when it isn't drawn: the cells take what is typed)
+void KeyboardToSheet(AppState& s);
 // a dialog's list (Data Analysis tools, chart types) by keyboard, as in Excel: Up / Down, Home / End, and a letter
 // jumps to the next item starting with it. Call before drawing the list; returns true when the choice moved (scroll
 // it into view: ImGui::SetScrollHereY() when drawing the chosen item)

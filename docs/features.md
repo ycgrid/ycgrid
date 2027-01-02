@@ -226,6 +226,7 @@ Excel's shortcuts work, with KeyTips on Alt. The main ones:
 | Shift+F11 or Alt+Shift+F1, F11, Alt+F1 | new sheet, chart sheet, chart on the sheet |
 | Ctrl+S or Shift+F12, F12 or Alt+F2, Ctrl+O or Ctrl+F12, Ctrl+N, Ctrl+W, Ctrl+P or Ctrl+Shift+F12 | save, Save As, open, new, close, print |
 | Ctrl+F6, Ctrl+Tab (Shift: back) | next workbook window |
+| F6, Shift+F6 | next / previous pane: a split window's panes, then the side panes that show (Watch Window, Clipboard, PivotTable Fields...), where the arrows, Tab, Space and Enter work the controls and Escape goes back to the sheet; no split and no pane: the ribbon's KeyTips |
 | Alt+Q, F7, Alt+F8, Alt+F11, Ctrl+Shift+U, Ctrl+F1 | Tell Me, spelling, macros, VS Code, expand the formula bar, collapse the ribbon |
 | Ctrl+Shift+S, Ctrl+Alt+K | [YC] screenshot, kill switch |
 

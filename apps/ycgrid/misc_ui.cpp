@@ -462,7 +462,7 @@ void DrawCommentsPane(AppState& s) {
   const ImGuiViewport* vp = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - S(340), vp->WorkPos.y + S(240)), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowSize(ImVec2(S(320), S(460)), ImGuiCond_FirstUseEver);
-  if (ImGui::Begin(TR("Comments###yc_comments_pane"), &m.show_comments)) {
+  if (BeginSidePane(TR("Comments###yc_comments_pane"), &m.show_comments)) {
     const model::Sheet* sh = s.FocusSheet();
     if (ImGui::Button(TR("New"))) ui::Commands().Execute("NewComment");
     ImGui::Separator();
@@ -1064,7 +1064,7 @@ void DrawMiscWindows(AppState& s) {
   ImGui::SetNextWindowSize(ImVec2(S(280), S(420)), ImGuiCond_FirstUseEver);
   PlaceNewWindow(WindowPlace::Left);
   DockAsTaskPane(TR("Clipboard###yc_clipboard"), true, S(280));  // Excel's pane is on the left of the sheets
-  if (ImGui::Begin(TR("Clipboard###yc_clipboard"), &m.show_clipboard)) {
+  if (BeginSidePane(TR("Clipboard###yc_clipboard"), &m.show_clipboard)) {
     if (ImGui::Button(TR("Clear All"))) s.clip_history.clear();
     ImGui::Separator();
     if (s.clip_history.empty()) ImGui::TextWrapped(TR("Items appear here after you copy cells (up to 24). Click an item to paste it into the active cell."));

@@ -139,13 +139,16 @@ void SelectDifferences(AppState& s, bool rows) {
   render::EnsureVisible(*sh, view, view.sel.act_r, view.sel.act_c);
 }
 
-// F6 / Shift+F6: the next pane of a split window gets the active cell (Excel); without a split, the ribbon's KeyTips
+// F6 / Shift+F6 go round the sheet and the side panes shown (Watch Window, Clipboard, PivotTable Fields...), as Excel's
+// go round the sheet and its task panes: the next pane of a split window gets the active cell, and after the last one
+// the keyboard goes to the side panes, one by one, and back. No split and no side pane: the ribbon's KeyTips
 void NextPane(AppState& s, bool back) {
   const model::Sheet* sh = s.FocusSheet();
   if (!sh) return;
   auto& v = s.FocusView();
+  const bool from_side = SidePaneHasKeyboard();
   if (!v.split || (!v.freeze_rows && !v.freeze_cols)) {
-    ui::ribbon::St().keytip_level = 1;
+    if (NextSidePane(s, back) == PaneStep::None) ui::ribbon::St().keytip_level = 1;
     return;
   }
   const uint32_t fr = v.FrozenRowEnd(), fc = v.FrozenColEnd();
@@ -163,7 +166,14 @@ void NextPane(AppState& s, bool back) {
   if (v.freeze_rows && v.freeze_cols) at = top ? (left ? 0 : 1) : (left ? 3 : 2);
   else if (v.freeze_rows) at = top ? 0 : 1;
   else at = left ? 0 : 1;
-  const size_t next = back ? (at + panes.size() - 1) % panes.size() : (at + 1) % panes.size();
+  size_t next = back ? (at + panes.size() - 1) % panes.size() : (at + 1) % panes.size();
+  if (from_side) {
+    // from the last side pane back to the sheet: its first pane (the last one going backwards)
+    if (NextSidePane(s, back) != PaneStep::Sheet) return;
+    next = back ? panes.size() - 1 : 0;
+  } else if ((back ? at == 0 : at + 1 == panes.size()) && NextSidePane(s, back) == PaneStep::Pane) {
+    return;
+  }
   render::SelectCell(v, panes[next].r, panes[next].c, false);
 }
 

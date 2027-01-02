@@ -509,6 +509,14 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
           o.Set("text_box", MV());
         }
       }
+      {  // where the keyboard is: the window that has it ("" none), and whether the cells take what is typed (a pane or
+         // tool window that was clicked, or that F6 went to, keeps the keys)
+        const ImGuiContext& g = *GImGui;
+        MV k = MV::Map();
+        k.Set("window", MV::Str(g.NavWindow && g.NavWindow->RootWindow ? g.NavWindow->RootWindow->Name : ""));
+        k.Set("sheet", MV::Bool(SheetHasKeyboard()));
+        o.Set("keyboard", std::move(k));
+      }
       o.Set("validation_circles", MV::Int(ValidationCircleCount(s.focus_sheet)));  // Circle Invalid Data on the sheet shown  // the mouse cursor's shape ("cell", "fill", "column_unhide"...)
       {  // the ribbon: collapsed (tabs only), shown for a moment (peek), the selected tab, any popup open over it
         MV rb = MV::Map();

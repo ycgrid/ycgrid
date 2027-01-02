@@ -522,7 +522,7 @@ void DrawSafetyFrame(AppState& s) {
   if (u.show_beats) {
     ImGui::SetNextWindowSize(ImVec2(S(460), S(260)), ImGuiCond_FirstUseEver);
     PlaceNewWindow(WindowPlace::Center);
-    if (ImGui::Begin(TR("Heartbeats###yc_beats"), &u.show_beats)) {
+    if (BeginSidePane(TR("Heartbeats###yc_beats"), &u.show_beats)) {
       if (ImGui::BeginTable("##beats", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn(TR("Source"));
         ImGui::TableSetupColumn(TR("Last"));
@@ -555,7 +555,7 @@ void DrawSafetyFrame(AppState& s) {
   if (u.show_log) {
     ImGui::SetNextWindowSize(ImVec2(S(860), S(420)), ImGuiCond_FirstUseEver);
     PlaceNewWindow(WindowPlace::Center);
-    if (ImGui::Begin(TR("Change Log###yc_changelog"), &u.show_log)) {
+    if (BeginSidePane(TR("Change Log###yc_changelog"), &u.show_log)) {
       ImGui::SetNextItemWidth(S(220));
       ImGui::InputTextWithHint("##filter", TR("Filter"), u.filter, sizeof u.filter);
       ImGui::SameLine();

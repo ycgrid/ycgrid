@@ -142,7 +142,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   top one takes them. One that stays open beside the sheet closes on Escape too.
 - A popup held open by a flag ends when ImGui closes it. Call `OpenPopup` / `BeginPopupEx` from the same place, and push
   the UI font for a popup opened over the zoomed sheet.
-- A window that appears on a click uses `NoFocusOnAppearing`; a hint over the cells takes no input.
+- A window that appears on a click uses `NoFocusOnAppearing`; a hint over the cells takes no input. A pane that opens
+  beside the work begins with `BeginSidePane`: the keyboard stays on the sheet, F6 goes to it, Escape comes back.
 - Something sized by its own width shrinks frame after frame; a dialog keeps one width, and one height when its
   contents change. `ui.state()` names `shrinking_windows` and `clipped_windows`.
 - `SetKeyboardFocusHere` works a frame later; the cell editor activates its box on the frame it opens. Test keys one

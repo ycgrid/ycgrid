@@ -7,6 +7,16 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Changed
+- A pane that opens beside the work leaves the keyboard on the sheet. The Watch Window, the Error Log, the Clipboard,
+  Comments, the Change Log, Heartbeats, Alert Rules, the Latency Monitor and Performance took the keyboard as they
+  opened, from the ribbon, from Python or with a layout: the arrows and what was typed next went nowhere until a cell
+  was clicked. They open in front of the other windows and the sheet keeps the keys; a click in a pane gives it the
+  keyboard, as before. F6 and Shift+F6 now go round the sheet and the panes that show, the PivotTable Fields pane
+  among them, as Excel's go to its task panes: there the arrows, Tab, Space and Enter work the pane's controls. With
+  no pane open F6 shows the ribbon's KeyTips, as it did. Escape in a pane gives the keyboard back to the sheet.
+  `yc.ui.state()["keyboard"]` names the window that has the keyboard.
+
 ### Fixed
 - What is typed ahead of a busy window arrives whole. Keys typed while the window works (a calculation, a save, a long
   list) wait in Windows' queue, and the window reads them several to a frame when it comes back, as it reads what a
