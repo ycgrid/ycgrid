@@ -496,7 +496,9 @@ void DrawWatchWindow(AppState& s) {
       }
       ImGui::EndTable();
     }
-    if (ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Delete) && d.watch_sel >= 0 && d.watch_sel < static_cast<int>(s.watches.size())) {
+    // (the rows are in the table's own child window: the key is the pane's when that has the keyboard too)
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Delete) && d.watch_sel >= 0 &&
+        d.watch_sel < static_cast<int>(s.watches.size())) {
       s.watches.erase(s.watches.begin() + d.watch_sel);
       d.watch_sel = -1;
     }

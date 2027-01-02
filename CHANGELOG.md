@@ -18,6 +18,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   `yc.ui.state()["keyboard"]` names the window that has the keyboard.
 
 ### Fixed
+- Delete in the Watch Window deletes the watch whose row was clicked, as in Excel. The key did nothing there, and only
+  the Delete Watch button removed one.
 - What is typed ahead of a busy window arrives whole. Keys typed while the window works (a calculation, a save, a long
   list) wait in Windows' queue, and the window reads them several to a frame when it comes back, as it reads what a
   barcode scanner, a macro keyboard or a text expander sends. The key after the Tab that ended an entry was lost then:

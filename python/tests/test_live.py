@@ -4274,6 +4274,27 @@ class SidePaneKeyboardTest(unittest.TestCase):
         self.assertGreater(self.order().index(self.win("yc_watch")["name"]), self.order().index(self.win("yc_errors")["name"]))
         self.assertTrue(self.keyboard()["sheet"])
 
+    def test_delete_removes_the_watch_whose_row_was_clicked(self):
+        # the rows are in the table's own child window, and the key asked for the pane itself: Delete did nothing
+        from yc import excel, ui
+
+        ws, watches = excel.ActiveSheet, excel.Application.Watches
+        ws.Range("A1:A3").Value = [[1], [2], [3]]
+        while watches.Count:
+            watches(1).Delete()
+        watches.Add(ws.Range("A1"))
+        watches.Add(ws.Range("A2"))
+        ui.pane("watch", True)
+        self.inp("w:8|g:A3|w:3")
+        try:
+            x0, y0, _x1, y1 = next(i for i in ui.items("Watch Window") if i["label"].startswith("Book"))["rect"]
+            self.inp(f"m:{int(x0) + 20},{int((y0 + y1) / 2)}|w:2|c:{int(x0) + 20},{int((y0 + y1) / 2)}|w:4|k:Delete|w:6")
+            self.assertEqual(watches.Count, 1)
+            self.assertEqual(ws.Range("A3").Value, 3, "the key was the pane's: the active cell keeps its value")
+        finally:
+            while watches.Count:
+                watches(1).Delete()
+
     def test_the_immediate_window_takes_the_keyboard_for_what_is_typed_into_it(self):
         from yc import ui
 
