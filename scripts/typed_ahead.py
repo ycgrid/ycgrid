@@ -363,6 +363,8 @@ def part_pointer():
 
 
 def main():
+    # (a check's log is written in the console's code page: the emoji of a typed list ended the run there)
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parts = [p.strip() for p in a.only.split(",") if p.strip()]
     lo, hi = (int(x) for x in a.seeds.split("-")) if "-" in a.seeds else (int(a.seeds), int(a.seeds))
     t0 = time.time()
